@@ -14,7 +14,7 @@
   // 第 36 轮：写样式变量、读布局这些重活拆到 prepare()，在开场待机时提前静默做完；boot() 时只切换类名
   function prepare(){
     var home=document.querySelector('.studio-home');
-    if(!home||reduce||home.dataset.bootReady==='1')return;
+    if(!home||reduce||!home.querySelector('.pw-line')||home.dataset.bootReady==='1')return;
     var ticks=home.querySelectorAll('.studio-hub .spin.ticks .tick');
     for(var i=0;i<ticks.length;i++)ticks[i].style.setProperty('--bd',(i/ticks.length*.9).toFixed(3)+'s');
     var nodes=[].slice.call(home.querySelectorAll('.studio-hub g.hub-node'));
@@ -77,7 +77,32 @@
     });
   }
 
-  window.addEventListener('jiedu:boot',boot);
+  // 开场和首页接口独立完成。等两边都就绪，再在真正可见的表盘上播放一次。
+  var launched=!document.getElementById('studioLaunch'),played=false;
+  var observer=new MutationObserver(playWhenReady);
+  function playWhenReady(){
+    var home=document.querySelector('#overview.active .studio-home');
+    var brand=document.getElementById('brandSequence');
+    if(played||!launched||document.hidden||!home||home.getAttribute('aria-busy')!=='false'||!home.querySelector('.pw-line'))return;
+    if(document.body.classList.contains('first-run-open')||(brand&&!brand.classList.contains('done')&&brand.getClientRects().length))return;
+    played=true;observer.disconnect();
+    document.removeEventListener('visibilitychange',playWhenReady);
+    boot();
+  }
+  function observeStart(){
+    [document.body,document.getElementById('overview'),document.getElementById('brandSequence')].filter(Boolean).forEach(function(el){
+      observer.observe(el,{attributes:true,attributeFilter:['class']});
+    });
+    playWhenReady();
+  }
+  document.addEventListener('visibilitychange',playWhenReady);
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',observeStart);else observeStart();
+  window.addEventListener('jiedu:home-rendered',function(){
+    var home=document.querySelector('.studio-home');
+    if(!played&&home)delete home.dataset.bootReady;
+    playWhenReady();
+  });
+  window.addEventListener('jiedu:boot',function(){launched=true;playWhenReady()});
   window.addEventListener('jiedu:boot-prepare',prepare);
   window.jieduBoot=boot;window.jieduBootPrepare=prepare;
 })();

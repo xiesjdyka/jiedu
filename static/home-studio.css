@@ -904,3 +904,17 @@ html[data-theme="dark"]{--ai-more:#a593ff;--ai-more-2:#e08bff}
 @keyframes shQuipIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 @keyframes shEgg{to{background-position:300% 0}}
 @media (prefers-reduced-motion:reduce){.sh-hello .sh-quip,.sh-hello .sh-quip.egg{animation:none}}
+
+/* 首次读取的表盘与波形占位，沿用首页强调色与全站骨架呼吸节奏。 */
+.studio-home[aria-busy="true"] :is(.studio-hub,.sub-hub)::before {
+  content:"";position:absolute;inset:16%;border-radius:50%;pointer-events:none;
+  border:2px dashed var(--glow);opacity:.45;animation:jdBreath 1.6s ease-in-out infinite;
+}
+.studio-home[aria-busy="true"] .pw-stage::before {
+  content:"";position:absolute;left:0;right:0;top:50%;height:2px;
+  background:linear-gradient(90deg,transparent,var(--glow),transparent);
+  animation:jdBreath 1.6s ease-in-out infinite;
+}
+@media(prefers-reduced-motion:reduce){
+  .studio-home[aria-busy="true"] :is(.studio-hub,.sub-hub,.pw-stage)::before{animation:none}
+}

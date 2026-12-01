@@ -59,6 +59,7 @@ let model=null,lastSig='';
 let lastRaw=null;
 async function loadModel(){
   const [kb,ov,objects,,recent]=await Promise.all([getJSON('/api/knowledge-base'),getJSON('/api/overview'),getJSON('/api/knowledge-objects'),window.jieduAiState?.refresh(),getJSON('/api/knowledge-base/recent?limit=4&days=56')]);
+  if(!kb)throw new Error('知识库状态读取失败');
   lastRaw={kb,ov,objects,recent};return buildModel(lastRaw);
 }
 /* r39：AI 状态只从 client-state.js 取（与「连接 AI」页同一接口、同一判定） */
@@ -192,7 +193,7 @@ function today(){const d=new Date(),w='日一二三四五六'[d.getDay()];return
 function build(){
   const overview=$('#overview');if(!overview||$('.studio-home',overview))return;
   overview.classList.add('studio-on');
-  host=document.createElement('section');host.className='studio-home twin enter';setTimeout(()=>host.classList.remove('enter'),1600);host.setAttribute('aria-label','首页');
+  host=document.createElement('section');host.className='studio-home twin enter';setTimeout(()=>host.classList.remove('enter'),1600);host.setAttribute('aria-label','首页');host.setAttribute('aria-busy','true');
   host.innerHTML=`
     <div class="sh-ambient" aria-hidden="true"><i class="amb-grid"></i><i class="amb-glow a"></i><i class="amb-glow b"></i></div>
     <header class="sh-top">
@@ -312,6 +313,8 @@ function render(){
     :`<span class="next-ok"><i></i>一切就绪，资料只存在这台电脑</span>`;
   $('#studioNextBtn')?.addEventListener('click',()=>(n?n.go:()=>switchTo('workspace'))());
   renderSub();renderPulse();
+  host.setAttribute('aria-busy','false');
+  window.dispatchEvent(new Event('jiedu:home-rendered'));
   $('#studioLegacy').hidden=!(model.connected&&model.cats.reduce((s,c)=>s+c.count,0)===0);
 }
 function sigOf(m){return JSON.stringify([m.recent,m.core,m.cats,m.ais,m.next.map(n=>n.text),m.metrics.map(x=>[x.k,x.v,x.u,x.text,x.tip,x.warn]),m.connected])}
@@ -325,7 +328,16 @@ function refresh(force=false){
   if(!host||(document.hidden&&!force))return Promise.resolve();
   refreshForce=refreshForce||force;
   if(refreshing){refreshQueued=true;return refreshing}
-  refreshing=(async()=>{try{do{refreshQueued=false;const f=refreshForce;refreshForce=false;const m=await loadModel();apply(m,f)}while(refreshQueued)}finally{refreshing=null}})();
+  refreshing=(async()=>{try{do{refreshQueued=false;const f=refreshForce;refreshForce=false;try{
+      const m=await loadModel();apply(m,f)
+    }catch(error){
+      if(!model){
+        host.setAttribute('aria-busy','false');
+        $('#pulseState').textContent='首页数据暂时无法读取';
+        $('#pulseSub').textContent='稍后将自动重试';
+      }
+      console.warn('界渡首页刷新失败',error)
+    }}while(refreshQueued)}finally{refreshing=null}})();
   return refreshing}
 
 /* ---------- 副盘：知识动态 ---------- */
