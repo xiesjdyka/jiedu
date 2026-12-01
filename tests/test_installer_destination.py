@@ -25,7 +25,7 @@ class InstallerDestinationContractTests(unittest.TestCase):
         prepare = source.split('function PrepareToInstall(', 1)[1].split('procedure InitializeWizard;', 1)[0]
         self.assertIn("Result := ValidateDestination;\n  if Result <> '' then Exit;", prepare)
         self.assertIn('Result := ValidateDestination;', prepare)
-        self.assertLess(HELPER_SCRIPT.index('Move-Item -LiteralPath $target -Destination $backup'),
+        self.assertLess(HELPER_SCRIPT.index('[IO.Directory]::Move($target,$backup)'),
                         HELPER_SCRIPT.index('$p=Start-Process -FilePath $setup'))
         self.assertIn('Excludes: "config.json,AGENTS.md,__pycache__,*.pyc,data,knowledge-space"', source)
 
