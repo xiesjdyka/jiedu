@@ -51,7 +51,7 @@ function moreNode(rest){const mix={ok:0,warn:0,un:0};rest.forEach(r=>{mix[r.stat
   const group=k=>rest.filter(r=>(r.state==='ok'?'ok':r.state==='warn'?'warn':'un')===k).map(r=>r.label).join('、');
   const hint=[mix.ok&&`已连接：${group('ok')}`,mix.warn&&`需重连：${group('warn')}`,mix.un&&`未连接：${group('un')}`].filter(Boolean).join('；');
   return {key:'__more',label:`其余 ${rest.length} 个`,hint,state:'more',tone,mix,sub:mix.ok||mix.warn?parts.join(' · '):'都还没连接',kind:'ai',count:null,more:true}}
-const aiStateText=s=>s==='ok'?'已连接':s==='warn'?'需要重新连接':s==='more'?'等待接入':s==='off'?'等待接入':'还没连接';
+const aiStateText=s=>s==='ok'?'已连接':'未连接';
 
 /* ---------- 数据 ---------- */
 const getJSON=url=>fetch(url+(url.includes('?')?'&':'?')+'t='+Date.now(),{cache:'no-store',signal:AbortSignal.timeout(15000)}).then(r=>r.ok?r.json():null).catch(()=>null);
@@ -71,7 +71,7 @@ function buildModel({kb,ov,objects,recent}){
   const sel=window.jieduAiState?.homeSelection(allAis)||{shown:allAis,rest:[]},shown=sel.shown,rest=sel.rest;
   /* r40：「其余 N 个」不再一律算未接入——按里面的真实状态统计，外圈细弧按比例分色，状态点取最需要注意的那一种 */
   const ais=rest.length?[...shown,moreNode(rest)]:shown;
-  const detectedAi=allAis.filter(a=>a.state!=='off').length;
+  const detectedAi=allAis.filter(a=>a.detected).length;
   const indexed=Boolean(kb?.indexed),chunks=Number(ov?.chunk_count)||0,files=Number(kb?.markdown_count)||0,vectorReady=Boolean(ov?.vector_query_ready||ov?.vector_index_ready);
   const archive=cats.find(c=>c.key==='90_原始档案'),okAi=allAis.filter(a=>a.state==='ok').length;
   return {
@@ -89,7 +89,7 @@ function buildModel({kb,ov,objects,recent}){
     next:[
       ...(!kb?.connected?[{text:'先选一个文件夹当知识库',go:()=>switchTo('workspace')}]:[]),
       ...(kb?.connected&&!vectorReady?[{text:'准备语义搜索，搜得更懂意思',go:()=>switchTo('workspace')}]:[]),
-      ...(detectedAi&&!okAi?[{text:allAis.some(a=>a.state==='warn')?'有 AI 连接失效了，重新连接':'连接一个 AI',go:()=>switchTo('access')}]:[])
+      ...(allAis.length&&!okAi?[{text:'连接一个 AI',go:()=>switchTo('access')}]:[])
     ]
   };
 }

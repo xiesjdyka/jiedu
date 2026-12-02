@@ -47,6 +47,22 @@ class OnePromptConnectTests(unittest.TestCase):
         self.assertFalse(web._client_read_verification_current(row|{'client_type':'cursor'},[],permissions,True,
             '2026-10-22T02:00:00+00:00'))
 
+    def test_antigravity_durable_connection_survives_unrelated_config_rewrite(self):
+        permissions=Mock()
+        permissions._policy.return_value=web.PolicyDecision.ALLOW
+        row=dict(client_type='antigravity',internal_id='fixture',status='read_verified',
+                 last_read_at='2026-01-01T12:00:00+00:00',last_read_scope='evidence',last_read_tool='knowledge_search')
+        modified='2026-01-02T12:00:00+00:00'
+        check=web._client_read_verification_current
+        self.assertTrue(check(row,[],permissions,True,modified,recent=False))
+        self.assertFalse(check(row,[],permissions,True,modified))
+        for changes in ({'last_read_at':None},{'status':'revoked'},{'rotated_at':modified},{'last_auth_failure_at':modified}):
+            self.assertFalse(check(row|changes,[],permissions,True,modified,recent=False))
+        for config in (False,None):
+            self.assertFalse(check(row,[],permissions,config,modified,recent=False))
+        permissions._policy.return_value=web.PolicyDecision.DENY
+        self.assertFalse(check(row,[],permissions,True,modified,recent=False))
+
     def test_cursor_removed_config_is_missing_but_invalid_config_needs_review(self):
         from knowledge_bridge import client_config
         with tempfile.TemporaryDirectory() as tmp:

@@ -86,6 +86,24 @@ test('Antigravity 只认当前 MCP 配置的真实读取，聊天归档独立',(
  assert.equal(c.clientRecentRead(verified),false);
  assert.equal(c.accessConnectionLabel({...verified,configuration_current:false}),'未连接');
 });
+test('首页节点、汇总和接入按钮与连接页使用同一连接证据',()=>{
+ const c=environment().c,sharedState=c.window.jieduAiState;
+ const home=fs.readFileSync(path.join(ROOT,'static/home-studio.js'),'utf8');
+ const part=(start,end)=>home.slice(home.indexOf(start),home.indexOf(end,home.indexOf(start)));
+ vm.runInContext(part('function moreNode','const getJSON')+part('function buildModel','/* ---------- 导航'),c);
+ c.AI_NAMES={};
+ for(const valid of [true,false]){
+   const registered=sample.registered.map(row=>({...row,configuration_current:valid&&row.configuration_current}));
+   registered.push({client_type:'antigravity',configuration_current:true,connection_read_verified:valid});
+   const list=sharedState.derive({registered},null);
+   c.window.jieduAiState={...sharedState,list};
+   for(const row of list)assert.equal(row.statusLabel,c.accessConnectionLabel(registered.find(r=>r.client_type===row.key),null,row.key));
+   const m=c.buildModel({kb:{connected:true},ov:{vector_query_ready:true}});
+   assert.equal(m.metrics.find(x=>x.k==='已连接的 AI').v,valid?3:0);
+   assert.equal(m.next.some(x=>x.text==='连接一个 AI'),!valid);
+   assert.equal(c.moreNode(list).mix.ok,valid?3:0);
+ }
+});
 test('排序只依据当前配置/近期验证，不把旧读取排为已接入',()=>{
  const c=environment().c;c.clientAccessState={};const rows=[{client_type:'opencode',last_read_at:'2026-10-01',configuration_current:null,installation_state:'present'},
  {client_type:'zcode',configuration_current:true,installation_state:'present'}];const order=c.orderedBrandedKinds(rows);assert.equal(order[0],'zcode');

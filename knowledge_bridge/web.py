@@ -1033,9 +1033,8 @@ def api_protection_auto_lock(request:Request,payload:ProtectionAutoLockRequest):
 def _client_read_verification_current(row,policies,permissions,configuration_current=True,configuration_modified_at=None,*,recent=True):
     last_read=row.get('last_read_at')
     if not last_read or row.get('status')=='revoked' or configuration_current is False:return False
-    # A historical read cannot prove current connectivity for any client.
-    # A stopped client keeps its configuration and archive; it simply needs a
-    # new successful read before the UI can claim a verified connection.
+    if not recent and row.get('client_type')=='antigravity' and configuration_current is not True:return False
+    # Fresh reads and a previously verified pairing answer different questions.
     try:
         age=(datetime.now(timezone.utc)-datetime.fromisoformat(last_read.replace('Z','+00:00'))).total_seconds()
         if age<0 or (recent and age>300):return False
@@ -1045,7 +1044,9 @@ def _client_read_verification_current(row,policies,permissions,configuration_cur
     if row.get('client_type') in {'workbuddy','opencode','zcode','kimi'}:
         from .client_installation import state as installation_state
         if installation_state(row['client_type'])!='present':return False
-    if row.get('client_type') in {'cursor','antigravity'} and configuration_modified_at:
+    # The durable Antigravity check already verifies the current entry and secret.
+    # Its shared config file can be rewritten without changing this MCP entry.
+    if configuration_modified_at and (row.get('client_type')=='cursor' or (recent and row.get('client_type')=='antigravity')):
         try:
             if datetime.fromisoformat(configuration_modified_at)>datetime.fromisoformat(last_read):return False
         except ValueError:return False

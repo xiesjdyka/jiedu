@@ -791,13 +791,7 @@ function clientPolicyValue(client,scope,operation,selector={}){const rows=(clien
 function clientSelector(){const kind=$('#clientScopeKind')?.value||'all',value=$('#clientScopeValue')?.value.trim()||'';return kind==='all'?{}:(value?{[`${kind}_id`]:value}:{});}
 function clientRecentRead(client){return window.jieduAiState.recentRead(client)}
 function clientConfigurationLabel(client){return window.jieduAiState.configurationLabel(client)}
-function accessConnectionLabel(client,legacy){
-  if(client?.client_type==='antigravity')return (client.connection_read_verified===true||client.read_verification_current===true)&&client.configuration_current===true?'已连接':'未连接';
-  const state=window.jieduAiState.connection(client,legacy);
-  const connected=client ? state.state==='ok'||(state.state==='idle'&&client.configuration_current===true&&client.configuration_state!=='bundle_prepared') :
-    legacy?.configured&&legacy.public_access_unchanged!==false;
-  return connected?'已连接':'未连接';
-}
+function accessConnectionLabel(client,legacy,kind){return window.jieduAiState.isConnected(client,legacy,kind)?'已连接':'未连接'}
 function clientReadLabel(client){return window.jieduAiState.connection(client).label}
 function clientReadEvidence(client){return clientRecentRead(client)?'最近成功读取：'+formatTime(client.last_read_at)+'。验证对应当前权限，不代表实时在线。':client.last_read_at?'历史成功读取：'+formatTime(client.last_read_at)+'。仅保留为历史记录，当前读取尚未验证。':'尚无成功读取记录；配置、安装和进程状态不能代替读取验证。'}
 
@@ -931,7 +925,7 @@ document.addEventListener('focusout',event=>{if($('#clientAccessControl')?.conta
 document.addEventListener('close',event=>{if(event.target?.matches?.('dialog'))setTimeout(()=>{if(clientAccessRefreshVisible())loadClientAccessControl({quiet:true,automatic:true})},0)},true);
 function resolveSelectedClient(){const rows=clientAccessState?.registered||[];return clientAccessSelected.startsWith('preset:')?rows.find(row=>row.client_type===clientAccessSelected.slice(7)&&row.status!=='revoked'):rows.find(row=>row.internal_id===clientAccessSelected)}
 function brandedClientCard(kind,client,legacy){
-  const state=kind==='antigravity'&&!client?'未连接':accessConnectionLabel(client,legacy);
+  const state=accessConnectionLabel(client,legacy,kind);
   const selected=clientAccessSelected===`preset:${kind}`||clientAccessSelected===client?.internal_id?' selected':'';
   return `<button type="button" class="client-identity-card preset${selected}" data-select-client="preset:${kind}" aria-pressed="${!!selected}"><span class="identity-status ${clientRecentRead(client)?'status-read_verified':''}">${state}</span><b>${brandedClientNames[kind]}</b><small>${clientRecentRead(client)?'查看读取时间与权限；不代表实时在线':client?'查看配置、权限与历史记录':legacy?'查看现有配置与记录':'选择后查看接入步骤'}</small></button>`;
 }

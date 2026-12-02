@@ -28,6 +28,13 @@
     if(client.read_verification_current===true&&client.configuration_current!==false)return result('ok','最近读取成功','当前权限下已验证实际读取');
     return result('idle',config,client.configuration_current===true?'已配置，等待第一次读取验证':'等待核对连接配置');
   }
+  function isConnected(client,legacy,kind=client?.client_type){
+    const evidence=connection(client,legacy);
+    if(kind==='antigravity')return !!client&&client.configuration_current===true&&
+      (evidence.state==='ok')&&(client.connection_read_verified===true||client.read_verification_current===true);
+    if(!client)return !!legacy?.configured&&legacy.public_access_unchanged!==false;
+    return evidence.state==='ok'||(evidence.state==='idle'&&client.configuration_current===true&&client.configuration_state!=='bundle_prepared');
+  }
   function recentRead(client){return client?.read_verification_current===true&&connection(client).state==='ok'}
   function derive(status,sources){
     const hidden=new Set(status?.hidden_client_types||[]);
@@ -35,9 +42,10 @@
     const legacy=(status?.legacy||[]).filter(r=>r.configured);
     const src=new Map((sources?.sources||[]).map(x=>[x.id||x.source_id,x]));
     return ORDER.filter(k=>!hidden.has(k)).map((key,i)=>{
-      const client=reg.find(r=>r.client_type===key),leg=legacy.find(r=>r.claimed_id===key||r.client_type===key),found=!!src.get(key)?.detected;
-      const {state,label:statusLabel,hint}=connection(client,leg,{detected:found});
-      return {key,label:NAMES[key],state,statusLabel,hint,order:i};
+      const client=reg.find(r=>r.client_type===key),leg=legacy.find(r=>r.claimed_id===key),found=!!src.get(key)?.detected;
+      const evidence=connection(client,leg,{detected:found}),connected=isConnected(client,leg,key);
+      return {key,label:NAMES[key],state:connected?'ok':'off',statusLabel:connected?'已连接':'未连接',
+        hint:connected?(client?'当前连接配置已核验':'现有连接已配置'):evidence.hint,detected:found||!!client||!!leg,order:i};
     });
   }
   /* 首页外部智能域展示规则（首页与设置页共用）：上限 3–8 / 全部（默认 5）；可指定具体客户端，未指定=自动 */
@@ -130,5 +138,5 @@
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
   /* 故障排查「重新检查」：服务健康 + 连接状态 + 本机来源一起拉一遍 */
   function refreshAll(){return Promise.all([checkHealth(),refresh()]).then(()=>list)}
-  window.jieduAiState={names:NAMES,order:ORDER,connection,configurationLabel,signature,recentRead,derive,refresh,refreshAll,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k)};
+  window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,configurationLabel,signature,recentRead,derive,refresh,refreshAll,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k)};
 })();
