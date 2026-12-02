@@ -156,7 +156,7 @@ html[data-theme] #access#access#access .local-chat-scope{grid-area:scope;margin:
 
 /* 窄窗口：列表和面板上下排 */
 @media (max-width:980px){
-  html[data-theme] #access#access#access .client-access-workspace{grid-template-columns:1fr!important;grid-template-areas:"gate" "list" "panel"}
+  html[data-theme] #access#access#access .client-access-workspace{grid-template-columns:minmax(0,1fr)!important;grid-template-areas:"gate" "list" "panel"}
   html[data-theme] #access#access#access .client-identity-list{border-right:0!important;border-bottom:1px solid var(--line-soft,var(--line))!important}
   html[data-theme] #access#access#access .local-chat-card:not(.local-chat-main){grid-template-columns:minmax(0,1fr);grid-template-areas:"name" "sum" "det" "profile" "btn" "choice" "fb";row-gap:8px}
 }

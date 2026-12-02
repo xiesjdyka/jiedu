@@ -662,3 +662,9 @@ html{scroll-padding-top:24px}.page{scroll-margin-top:24px}
 .local-chat-confirm { font-weight: 600; }
 .local-chat-issue { color: #ec9a71; }
 .local-chat-boundary { opacity: .75; }
+
+/* Keep pairing controls and delivery feedback in the dialog's own scroll area. */
+:is(#pairClientDialog,#clientSecretDialog,#genericDeliveryDialog)[open]{padding:0;box-sizing:border-box;max-width:calc(100% - 16px);max-height:calc(100% - 16px);overflow:auto}
+:is(#pairClientDialog,#clientSecretDialog,#genericDeliveryDialog) .dialog-feedback{position:static;pointer-events:none}
+#genericManualCopy[hidden]{display:none!important}
+#genericManualCopy textarea{box-sizing:border-box;width:100%;user-select:text}

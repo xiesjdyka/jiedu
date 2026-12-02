@@ -325,14 +325,16 @@ class ClientIdentityRegistry:
                 transport: str) -> dict:
         """Create an in-memory pairing candidate without registering an identity."""
         claimed_id=claimed_id.strip().casefold();display_name=display_name.strip()
-        if not CLIENT_NAME_RE.fullmatch(claimed_id) or not display_name:
-            raise ValueError("客户端名称或身份格式无效")
+        if not CLIENT_NAME_RE.fullmatch(claimed_id):
+            raise ValueError("连接标识须为 2 至 64 位，以小写字母或数字开头，仅可包含小写字母、数字、下划线和连字符，例如 my_ai。")
+        if not display_name:
+            raise ValueError("请填写连接显示名")
         if transport not in {"stdio","localhost_http"}:
             raise ValueError("客户端传输方式无效")
         with self._lock:
             if any(row.get("claimed_id")==claimed_id and not row.get("revoked_at")
                    for row in self._load()["clients"].values()):
-                raise ValueError("该客户端声明身份已经配对")
+                raise ValueError("该连接标识已经配对。可在现有连接中更换密钥，或在高级设置中改用新标识，例如 my_ai_2。")
         internal_id=str(uuid.uuid4())
         return {"internal_id":internal_id,"claimed_id":claimed_id,
                 "display_name":display_name,"client_type":str(client_type)[:80],
@@ -345,7 +347,7 @@ class ClientIdentityRegistry:
             data=self._load();claimed_id=str(prepared["claimed_id"])
             if any(row.get("claimed_id")==claimed_id and not row.get("revoked_at")
                    for row in data["clients"].values()):
-                raise ValueError("该客户端声明身份已经配对")
+                raise ValueError("该连接标识已经配对。可在现有连接中更换密钥，或在高级设置中改用新标识，例如 my_ai_2。")
             internal_id=str(prepared["internal_id"])
             row={"internal_id":internal_id,"claimed_id":claimed_id,
                  "display_name":str(prepared["display_name"]),
