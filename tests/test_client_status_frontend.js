@@ -104,6 +104,15 @@ test('首页节点、汇总和接入按钮与连接页使用同一连接证据',
    assert.equal(c.moreNode(list).mix.ok,valid?3:0);
  }
 });
+test('选择 Claude 只显示扩展包下载入口，其他客户端仍显示复制提示词',()=>{
+ const c=vm.createContext({sessionStorage:{getItem:()=>null},esc:v=>v,brandedClientNames:{claude:'Claude',dsh:'DSH'},
+   manualBrandedKinds:new Set(),clientAccessState:{}});
+ vm.runInContext(segment('function brandedConnectPanel(','function claudeConnectPrompt('),c);
+ const claude=c.brandedConnectPanel('claude',null,true);
+ assert.match(claude,/准备并下载 Claude 扩展包<\/button>/);assert.match(claude,/已安装，检查连接/);
+ assert.doesNotMatch(claude,/复制接入提示词/);
+ assert.match(c.brandedConnectPanel('dsh',null,true),/复制接入提示词<\/button>/);
+});
 test('Claude 下载遇到身份不匹配时仅进入确认预览',async()=>{
  const button={dataset:{copyBranded:'claude'},closest:()=>null},calls=[];
  let confirmed=false,preview=null;

@@ -115,7 +115,7 @@ const lockSwitch=(b,s,on)=>`<label class="client-access-switch"><span><b>${b}</b
 let accessPrev={};
 function accessLock(){const bc=$('#access .branded-connect');
   if(bc&&!$('.studio-lock',bc)){const name=$('.branded-connect-overlay h3',bc)?.textContent.replace(/^连接\s*/,'').trim()||'';const lk=document.createElement('div');lk.className='studio-lock';
-    lk.innerHTML=`<div class="sl-body" inert><section class="legacy-permissions"><h4>${escH(name)} 的权限</h4>${lockSwitch('允许此连接访问界渡','连接成功后，可随时在这里收回',true)}<div class="permission-groups">${LOCK_GROUPS.map(([g,items])=>`<details open><summary><b>${g}</b></summary><div>${items.map(t=>lockSwitch(t,'',true)).join('')}</div></details>`).join('')}</div></section></div><div class="sl-veil"><span class="sl-pill"><i></i>复制接入提示词发给智能体，连接成功后自动解锁</span></div>`;
+    lk.innerHTML=`<div class="sl-body" inert><section class="legacy-permissions"><h4>${escH(name)} 的权限</h4>${lockSwitch('允许此连接访问界渡','连接成功后，可随时在这里收回',true)}<div class="permission-groups">${LOCK_GROUPS.map(([g,items])=>`<details open><summary><b>${g}</b></summary><div>${items.map(t=>lockSwitch(t,'',true)).join('')}</div></details>`).join('')}</div></section></div><div class="sl-veil"><span class="sl-pill"><i></i>${$('[data-copy-branded="claude"]',bc)?'在 Claude Desktop 安装扩展并完成读取后解锁':'复制接入提示词发给智能体，连接成功后自动解锁'}</span></div>`;
     bc.append(lk);
   }
   const key=$('#access .client-identity-card[aria-pressed="true"]')?.dataset.selectClient||'';const panel=$('#access .client-permission-panel');if(!panel||!key)return;
