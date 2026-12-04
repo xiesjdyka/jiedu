@@ -50,6 +50,7 @@ docs/changes-1.2.13.md
 docs/changes-1.2.14.md
 docs/changes-1.2.15.md
 docs/changes-1.2.16.md
+docs/changes-1.2.17.md
 docs/changes-20261024.md
 docs/dependencies.json
 docs/development.md
