@@ -104,6 +104,21 @@ test('首页节点、汇总和接入按钮与连接页使用同一连接证据',
    assert.equal(c.moreNode(list).mix.ok,valid?3:0);
  }
 });
+test('Claude 下载遇到身份不匹配时仅进入确认预览',async()=>{
+ const button={dataset:{copyBranded:'claude'},closest:()=>null},calls=[];
+ let confirmed=false,preview=null;
+ const c=vm.createContext({$$:selector=>selector==='[data-copy-branded]'?[button]:[],$:()=>null,
+   brandedClientNames:{claude:'Claude'},confirmClaudeExtensionAction:async()=>confirmed,
+   resolveSelectedClient:()=>({internal_id:'fixture'}),showRotationPreview:plan=>{preview=plan},
+   clientAccessPost:async(url,body)=>{calls.push([url,body.internal_id]);return calls.length===1?
+     {outcome:'rotation_required',client:{internal_id:'fixture'}}:{rotation_id:'preview'}},
+ });
+ vm.runInContext(segment('async function bindBrandedConnect(','/* r40：「连接 AI」页只做差分更新'),c);
+ await c.bindBrandedConnect();await button.onclick();assert.equal(calls.length,0);
+ confirmed=true;await button.onclick();
+ assert.deepEqual(calls,[['/api/client-access/quick-connect/claude','fixture'],['/api/client-access/clients/fixture/rotate',undefined]]);
+ assert.equal(preview.rotation_id,'preview');assert.equal(button.disabled,false);
+});
 test('排序只依据当前配置/近期验证，不把旧读取排为已接入',()=>{
  const c=environment().c;c.clientAccessState={};const rows=[{client_type:'opencode',last_read_at:'2026-10-01',configuration_current:null,installation_state:'present'},
  {client_type:'zcode',configuration_current:true,installation_state:'present'}];const order=c.orderedBrandedKinds(rows);assert.equal(order[0],'zcode');

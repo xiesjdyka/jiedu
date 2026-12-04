@@ -185,6 +185,15 @@ def _manifest(client_id: str, secret: str) -> dict:
             "compatibility": {"platforms": ["win32"]}}
 
 
+def identity_bundle_path(internal_id: str) -> Path:
+    return BUNDLE.parent / "claude-identities" / str(uuid.UUID(internal_id)) / BUNDLE.name
+
+
+def delivery_path(internal_id: str) -> Path:
+    scoped = identity_bundle_path(internal_id)
+    return scoped if scoped.exists() else BUNDLE
+
+
 def read_bundle(path: Path | None = None) -> bytes | None:
     try:
         with (path or BUNDLE).open("rb") as handle:

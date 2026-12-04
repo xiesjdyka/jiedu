@@ -101,6 +101,45 @@ class ClaudeBundleTests(unittest.TestCase):
         self.assertEqual(current, self.bundle.read_bytes())
         self.assertEqual(b'{"synthetic":"preserve"}', self.sentinel.read_bytes())
 
+    def test_stale_package_recovery_is_explicit_and_preserves_original(self):
+        foreign=extension.build_bundle(self.claimed_id,"unmatched-fixture")
+        self.bundle.parent.mkdir(parents=True,exist_ok=True)
+        self.bundle.write_bytes(foreign)
+        result=self.manager.quick_connect("claude",internal_id=self.internal_id)
+        self.assertEqual(result["outcome"],"rotation_required")
+        self.assertTrue(self.registry.configured_secret_matches(self.internal_id,self.secret))
+        before=self.permissions.policies(self.internal_id)
+        plan=self.manager.begin_rotation(self.internal_id)
+        self.manager.cancel(plan["rotation_id"])
+        self.assertTrue(self.registry.configured_secret_matches(self.internal_id,self.secret))
+        plan=self.manager.begin_rotation(self.internal_id)
+        self.manager.commit_rotation(plan["rotation_id"])
+        self.assertFalse(self.registry.configured_secret_matches(self.internal_id,self.secret))
+        self.assertEqual(self.manager.quick_connect("claude")["outcome"],"reused")
+        self.assertEqual(before,self.permissions.policies(self.internal_id))
+        self.assertTrue(self.bundle.read_bytes()==foreign)
+
+    def test_orphan_package_survives_new_pairing_and_redownload(self):
+        self.registry.delete(self.internal_id)
+        self.bundle.parent.mkdir(parents=True,exist_ok=True)
+        self.bundle.write_bytes(b"unrecognized old fixture")
+        with patch.object(self.manager,"_ensure_existing_collection",return_value="waiting_for_source"):
+            created=self.manager.quick_connect("claude")
+            internal=created["client"]["internal_id"]
+            self.assertNotEqual(internal,self.internal_id)
+            self.assertEqual(self.manager.quick_connect("claude",internal_id=internal)["outcome"],"reused")
+        self.assertEqual(self.bundle.read_bytes(),b"unrecognized old fixture")
+        self.assertTrue(extension.identity_bundle_path(internal).is_file())
+        from knowledge_bridge import web
+        from types import SimpleNamespace
+        with patch.object(web,'_owner'),patch.object(web,'_same_origin'),patch.object(web,'_pairing_service',return_value=self.manager):
+            delivered=web.api_claude_extension_download(SimpleNamespace(),internal)
+            self.assertTrue(delivered.body==extension.identity_bundle_path(internal).read_bytes())
+            with self.assertRaises(web.HTTPException) as denied:
+                web.api_claude_extension_download(SimpleNamespace(),self.internal_id)
+            self.assertEqual(404,denied.exception.status_code)
+
+
     def test_rotation_replaces_package_only_after_confirmation(self):
         old = self.prepare().read_bytes()
         policies = self.permissions.policies(self.internal_id)
@@ -154,8 +193,10 @@ class ClaudeBundleTests(unittest.TestCase):
             self.manager.commit_rotation(plan["rotation_id"])
         self.assertEqual(foreign, self.bundle.read_bytes())
         self.assertTrue(self.registry.configured_secret_matches(self.internal_id, self.secret))
-        with self.assertRaisesRegex(ValueError, "其他连接"):
-            self.manager.begin_rotation(self.internal_id)
+        plan=self.manager.begin_rotation(self.internal_id)
+        self.manager.commit_rotation(plan['rotation_id'])
+        self.assertTrue(extension.identity_bundle_path(self.internal_id).is_file())
+        self.assertTrue(self.bundle.read_bytes()==foreign)
 
     def extract_launch(self):
         extracted = self.root / "含空格 Node 入口"

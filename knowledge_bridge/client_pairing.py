@@ -117,7 +117,7 @@ class PairingTransactionManager:
         hidden = hidden_client_types(self.registry.context)
         return [row for row in rows if row["id"] not in hidden]
 
-    def quick_connect(self, client_type: str, profile_id: str | None = None) -> dict:
+    def quick_connect(self, client_type: str, profile_id: str | None = None, *, internal_id: str | None = None) -> dict:
         """Owner-authorized branded pairing; reuse every existing local connection."""
         if client_type in hidden_client_types(self.registry.context):
             raise ValueError('该客户端已从当前工作区隐藏；请先恢复入口')
@@ -126,7 +126,7 @@ class PairingTransactionManager:
         if client_type not in {'codex', 'hermes', 'dsh', 'claude', 'cursor', 'antigravity'}:
             raise ValueError('该客户端尚无已验证的快捷接入流程')
         if client_type=='claude':
-            return self._quick_connect_claude_extension(profile_id)
+            return self._quick_connect_claude_extension(profile_id,internal_id)
         from .client_config import ADAPTERS, _entry_identity, _valid_entry
         with self._lock:
             matches = [row for row in self.registry.list_clients()
@@ -194,9 +194,9 @@ class PairingTransactionManager:
                     'secret':pairing['secret'],'secret_once':True,
                     'auto_archive':'waiting_for_verified_read'}
 
-    def _quick_connect_claude_extension(self, profile_id: str | None = None) -> dict:
+    def _quick_connect_claude_extension(self, profile_id: str | None = None, internal_id: str | None = None) -> dict:
         """Prepare an MCPB; only Claude's own install and a real read finish connection."""
-        from .claude_extension import BUNDLE, build_bundle, inspect_bundle, prepare_bundle, read_bundle, replace_bundle
+        from .claude_extension import build_bundle, delivery_path, identity_bundle_path, inspect_bundle, prepare_bundle, read_bundle, replace_bundle
         from .claude_source_adapter import profile_paths
         with self._lock:
             profiles=[key for key, (_, database, _) in profile_paths().items()
@@ -210,28 +210,34 @@ class PairingTransactionManager:
             chosen=profile_id or profiles[0]
             matches=[row for row in self.registry.list_clients()
                      if row.get('client_type')=='claude' and row.get('status')!='revoked']
-            previous=read_bundle()
-            bundle=inspect_bundle(data=previous, identity_only=True) if previous is not None else None
-            if bundle:
-                matched=next((row for row in matches if row['claimed_id']==bundle['client_id'] and
-                              self.registry.configured_secret_matches(row['internal_id'],bundle['secret'])),None)
-                if matched:
+            if internal_id is not None:
+                matches=[row for row in matches if row['internal_id']==internal_id]
+                if not matches:raise ValueError('选择的 Claude 连接已变化，请刷新连接列表')
+            for client in matches:
+                path=delivery_path(client['internal_id'])
+                try:
+                    previous=read_bundle(path)
+                except (ValueError,OSError):
+                    continue
+                bundle=inspect_bundle(data=previous, identity_only=True) if previous is not None else None
+                if (bundle and bundle['client_id']==client['claimed_id'] and
+                        self.registry.configured_secret_matches(client['internal_id'],bundle['secret'])):
                     if not inspect_bundle(data=previous):
-                        replace_bundle(build_bundle(bundle['client_id'], bundle['secret']), previous)
-                    return {'outcome':'reused','client':matched,'restart_required':False,
+                        replace_bundle(build_bundle(bundle['client_id'], bundle['secret']), previous, path)
+                    return {'outcome':'reused','client':client,'restart_required':False,
                             'auto_archive':self._ensure_existing_collection('claude',chosen),
-                            'extension_ready':True,'extension_download':'/api/client-access/claude-extension/download'}
-                raise ValueError('已存在待安装的 Claude 扩展包，当前身份无法确认；原包保留等待核对')
+                            'extension_ready':True,'extension_download':'/api/client-access/claude-extension/download?internal_id='+client['internal_id']}
+            if len(matches)==1:
+                return {'outcome':'rotation_required','client':matches[0],'extension_ready':False}
             if matches:
-                raise ValueError('已有 Claude 身份，但无法核对旧扩展包；可在该连接中重新生成凭据并下载新包')
-            if previous is not None:
-                raise ValueError('现有 Claude 扩展包无法核对；已保留原包')
+                raise ValueError('存在多个 Claude 连接，请选择要恢复的连接，再点“更换连接密钥”重新生成扩展包')
             preset=next(row for row in self.presets() if row['id']=='claude')
             prepared=self.registry.prepare(preset['suggested_claimed_id'],preset['display_name'],'claude','stdio')
             prepared['archive_source']=SourceConnections.descriptor('claude')
             created=False;committed=None
             try:
-                prepare_bundle(prepared['claimed_id'],prepared['secret'])
+                path=identity_bundle_path(prepared['internal_id'])
+                prepare_bundle(prepared['claimed_id'],prepared['secret'],path)
                 created=True
                 committed=self.registry.commit_prepared(prepared)
                 for scope,operation,decision in self._policies(None):
@@ -243,12 +249,12 @@ class PairingTransactionManager:
                 if committed:
                     try:self.permissions.remove_client(committed['internal_id'])
                     finally:self.registry.rollback_new(committed['internal_id'])
-                if created:BUNDLE.unlink(missing_ok=True)
+                if created:path.unlink(missing_ok=True)
                 raise
             collection=self._ensure_existing_collection('claude',chosen)
             return {'outcome':'paired','client':committed,'restart_required':True,
                     'auto_archive':collection,'extension_ready':True,
-                    'extension_download':'/api/client-access/claude-extension/download'}
+                    'extension_download':'/api/client-access/claude-extension/download?internal_id='+committed['internal_id']}
 
     def _ensure_existing_collection(self, client_type: str, profile_id: str | None = None) -> str:
         """Only fill an absent collector state; preserve pause, scope and cursors."""
@@ -327,23 +333,27 @@ class PairingTransactionManager:
             self._expire();prepared=self.registry.prepare_rotation(internal_id)
             adapter=self._adapter(prepared["client_type"],prepared["transport"])
             if adapter == 'claude':
-                from .claude_extension import inspect_bundle, read_bundle
-                previous = read_bundle()
-                bundle = inspect_bundle(data=previous, identity_only=True) if previous is not None else None
-                if bundle and bundle['client_id'] != prepared['claimed_id']:
-                    raise ValueError('现有 Claude 扩展包属于其他连接')
-                if previous is not None and not bundle:
-                    active = [row for row in self.registry.list_clients()
-                              if row['client_type'] == 'claude' and row['status'] != 'revoked']
-                    if len(active) != 1 or active[0]['internal_id'] != internal_id:
-                        raise ValueError('无法确定旧 Claude 扩展包所属的连接')
+                from .claude_extension import delivery_path, identity_bundle_path, inspect_bundle, read_bundle
+                path=delivery_path(internal_id)
+                scoped=identity_bundle_path(internal_id)
+                if path!=scoped:
+                    # Only replace a legacy shared package when its verifier belongs to this identity.
+                    try:
+                        previous=read_bundle(path)
+                        bundle=inspect_bundle(data=previous,identity_only=True) if previous else None
+                    except (ValueError,OSError):
+                        bundle=None
+                    if not (bundle and bundle['client_id']==prepared['claimed_id'] and
+                            self.registry.configured_secret_matches(internal_id,bundle['secret'])):
+                        path=scoped
+                if path==scoped:previous=read_bundle(path)
                 rotation_id = secrets.token_urlsafe(32)
                 self._pending[rotation_id] = {'kind':'rotation', 'prepared':prepared, 'adapter':adapter,
-                                             'previous_bundle':previous, 'expires_at':time.monotonic()+self.ttl_seconds}
+                                             'bundle_path':path, 'previous_bundle':previous, 'expires_at':time.monotonic()+self.ttl_seconds}
                 return {'rotation_id':rotation_id, 'extension_replacement':True,
                         'client':{key:prepared[key] for key in ('internal_id','claimed_id','display_name','client_type','transport')},
                         'config':{'target_path':'界渡本机 Claude 扩展包',
-                                  'diff':'确认后会替换之前的扩展包，旧凭据失效。'},
+                                  'diff':('确认后会替换之前的扩展包，旧凭据失效。' if previous is not None else '确认后为当前身份生成独立扩展包，旧凭据失效；原有其他扩展包保留。')},
                         'task_impact':'在 Claude Desktop 安装新扩展包后，再实际读取一次。'}
             if adapter in {'manual','doubao_work'}:
                 delivery=generic_stdio_config(prepared['claimed_id'],self.registry.context.root,local_path());key=secrets.token_urlsafe(32)
@@ -373,7 +383,7 @@ class PairingTransactionManager:
                     prepared = row['prepared']
                     data = build_bundle(prepared['claimed_id'], prepared['secret'])
                     previous = row['previous_bundle']
-                    replace_bundle(data, previous)
+                    replace_bundle(data, previous, row['bundle_path'])
                     try:
                         client = self.registry.commit_rotation(prepared)
                     except Exception as exc:
@@ -382,10 +392,10 @@ class PairingTransactionManager:
                         # package paired with the already committed verifier.
                         if self.registry.configured_secret_matches(prepared['internal_id'], prepared['secret']):
                             raise ValueError('新扩展包已保存，请重新下载并核对连接状态') from exc
-                        replace_bundle(previous, data)
+                        replace_bundle(previous, data, row['bundle_path'])
                         raise
                     return {'rotated':True, 'client':client, 'extension_ready':True,
-                            'extension_download':'/api/client-access/claude-extension/download'}
+                            'extension_download':'/api/client-access/claude-extension/download?internal_id='+client['internal_id']}
                 if row['adapter'] in {'manual','doubao_work'}:
                     client=self.registry.commit_rotation(row['prepared'])
                     return {'rotated':True,'client':client,'manual_configuration':True,'delivery':row['delivery'],'secret':row['prepared']['secret'],'secret_once':True,'restart_required':False}

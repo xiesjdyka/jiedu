@@ -1091,8 +1091,8 @@ def _client_configuration_evidence(row,registry):
         from .client_installation import state as installation_state
         return unknown|{'current':False if installation_state(row['client_type'])=='absent' else None}
     if row.get('client_type')=='claude':
-        from .claude_extension import inspect_bundle
-        try:bundle=inspect_bundle()
+        from .claude_extension import delivery_path, inspect_bundle
+        try:bundle=inspect_bundle(delivery_path(row['internal_id']))
         except (OSError,ValueError):return unknown|{'state':'unreadable'}
         matches=bool(bundle and bundle['client_id']==row['claimed_id'] and
                      registry.configured_secret_matches(row['internal_id'],bundle['secret']))
@@ -1235,28 +1235,31 @@ def api_client_access_create(request:Request,payload:ClientPairRequest):
 
 class QuickConnectRequest(BaseModel):
     profile_id: str | None = None
+    internal_id: str | None = None
 
 @app.post('/api/client-access/quick-connect/{client_type}')
 def api_client_quick_connect(client_type:str,request:Request,payload:QuickConnectRequest | None = None):
     _same_origin(request);_owner(request,refresh=True)
-    try:return _pairing_service(request).quick_connect(client_type,payload.profile_id if payload else None)
+    try:return _pairing_service(request).quick_connect(client_type,payload.profile_id if payload else None,internal_id=payload.internal_id if payload else None)
     except (ValueError,OSError) as exc:raise HTTPException(409,str(exc))
 
 @app.post('/api/client-access/claude-extension/download')
-def api_claude_extension_download(request:Request):
+def api_claude_extension_download(request:Request,internal_id:str|None=None):
     _same_origin(request);_owner(request,refresh=True)
-    from .claude_extension import inspect_bundle, read_bundle
+    from .claude_extension import delivery_path, inspect_bundle, read_bundle
+    registry=_pairing_service(request).registry
+    clients=[row for row in registry.list_clients() if row.get('client_type')=='claude' and row.get('status')!='revoked'
+             and (internal_id is None or row['internal_id']==internal_id)]
+    if not clients:raise HTTPException(404,'未找到可交付的 Claude 身份')
     try:
-        data = read_bundle()
+        data=read_bundle(delivery_path(clients[0]['internal_id'])) if len(clients)==1 else read_bundle()
     except (OSError, ValueError) as exc:
         raise HTTPException(409, 'Claude 扩展包无法读取，请重新准备') from exc
     if data is None:raise HTTPException(404,'Claude 扩展包尚未准备')
     row=inspect_bundle(data=data)
     if not row:raise HTTPException(409,'Claude 扩展包入口无法核验，请重新准备并下载')
-    registry=_pairing_service(request).registry
     if not any(client['claimed_id']==row['client_id'] and
-               registry.configured_secret_matches(client['internal_id'],row['secret'])
-               for client in registry.list_clients() if client.get('client_type')=='claude' and client.get('status')!='revoked'):
+               registry.configured_secret_matches(client['internal_id'],row['secret']) for client in clients):
         raise HTTPException(409,'Claude 扩展包身份无法核对')
     return Response(data,media_type='application/octet-stream',
                     headers={'Content-Disposition':'attachment; filename="jiedu-claude.mcpb"',

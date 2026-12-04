@@ -94,7 +94,7 @@ class BrandedConnectTests(unittest.TestCase):
                 web._same_origin(SimpleNamespace(headers={'origin':'http://127.0.0.1:8765',
                      'host':'127.0.0.1:8765'},url=request.url))
             registry=SimpleNamespace(list_clients=lambda:[{'client_type':'claude','status':'paired_not_seen',
-                                                              'claimed_id':'claude_fixture','internal_id':'fixture'}],
+                                                              'claimed_id':'claude_fixture','internal_id':'00000000-0000-4000-a000-000000000001'}],
                                      configured_secret_matches=lambda _id, secret:secret=='fixture-secret')
             service=SimpleNamespace(registry=registry)
             with patch.object(web,'_same_origin'), patch.object(web,'_owner',side_effect=HTTPException(403,'Owner required')):
@@ -129,10 +129,11 @@ class BrandedConnectTests(unittest.TestCase):
             with patch('knowledge_bridge.claude_source_adapter.profile_paths',return_value=profiles), \
                  patch.object(extension,'BUNDLE',bundle):
                 result=manager.quick_connect('claude')
+                delivered=extension.delivery_path(result['client']['internal_id'])
             self.assertEqual('paired',result['outcome'])
             self.assertEqual('waiting_for_source',result['auto_archive'])
-            self.assertEqual('/api/client-access/claude-extension/download',result['extension_download'])
-            self.assertTrue(bundle.is_file())
+            self.assertEqual('/api/client-access/claude-extension/download?internal_id='+result['client']['internal_id'],result['extension_download'])
+            self.assertTrue(delivered.is_file())
             self.assertFalse((context.sync/'claude-source-adapter.json').exists())
 
 
