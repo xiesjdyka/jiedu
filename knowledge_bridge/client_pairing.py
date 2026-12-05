@@ -240,16 +240,22 @@ class PairingTransactionManager:
                 prepare_bundle(prepared['claimed_id'],prepared['secret'],path)
                 created=True
                 committed=self.registry.commit_prepared(prepared)
-                for scope,operation,decision in self._policies(None):
-                    self.permissions.set_policy(committed['internal_id'],scope,operation,decision)
+                self.permissions.set_policies(committed['internal_id'], self._policies(None))
                 SourceConnections(self.registry.context).bind(committed['internal_id'],prepared['archive_source'])
                 self.registry.audit('claude_extension_prepared',committed['claimed_id'],
                                     committed['internal_id'],'success',adapter='claude')
-            except Exception:
-                if committed:
-                    try:self.permissions.remove_client(committed['internal_id'])
-                    finally:self.registry.rollback_new(committed['internal_id'])
-                if created:path.unlink(missing_ok=True)
+            except Exception as exc:
+                try:
+                    if committed:
+                        try:
+                            self.permissions.remove_client(committed['internal_id'])
+                        finally:
+                            self.registry.rollback_new(committed['internal_id'])
+                finally:
+                    if created:
+                        path.unlink(missing_ok=True)
+                if getattr(exc, 'winerror', None) in {5, 32, 33}:
+                    raise ValueError('界渡未能保存配对文件。请稍后重试；若持续失败，请检查工作区文件的写入权限和占用。') from exc
                 raise
             collection=self._ensure_existing_collection('claude',chosen)
             return {'outcome':'paired','client':committed,'restart_required':True,

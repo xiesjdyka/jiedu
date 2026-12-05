@@ -54,6 +54,31 @@ class ClaudeBundleTests(unittest.TestCase):
         self.secret = self.identity["secret"]
         self.permissions.set_policy(self.internal_id, "formal", "read", "deny")
 
+    def test_permissions_replace_refused_then_retry(self):
+        self.registry.rollback_new(self.internal_id)
+        original = os.replace
+        failures = 0
+
+        def busy(source, destination):
+            nonlocal failures
+            if Path(destination) == self.permissions.path and failures < 7:
+                failures += 1
+                err = PermissionError("synthetic lock")
+                err.winerror = 5
+                raise err
+            return original(source, destination)
+
+        before = self.permissions.path.read_bytes()
+        with patch("knowledge_bridge.client_access.os.replace", side_effect=busy), patch("knowledge_bridge.client_access.time.sleep"):
+            with self.assertRaisesRegex(ValueError, "配对文件"):
+                self.manager.quick_connect("claude")
+            self.assertEqual(self.permissions.path.read_bytes(), before)
+            self.assertFalse(self.registry.list_clients())
+            self.assertFalse(list(self.control.rglob("*.mcpb")))
+            self.assertFalse(list(self.permissions.path.parent.glob(".permissions.json.*.tmp")))
+            self.assertTrue(self.manager.quick_connect("claude")["extension_ready"])
+        self.assertEqual(failures, 7)
+
     def write_fixture(self, manifest, script=None):
         self.bundle.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(self.bundle, "w") as archive:

@@ -31,8 +31,18 @@ def _now() -> str:
 def _atomic(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", "utf-8")
-    os.replace(temporary, path)
+    try:
+        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", "utf-8")
+        for delay in (0.025, 0.05, 0.1, 0.2, 0.4, None):
+            try:
+                os.replace(temporary, path)
+                return
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in {5, 32, 33} or delay is None:
+                    raise
+                time.sleep(delay)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -786,20 +796,30 @@ class ClientPermissionService:
 
     def set_policy(self, internal_id: str, scope: str, operation: str, decision: str,
                    selector: dict | None = None) -> dict:
-        scope_value=KnowledgeScope(scope);operation_value=ClientOperation(operation);decision_value=PolicyDecision(decision)
-        if operation_value in {ClientOperation.EXPORT_PROTECTED,ClientOperation.DELETE,ClientOperation.MIGRATE} and decision_value==PolicyDecision.ALLOW:
-            raise ValueError("导出、删除和迁移不能设置为永久允许")
+        return self.set_policies(internal_id, [(scope, operation, decision)], selector)[0]
+
+    def set_policies(self, internal_id, policies, selector=None):
+        entries = []
+        for scope, operation, decision in policies:
+            scope = KnowledgeScope(scope)
+            operation = ClientOperation(operation)
+            decision = PolicyDecision(decision)
+            if operation in {ClientOperation.EXPORT_PROTECTED, ClientOperation.DELETE, ClientOperation.MIGRATE} and decision == PolicyDecision.ALLOW:
+                raise ValueError("导出、删除和迁移不能设置为永久允许")
+            entries.append((self._rule_key(scope, operation, selector), {
+                "scope": scope.value, "operation": operation.value, "decision": decision.value,
+                "selector": selector or {}, "updated_at": _now(),
+            }))
         if not any(row["internal_id"]==internal_id and row["status"]!="revoked" for row in self.registry.list_clients()):
             raise ValueError("客户端不存在或已撤销")
         with self._lock, _interprocess_lock(self.lock_path):
-            data=self._load();rules=data["rules"].setdefault(internal_id,{})
-            key=self._rule_key(scope_value,operation_value,selector)
-            rules[key]={"scope":scope_value.value,"operation":operation_value.value,
-                        "decision":decision_value.value,"selector":selector or {},"updated_at":_now()}
+            data = self._load()
+            data["rules"].setdefault(internal_id, {}).update(entries)
             self._save(data)
-        self.registry.audit("policy_updated",None,internal_id,"success",scope=scope_value.value,
-                            operation=operation_value.value,decision=decision_value.value)
-        return rules[key]
+        for _, row in entries:
+            self.registry.audit("policy_updated", None, internal_id, "success", scope=row["scope"],
+                                operation=row["operation"], decision=row["decision"])
+        return [row for _, row in entries]
 
     def policies(self, internal_id: str) -> list[dict]:
         return list(self._load()["rules"].get(internal_id,{}).values())
@@ -834,7 +854,10 @@ class ClientPermissionService:
 
     def remove_client(self, internal_id: str) -> None:
         with self._lock, _interprocess_lock(self.lock_path):
-            data=self._load();data["rules"].pop(internal_id,None)
+            data=self._load()
+            if internal_id not in data["rules"] and not any(row.get("client_internal_id")==internal_id for row in data["approvals"].values()):
+                return
+            data["rules"].pop(internal_id,None)
             for key,row in list(data["approvals"].items()):
                 if row.get("client_internal_id")==internal_id:data["approvals"].pop(key,None)
             self._save(data)
