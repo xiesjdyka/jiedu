@@ -2696,9 +2696,12 @@ def api_external_wiki(action:str,request:Request,payload:dict):
     with manager._lock,permissions._lock,registry._lock:
         identity=_http_client_identity(request)
         service=KnowledgeWiki(active_workspace())
-        def authorize(path):
+        def authorize(path,*,historical=False):
             if (active_workspace().root/path).is_file():
                 target=resolve_document_target(active_workspace(),path);scope,selector=target.scope,target.selector
+            elif Path(path).parts[:1]==('90_原始档案',):
+                if not historical:raise ValueError('原始档案来源不存在，请核对迁移记录或恢复原来源')
+                scope,selector=KnowledgeScope.EVIDENCE,{'document_path':path,'chunk_id':''}
             else:
                 from .writer_core import Writer
                 target=Writer(active_workspace().root,active_workspace().versions/'formal-memory').target(path)
@@ -2706,6 +2709,8 @@ def api_external_wiki(action:str,request:Request,payload:dict):
                 scope,selector=KnowledgeScope.FORMAL,{'document_path':path,'chunk_id':''}
             decision=permissions.authorize(identity,scope,'read',selector,protection_session=manager.protection_session_id)
             if decision.outcome.value!='allow':raise HTTPException(403,'当前客户端尚未获准读取 Wiki 整理来源')
+        def authorize_renewal(path):
+            authorize(path,historical=True)
         try:
             if action in {'daily-start','daily-finish'}:
                 from .wiki_daily_runs import WikiDailyRuns
@@ -2716,19 +2721,19 @@ def api_external_wiki(action:str,request:Request,payload:dict):
                 renew=CandidateReorganization(active_workspace())
                 if action=='daily-start':
                     result=daily.start(identity.internal_id,authorize,payload.get('heartbeat_turn_id'))
-                    if result.get('status')=='running' and isinstance(result.get('job'),dict):result['job']=renew.attach(result['job'],identity.internal_id,authorize,_candidate_readiness,_organization_auth_revision(identity.internal_id,[]),run_id=result['run']['run_id'])
+                    if result.get('status')=='running' and isinstance(result.get('job'),dict):result['job']=renew.attach(result['job'],identity.internal_id,authorize_renewal,_candidate_readiness,_organization_auth_revision(identity.internal_id,[]),run_id=result['run']['run_id'])
                     return result
-                if payload['outcome']=='succeeded':renew.verify_run_completed(identity.internal_id,payload['run_id'],authorize,_organization_auth_revision(identity.internal_id,[]))
+                if payload['outcome']=='succeeded':renew.verify_run_completed(identity.internal_id,payload['run_id'],authorize_renewal,_organization_auth_revision(identity.internal_id,[]))
                 return daily.finish(identity.internal_id,authorize,payload['run_id'],payload['outcome'],payload.get('reason',''))
             if action=='start':
                 if set(payload)-{'new_batch'} or type(payload.get('new_batch',False)) is not bool:raise ValueError('只接受明确开始下一轮的 new_batch 布尔值')
                 from .candidate_reorganization import CandidateReorganization
                 renewal=CandidateReorganization(active_workspace());revision=_organization_auth_revision(identity.internal_id,[])
                 if payload.get('new_batch',False):
-                    refreshed=renewal.refresh_pending(identity.internal_id,authorize,_candidate_readiness,revision)
+                    refreshed=renewal.refresh_pending(identity.internal_id,authorize_renewal,_candidate_readiness,revision)
                     if refreshed is not None:return refreshed
                 result=service.claim(identity.internal_id,authorize,new_batch=payload.get('new_batch',False),close_legacy=payload.get('new_batch',False))
-                return renewal.attach(result,identity.internal_id,authorize,_candidate_readiness,revision,new_batch=payload.get('new_batch',False))
+                return renewal.attach(result,identity.internal_id,authorize_renewal,_candidate_readiness,revision,new_batch=payload.get('new_batch',False))
             if payload:raise ValueError('此入口不接受客户端伪造状态、进度或调度回执')
             if action=='status':
                 status=service.status()

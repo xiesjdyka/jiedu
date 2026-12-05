@@ -25,6 +25,81 @@ class ReorganizationLinkTests(unittest.TestCase):
     if page.get('snapshot_id'):proof.update(snapshot_id=page['snapshot_id'],snapshot_job_id=page['snapshot_job_id'])
     evidence.append(proof)
   return self.payload|{'job_id':task['job_id'],'target_path':task['target_path'],'expected_target_hash':task['expected_target_hash'],'proposed_content':'# 测试\n用户现在决定使用 JSON。\n','evidence':evidence,'request_id':'renew-'+task['old_candidate_id']}
+ def relocated_fixture(self):
+  from knowledge_bridge.wiki_snapshots import WikiSnapshots
+  from knowledge_bridge.writer_core import save
+  root=self.context.root
+  old_folder=self.context.raw_archive/'ChatGPT'/'old-title'
+  new_folder=old_folder.with_name('new-title')
+  member='01_对话/conversation.md'
+  old=(old_folder/member).relative_to(root).as_posix()
+  current=(new_folder/member).relative_to(root).as_posix()
+  manifest={'source_key':'codex','source_instance':'fixture-instance','source_session_id':'fixture-session','session_key':'key'}
+  save(old_folder/'03_元数据/manifest.json',manifest)
+  (old_folder/member).parent.mkdir()
+  (old_folder/member).write_bytes(b'old title. first proof. second proof.')
+  snapshots=WikiSnapshots(self.context).capture([old])
+  org=Organizer(self.context)
+  job=org.start(self.client,'evidence','90_原始档案','history',source_paths=[old],snapshots=snapshots)
+  page=org.read(self.client,job['job_id'],old,authorization_revision='old-revision')
+  evidence=[]
+  for text in ('first proof','second proof'):
+   start=page['content'].index(text)
+   evidence.append({'source_path':old,'version':page['version'],'snapshot_job_id':job['job_id'],'snapshot_id':page['snapshot_id'],
+                    'byte_start':start,'byte_end':start+len(text),'quote':text,'quote_sha256':sha(text.encode()),'scope':'evidence'})
+  candidate=memory.create_candidate({'type':'knowledge','title':'rename-fixture','content':'review fixture',
+      'evidence':evidence,'provenance':self.old_record['provenance']|{'job_id':job['job_id'],'request_id':'rename-fixture'}})['candidate']['candidate_id']
+  old_folder.rename(new_folder)
+  # The full old prefix changed. Both original slices still match.
+  (new_folder/member).write_bytes(b'new title. first proof. second proof. appended')
+  save(self.context.state/'archive-sessions.json',{'sessions':{'key':manifest|{'relative_path':new_folder.relative_to(root).as_posix()}}})
+  return candidate,old,current
+ def test_renamed_archive_receives_unread_job_and_can_submit_only_after_reread(self):
+  candidate,old,current=self.relocated_fixture()
+  task=next(t for t in self.claim()['reorganization']['items'] if t['old_candidate_id']==candidate)
+  job=Organizer(self.context).load(task['job_id'],self.client)
+  self.assertEqual({old:current},job['relocated_sources'])
+  self.assertEqual([current],task['source_paths'])
+  self.assertTrue(all(r['offset']==0 for r in job['sources']))
+  self.assertEqual('pending',memory.candidate_source(candidate)['status'])
+  payload=self.prepare(task)
+  result=self.call('submit',payload)
+  self.assertEqual('pending',memory.candidate_source(result['candidate_id'])['status'])
+  self.assertEqual(old,memory.candidate_source(candidate)['evidence'][0]['source_path'])
+  self.assertEqual(self.initial_target,(self.context.root/self.target).read_bytes())
+ def test_renamed_archive_second_quote_mismatch_stays_pending_and_can_retry(self):
+  candidate,old,current=self.relocated_fixture()
+  path=self.context.root/current;raw=path.read_bytes();path.write_bytes(raw.replace(b'second',b'broken'))
+  task=next(t for t in self.claim()['reorganization']['items'] if t['old_candidate_id']==candidate)
+  self.assertEqual('needs_attention',task['status']);self.assertNotIn('job_id',task)
+  path.write_bytes(raw)
+  task=next(t for t in self.claim()['reorganization']['items'] if t['old_candidate_id']==candidate)
+  self.assertIn('job_id',task)
+ def test_rename_ambiguous_manifest_or_missing_blob_never_issues_job(self):
+  from knowledge_bridge.wiki_snapshots import WikiSnapshots
+  candidate,old,current=self.relocated_fixture()
+  folder=(self.context.root/current).parent.parent
+  duplicate=folder.with_name('duplicate')/'03_元数据/manifest.json'
+  duplicate.parent.mkdir(parents=True)
+  duplicate.write_bytes((folder/'03_元数据/manifest.json').read_bytes())
+  def blocked():
+   task=next(t for t in self.claim()['reorganization']['items'] if t['old_candidate_id']==candidate)
+   self.assertEqual('needs_attention',task['status']);self.assertNotIn('job_id',task)
+   self.assertEqual('pending',memory.candidate_source(candidate)['status'])
+   return task['failure']
+  self.assertIn('唯一',blocked())
+  duplicate.unlink()
+  ev=memory.candidate_source(candidate)['evidence'][0]
+  WikiSnapshots(self.context).path(ev['snapshot_id']).write_bytes(b'corrupt fixture')
+  self.assertIn('完整性',blocked())
+ def test_renamed_source_requires_permission_on_original_and_current_paths(self):
+  candidate,old,current=self.relocated_fixture()
+  renewal=CandidateReorganization(self.context)
+  for denied in (old,current):
+   def authorize(path):
+    if path==denied:raise HTTPException(403,'synthetic denial')
+   with self.assertRaises(HTTPException):
+    renewal.renewal_sources(memory.candidate_source(candidate),self.client,authorize,{})
  def test_automatic_claim_fresh_reads_new_pending_history_and_retry(self):
   self.stale();first=self.claim();task=self.task(first);again=self.task(self.claim());self.assertEqual(task['job_id'],again['job_id'])
   status=self.call('status',{'job_id':task['job_id']});self.assertEqual(self.old,status['old_candidate']['candidate_id']);self.assertEqual(self.old_record['content'],status['old_candidate']['content'])
