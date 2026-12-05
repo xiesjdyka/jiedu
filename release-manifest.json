@@ -38,8 +38,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 8748,
-      "sha256": "9005155e2504fc486c780237c643acaaedc84d5c3d040484f22ad1afd8becb1d"
+      "bytes": 8764,
+      "sha256": "9d955fb29edbdef680d4a9805a3a732b340213fb4fb4ae35a0cda56bc96171dc"
     },
     {
       "path": "RELEASE_NOTES.md",
@@ -59,7 +59,7 @@
     {
       "path": "VERSION",
       "bytes": 7,
-      "sha256": "def65f6e126b8289916c66a36d8532fe268897e174531b44e2b3fb1b0022865b"
+      "sha256": "1046822942b68dbf8a31e81e25f587c411ec42cfa7b13498b2df79723e8b248a"
     },
     {
       "path": "butler-resources.lock.json",
@@ -267,6 +267,11 @@
       "sha256": "3e61c40e937bd26f89cebeb6b3a1fab2f733ff356bcc6f6fe4be19fd3e3bc060"
     },
     {
+      "path": "docs/changes-1.2.18.md",
+      "bytes": 479,
+      "sha256": "6d31a80ba8f93d12023f774422f48407d851f51ec517389d9e5a0b722a13ecdf"
+    },
+    {
       "path": "docs/changes-20261024.md",
       "bytes": 4063,
       "sha256": "2173cd4185c0787a3da3d3d0e0f376b5955e648c2111e104482e3c02b01c8d7f"
@@ -303,8 +308,8 @@
     },
     {
       "path": "docs/release-status.md",
-      "bytes": 14627,
-      "sha256": "6399124b80a9a9006dcefbc47eeb937e5edbf705e8ff1cbad9529d7460c8fdc7"
+      "bytes": 14742,
+      "sha256": "215b056f7709faa94bb2c0484c905d58996826f5e44b53bff1efe09a2a37c410"
     },
     {
       "path": "docs/release-version.md",
@@ -364,7 +369,7 @@
     {
       "path": "knowledge_bridge/__init__.py",
       "bytes": 23,
-      "sha256": "2f2089284b730bbb12e8c971562927addcfdb7bf678b988838419434f3c09f05"
+      "sha256": "5dc10b2126504cccbce2166d47871d3a4b8e1af8883fcdaaffe2fd207f90bbb0"
     },
     {
       "path": "knowledge_bridge/ai_access.py",
@@ -478,8 +483,8 @@
     },
     {
       "path": "knowledge_bridge/candidate_reorganization.py",
-      "bytes": 15769,
-      "sha256": "4c38748ea0ad70bd3cf28cbc67bb3bc8aa7c99b9efb9cf22d7e93620ec350866"
+      "bytes": 21002,
+      "sha256": "e7c59af70b96efa64fbb15467e45cb54e742848f922d412756ca523111d80406"
     },
     {
       "path": "knowledge_bridge/chatgpt_adapter.py",
@@ -503,8 +508,8 @@
     },
     {
       "path": "knowledge_bridge/client_access.py",
-      "bytes": 57001,
-      "sha256": "b603701559d866f6f53b10e8a90607076b3fed6dec4244dbad6c5bae44c27f2a"
+      "bytes": 57851,
+      "sha256": "68ca9183d38c2fbdad0c73328a4eb696b68909234f448e99ce4df62b34240007"
     },
     {
       "path": "knowledge_bridge/client_config.py",
@@ -518,8 +523,8 @@
     },
     {
       "path": "knowledge_bridge/client_pairing.py",
-      "bytes": 36727,
-      "sha256": "c9446a57d778ad6c23d3d5cfa9601631beea3a287698ac541d4557bc1148ea2d"
+      "bytes": 37040,
+      "sha256": "7d7c8c2d814ec5e0acf10d6f94276ad8f8862d6679671628ae6fd9ba11485776"
     },
     {
       "path": "knowledge_bridge/client_visibility.py",
@@ -998,8 +1003,8 @@
     },
     {
       "path": "knowledge_bridge/web.py",
-      "bytes": 196511,
-      "sha256": "ee38b21b6cad621fc0fd9778568c6eb6061ab8d27b50c4b48f87370dfe3bac68"
+      "bytes": 196920,
+      "sha256": "9a6264f64cdd524608072f4fcc16fd82acdc8ab7e2adf05fe9baf7af6e09be63"
     },
     {
       "path": "knowledge_bridge/wiki_daily_runs.py",
@@ -1078,13 +1083,13 @@
     },
     {
       "path": "public-source-files.txt",
-      "bytes": 13886,
-      "sha256": "602d801957220ac08c8ee989832eb52801bfd3feddaeddc8505df1f9c18e72d4"
+      "bytes": 13909,
+      "sha256": "babc43d8a104589e68d0270f89cc08a438a3de5269726b1dc33622db4f6ee5c2"
     },
     {
       "path": "pyproject.toml",
       "bytes": 1109,
-      "sha256": "30253adb3015f7fa503297b285601dc0596d8f53f4fe4d822e9e34319fe0e433"
+      "sha256": "390a71f4b07309fca7cd92397628b4163cc0ab029c2c5b57f4f9c7c5620c1980"
     },
     {
       "path": "requirements.lock.txt",
@@ -1653,8 +1658,8 @@
     },
     {
       "path": "tests/test_claude_extension.py",
-      "bytes": 19684,
-      "sha256": "c84eef05d95efe0e96d3f0516ed3cc052176a52adad724406b3bc9ec4c733f56"
+      "bytes": 20915,
+      "sha256": "b697e2505704eab9d10daf45fad43bba813230ceb73c83f5eb08a2a9c1a52d92"
     },
     {
       "path": "tests/test_claude_source_recovery.py",
@@ -2098,8 +2103,8 @@
     },
     {
       "path": "tests/test_reorganization_link.py",
-      "bytes": 19886,
-      "sha256": "e910ff2d1f952002ddcdd27eb0b3db705e2c145954bb5ca00e6db573ebee96d8"
+      "bytes": 24709,
+      "sha256": "a42e7cb2b31410dc9849e13b83e9363919f48ccd273402dc7d9a37bf5f9d20e7"
     },
     {
       "path": "tests/test_retrieval_contention.py",
