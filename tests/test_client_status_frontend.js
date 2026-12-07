@@ -195,6 +195,21 @@ test('用户操作期间旧快照失效，写入完成后读取新状态',async(
  const reading=c.loadClientAccessControl({automatic:true});await c.clientAccessPost('/synthetic-fixture',{});const fresh=c.loadClientAccessControl();d.resolve({registered:[{internal_id:'before-save'}]});await fresh;
  assert.equal(e.renders.length,1);assert.equal(c.clientAccessState.registered[0].internal_id,'after-save');
 });
+test('Claude 专属扩展需要成功读取，检查按钮立即显示结果，超过五分钟仍保持连接',async()=>{
+ const e=environment(),c=e.c,b=e.node('sent'),messages=[];
+ const row={internal_id:'fixture',client_type:'claude',configuration_current:true,configuration_present:true,configuration_state:'bundle_prepared'};
+ c.status={registered:[{...row,internal_id:'other',connection_read_verified:true},row]};
+ c.clientAccessSelected='fixture';c.sentBusy=true;c.showToast=m=>messages.push(m);
+ b.dataset={sentBranded:'claude',checkId:'fixture'};b.closest=()=>({querySelector:()=>e.node('feedback')});c.$$=()=>[b];
+ vm.runInContext(sent,c);await b.onclick();assert.match(messages.pop(),/knowledge_search/);
+ assert.equal(c.accessConnectionLabel(row),'未连接');
+ row.read_verification_current=true;await b.onclick();assert.match(messages.pop(),/Claude 已连接/);
+ assert.equal(e.renders.at(-1).registered[1].read_verification_current,true);
+ row.read_verification_current=false;row.connection_read_verified=true;
+ assert.equal(c.accessConnectionLabel(row),'已连接');assert.equal(c.clientRecentRead(row),false);
+ for(const change of [{configuration_current:false},{status:'revoked'},{configuration_state:'disabled'},{installation_state:'absent'}])
+   assert.equal(c.accessConnectionLabel({...row,...change}),'未连接');
+});
 test('等待接入按钮使用共享刷新结果，即使按钮忙碌也不误读旧状态',async()=>{
  const e=environment(),c=e.c,b=e.node('sent');b.dataset={sentBranded:'codex'};b.closest=()=>({querySelector:()=>e.node('feedback')});c.$$=()=>[b];
  c.status={registered:[{client_type:'codex',read_verification_current:true,configuration_current:true,last_read_at:'synthetic-time'}]};c.clientAccessState={registered:[]};c.sentBusy=true;

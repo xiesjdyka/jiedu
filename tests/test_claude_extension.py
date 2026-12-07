@@ -54,6 +54,31 @@ class ClaudeBundleTests(unittest.TestCase):
         self.secret = self.identity["secret"]
         self.permissions.set_policy(self.internal_id, "formal", "read", "deny")
 
+    def test_verified_search_survives_recency_but_requires_matching_identity_bundle(self):
+        from datetime import timedelta, timezone
+        from knowledge_bridge import web
+        scoped = extension.identity_bundle_path(self.internal_id)
+        extension.prepare_bundle(self.claimed_id, self.secret, scoped)
+        self.bundle.write_bytes(b"unrelated shared package")
+        self.permissions.set_policy(self.internal_id, "evidence", "search", "allow")
+        identity = self.registry.authenticate(self.claimed_id, self.secret)
+        self.registry.mark_read_success(identity, "evidence", "knowledge_search")
+        row = next(r for r in self.registry.list_clients() if r["internal_id"] == self.internal_id)
+        def verified(recent):
+            current = web._client_configuration_evidence(row, self.registry)["current"]
+            return web._client_read_verification_current(
+                row, self.permissions.policies(self.internal_id), self.permissions, current, recent=recent)
+        self.assertTrue(verified(True))
+        later = web.datetime.now(timezone.utc) + timedelta(days=1)
+        with patch.object(web, "datetime", wraps=web.datetime) as clock:
+            clock.now.return_value = later
+            self.assertFalse(verified(True))
+            self.assertTrue(verified(False))
+        self.bundle.write_bytes(scoped.read_bytes())
+        scoped.write_bytes(extension.build_bundle("foreign_fixture", self.secret))
+        self.assertFalse(verified(False))
+        self.assertFalse(verified(True))
+
     def test_permissions_replace_refused_then_retry(self):
         self.registry.rollback_new(self.internal_id)
         original = os.replace

@@ -20,17 +20,17 @@
     if(!client)return legacy?.configured?result('warn','需处理','发现旧连接，需要重新接入'):
       result('off','未接入',source?.detected?'本机已发现，还没有配置':'本机没有发现');
     const config=configurationLabel(client);
-    if(client.client_type==='antigravity'&&client.configuration_current===true&&client.connection_read_verified===true)return result('ok','已连接','已通过当前配置读取验证');
-    if(client.configuration_state==='bundle_prepared')return result('idle',config,'在客户端安装并启用扩展后，请实际读取一次');
     if(client.configuration_present===false||client.configuration_state==='missing')return result('off','未接入',config);
     if(REPAIR_STATES.has(client.configuration_state)||client.status==='configuration_failed'||
         (client.configuration_current===false&&client.configuration_present===true))return result('warn','需处理',config);
+    if(['antigravity','claude'].includes(client.client_type)&&client.configuration_current===true&&(client.connection_read_verified===true||client.read_verification_current===true))return result('ok','已连接','已通过当前配置读取验证');
+    if(client.configuration_state==='bundle_prepared')return result('idle',config,'在客户端安装并启用扩展后，请实际读取一次');
     if(client.read_verification_current===true&&client.configuration_current!==false)return result('ok','最近读取成功','当前权限下已验证实际读取');
     return result('idle',config,client.configuration_current===true?'已配置，等待第一次读取验证':'等待核对连接配置');
   }
   function isConnected(client,legacy,kind=client?.client_type){
     const evidence=connection(client,legacy);
-    if(kind==='antigravity')return !!client&&client.configuration_current===true&&
+    if(kind==='antigravity'||kind==='claude')return !!client&&client.configuration_current===true&&
       (evidence.state==='ok')&&(client.connection_read_verified===true||client.read_verification_current===true);
     if(!client)return !!legacy?.configured&&legacy.public_access_unchanged!==false;
     return evidence.state==='ok'||(evidence.state==='idle'&&client.configuration_current===true&&client.configuration_state!=='bundle_prepared');

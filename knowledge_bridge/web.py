@@ -1033,7 +1033,7 @@ def api_protection_auto_lock(request:Request,payload:ProtectionAutoLockRequest):
 def _client_read_verification_current(row,policies,permissions,configuration_current=True,configuration_modified_at=None,*,recent=True):
     last_read=row.get('last_read_at')
     if not last_read or row.get('status')=='revoked' or configuration_current is False:return False
-    if not recent and row.get('client_type')=='antigravity' and configuration_current is not True:return False
+    if not recent and row.get('client_type') in {'antigravity','claude'} and configuration_current is not True:return False
     # Fresh reads and a previously verified pairing answer different questions.
     try:
         age=(datetime.now(timezone.utc)-datetime.fromisoformat(last_read.replace('Z','+00:00'))).total_seconds()
@@ -1169,7 +1169,7 @@ def api_client_access_status(request:Request):
             client_adapter=source_adapter_for_client(archive_status.get("source_key"),adapter_matrix)
         client_policies=permissions.policies(row["internal_id"])
         client_adapter=client_adapter|{"connection":source_connection_status(row,archive_status,client_policies,client_adapter)}
-        if row.get('client_type')=='antigravity':
+        if row.get('client_type') in {'antigravity','claude'}:
             row=dict(row,connection_read_verified=configuration_current is True and
                      _client_read_verification_current(row,client_policies,permissions,True,configuration_detail['modified_at'],recent=False))
         registered.append(row|{"archive":archive_status,"policies":client_policies,
