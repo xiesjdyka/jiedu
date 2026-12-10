@@ -53,6 +53,7 @@ docs/changes-1.2.16.md
 docs/changes-1.2.17.md
 docs/changes-1.2.18.md
 docs/changes-1.2.19.md
+docs/changes-1.2.20.md
 docs/changes-20261024.md
 docs/dependencies.json
 docs/development.md
@@ -405,6 +406,7 @@ tests/test_original_archive_import.py
 tests/test_passage_context_integrity.py
 tests/test_passage_retrieval.py
 tests/test_performance_shell.py
+tests/test_phase1_b_line.py
 tests/test_portable_package.py
 tests/test_product_chain.py
 tests/test_product_help_current.py
