@@ -18,5 +18,10 @@ fn main() {
     println!("cargo:rerun-if-changed=ui");
     println!("cargo:rustc-env=JIEDU_RELEASE_VERSION={release}");
     println!("cargo:rustc-env=JIEDU_WINDOWS_FILE_VERSION={}.{}.{}.{revision}", components[0], components[1], components[2]);
-    tauri_build::build();
+    tauri_build::try_build(
+        tauri_build::Attributes::new().app_manifest(
+            tauri_build::AppManifest::new().commands(&["sync_titlebar_appearance"]),
+        ),
+    )
+    .expect("failed to run tauri-build");
 }

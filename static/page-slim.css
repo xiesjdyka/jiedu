@@ -19,7 +19,7 @@
 #memory .organize-schedule-option>p,
 #memory .wiki-guide-schedule{display:none!important}
 #memory .suggestions-empty{padding:28px 12px!important;text-align:center;border:0!important;background:transparent!important;box-shadow:none!important}
-#memory .suggestions-empty::after{content:"把聊天交给 Codex 整理后，建议会出现在这里";display:block;margin-top:6px;font-size:13px;color:var(--muted)}
+#memory .suggestions-empty::after{content:"把聊天交给 AI 整理后，建议会出现在这里";display:block;margin-top:6px;font-size:13px;color:var(--muted)}
 #memory .organize-simple-steps{margin:10px 0 4px!important;padding:10px 14px!important;border-radius:12px!important;background:var(--surface-2)!important;border:0!important;color:var(--text-2)!important;font-size:13px!important}
 /* 高级与手动操作抽屉：里面不再一层套一层 */
 #memory #organizationTools>summary,#memory #organizeWikiRecords>summary{font-size:15px;font-weight:600;color:var(--text)!important;padding:4px 2px}

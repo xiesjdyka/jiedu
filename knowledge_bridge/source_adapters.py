@@ -689,6 +689,22 @@ def compute_unified_status(*, local_source: dict | None = None, client_row: dict
             else:
                 mcp_connected = not client_install_absent
 
+    def _meta(mcp_ok: bool, local_ok: bool) -> dict:
+        if mcp_ok and local_ok:
+            mode = "mcp_and_local"
+        elif mcp_ok:
+            mode = "mcp_only"
+        elif local_ok:
+            mode = "local_only"
+        else:
+            mode = "none"
+        return {
+            "issue_severity": issue_severity,
+            "mcp_connected": bool(mcp_ok),
+            "local_collector_active": bool(local_ok),
+            "connection_mode": mode,
+        }
+
     # MCP-level error triggers attention (unless the app itself is confirmed uninstalled).
     if mcp_error and not client_install_absent:
         hint = "连接凭证已撤销，请重新授权" if mcp_revoked else "连接或保存有异常，点击查看"
@@ -696,7 +712,7 @@ def compute_unified_status(*, local_source: dict | None = None, client_row: dict
             "unified_status": "attention",
             "unified_label": "需处理",
             "unified_hint": hint,
-            "issue_severity": issue_severity,
+            **_meta(False, local_connected),
         }
 
     # Non-custom tool with neither valid current MCP config nor detected/installed local source -> disconnected.
@@ -712,7 +728,7 @@ def compute_unified_status(*, local_source: dict | None = None, client_row: dict
                 "unified_status": "disconnected",
                 "unified_label": "未连接",
                 "unified_hint": "尚未连接",
-                "issue_severity": issue_severity,
+                **_meta(False, False),
             }
 
     # Verified valid MCP connection stays connected on soft collector notices, but surfaces hard collector errors.
@@ -722,14 +738,14 @@ def compute_unified_status(*, local_source: dict | None = None, client_row: dict
                 "unified_status": "attention",
                 "unified_label": "需处理",
                 "unified_hint": "连接或保存有异常，点击查看",
-                "issue_severity": issue_severity,
+                **_meta(True, local_connected),
             }
         ts = _format_cn_timestamp(local_last_sync or mcp_last)
         return {
             "unified_status": "connected",
             "unified_label": "已连接",
             "unified_hint": f"已同步 · {ts}" if ts else "已连接，正常可用",
-            "issue_severity": issue_severity,
+            **_meta(True, local_connected),
         }
     # Pure local collector (no valid MCP) with blocking hard error -> attention.
     if local_hard_error:
@@ -737,19 +753,27 @@ def compute_unified_status(*, local_source: dict | None = None, client_row: dict
             "unified_status": "attention",
             "unified_label": "需处理",
             "unified_hint": "连接或保存有异常，点击查看",
-            "issue_severity": issue_severity,
+            **_meta(mcp_connected, local_connected),
         }
-    if local_connected or mcp_connected:
+    if mcp_connected:
         ts = _format_cn_timestamp(local_last_sync or mcp_last)
         return {
             "unified_status": "connected",
             "unified_label": "已连接",
             "unified_hint": f"已同步 · {ts}" if ts else "已连接，正常可用",
-            "issue_severity": issue_severity,
+            **_meta(True, local_connected),
+        }
+    if local_connected:
+        ts = _format_cn_timestamp(local_last_sync)
+        return {
+            "unified_status": "connected",
+            "unified_label": "仅保存聊天",
+            "unified_hint": f"本机聊天自动保存中（未连接 AI）· {ts}" if ts else "本机聊天自动保存中（未连接 AI）",
+            **_meta(False, True),
         }
     return {
         "unified_status": "disconnected",
         "unified_label": "未连接",
         "unified_hint": "已暂停同步，可随时恢复" if (local_paused and local_present) else "尚未连接",
-        "issue_severity": issue_severity,
+        **_meta(False, False),
     }

@@ -222,4 +222,25 @@ test('编辑期间显式更新只读证据，不重建控件或丢掉已保存�
  assert.equal(e.renders.length,1);assert.equal(editor.value,'draft');assert.equal(c.clientAccessState.registered[0].policies[0].decision,'allow');
  const a={className:'same',querySelector:()=>({textContent:'配置与验证'})},b={className:'same',querySelector:()=>({textContent:'使用说明'})};assert.notEqual(c.clientAccessViewKey(a),c.clientAccessViewKey(b));
 });
+test('仅存聊天（local_only）显示中性标签，首页排序排在已连接的 AI 之后、未连接之前',()=>{
+ const c=environment().c,sharedState=c.window.jieduAiState;
+ const home=fs.readFileSync(path.join(ROOT,'static/home-studio.js'),'utf8');
+ const part=(start,end)=>home.slice(home.indexOf(start),home.indexOf(end,home.indexOf(start)));
+ vm.runInContext(part('function moreNode','const getJSON'),c);
+ /* 已连接的 ZCode 在默认顺序里排在 Codex、Hermes 之后：只有 local 有独立权重时，它才会被排到仅存聊天前面 */
+ const registered=[{internal_id:'synthetic-z',client_type:'zcode',status:'read_verified',unified_status:'connected',unified_label:'已连接',connection_mode:'mcp_and_local',mcp_connected:true}];
+ const sources={sources:[{id:'codex',participating:true,unified_status:'connected',unified_label:'仅保存聊天',unified_hint:'本机聊天自动保存中（未连接 AI）',connection_mode:'local_only',mcp_connected:false,local_collector_active:true},
+   {id:'hermes',participating:true,mcp_connected:false,local_collector_active:true}]};
+ const list=sharedState.derive({registered},sources),row=k=>list.find(r=>r.key===k);
+ assert.equal(row('codex').statusLabel,'仅存聊天');assert.equal(row('codex').state,'local');assert.notEqual(row('codex').unified,'connected');
+ assert.equal(row('hermes').statusLabel,'仅存聊天');
+ assert.equal(row('zcode').statusLabel,'已连接');
+ const ranked=sharedState.homeSelection(list),all=[...ranked.shown,...ranked.rest],at=k=>all.findIndex(r=>r.key===k);
+ assert.ok(all.every(r=>r&&r.key),'排序结果不应丢项');
+ assert.ok(at('zcode')<at('codex')&&at('zcode')<at('hermes'),'已连接的 AI 必须排在仅存聊天之前');
+ assert.ok(ranked.shown.some(r=>r.key==='zcode'),'已连接的 AI 必须留在圆环主槽位');
+ for(const r of all.filter(r=>r.state==='off'))assert.ok(at('codex')<at(r.key),'仅存聊天排在未连接之前');
+ assert.equal(vm.runInContext('aiStateText',c)('local'),'仅存聊天');
+ const mix=c.moreNode(list).mix;assert.equal(mix.local,2);assert.equal(mix.ok,1);
+});
 (async()=>{const results=[];for(const [name,fn] of tests){try{await fn();results.push({name,status:'PASS'});console.log('PASS '+name)}catch(error){console.error('FAIL '+name);throw error}}console.log(`Passed ${results.length} behavioral frontend tests`);})().catch(error=>{console.error(error);process.exitCode=1});

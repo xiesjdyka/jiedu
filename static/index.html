@@ -16,8 +16,8 @@
   <link rel="stylesheet" href="/static/diagnostics.css?v=20261117">
   <link rel="stylesheet" href="/static/home-studio.css?v=20261201">
   <link rel="stylesheet" href="/static/boot-pulse.css?v=bp-r1">
-  <link rel="stylesheet" href="/static/pages-mist.css?v=stable-r1">
-  <link rel="stylesheet" href="/static/page-slim.css?v=stable-r1">
+  <link rel="stylesheet" href="/static/pages-mist.css?v=b2-r4">
+  <link rel="stylesheet" href="/static/page-slim.css?v=b2-r4">
   <link rel="stylesheet" href="/static/archives-studio.css?v=20261117">
   <link rel="stylesheet" href="/static/knowledge-studio.css?v=b1-r1">
   <link rel="stylesheet" href="/static/butler-studio.css?v=b1-r1">
@@ -26,7 +26,7 @@
   <link rel="stylesheet" href="/static/site-studio-2.css?v=r47a">
   <link rel="stylesheet" href="/static/access-v2.css?v=20261201-mcp">
   <link rel="stylesheet" href="/static/site-studio-3.css?v=r50a">
-  <link rel="stylesheet" href="/static/mist-v3.css?v=b2-r3">
+  <link rel="stylesheet" href="/static/mist-v3.css?v=b2-r4">
   <link rel="stylesheet" href="/static/launch.css?v=r37a">
 </head>
 <body class="first-run-pending">
@@ -256,7 +256,7 @@
         </section>
         <section class="pending-memory-console organize-suggestions">
           <div class="memory-section-head"><div><h2>待你核对的建议</h2><p>AI 整理好的建议会出现在这里，看过内容和出处后点确认，才会存进知识库。原聊天还在「聊天记录」里。</p></div></div>
-          <div class="suggestion-overview" aria-live="polite"><span><strong id="pendingMemoryCount">—</strong> 条待核对</span><small id="suggestionCountNote">正在读取整理建议…</small></div>
+          <div class="suggestion-overview" aria-live="polite"><span><strong id="pendingMemoryCount"></strong> 条待核对</span><small id="suggestionCountNote">正在读取整理建议…</small></div>
           <div class="pending-workspace" id="suggestionWorkspace"><div id="pendingMemoryList" class="pending-list"></div><section id="candidateReviewPanel" class="candidate-review-panel" hidden><button id="backToSuggestions" type="button" class="copy-button">← 返回建议列表</button><div id="pendingMemoryDetail" class="pending-detail"></div></section></div>
         </section>
         <details id="organizationTools" class="pending-memory-console organize-tools"><summary>高级与手动操作</summary><p class="organize-automation-note">想自己挑资料、一次整理全部历史或接入自己的模型时再来这里，平时用不到。</p>
@@ -289,7 +289,7 @@
     <section id="access" class="page"><div class="access-hub">
       <section class="client-access-console" aria-labelledby="clientAccessHeading">
         <div class="client-access-head"><div><span class="access-kicker">本机 AI 连接</span><h2 id="clientAccessHeading">AI 工具和权限</h2><p>在左边选一个 AI，看它连好没有、能读哪些内容。</p></div><button id="pairClient" class="primary" type="button">+ 添加其他 AI</button></div>
-        <div id="clientAccessControl" class="client-access-workspace" aria-live="polite" aria-busy="true"><div class="client-access-loading jd-skel" role="status" aria-label="正在确认 AI 连接和权限"><i></i><i></i><i></i><i></i><i></i></div></div>
+        <div id="clientAccessControl" class="client-access-workspace" aria-live="polite" aria-busy="true"><div class="client-access-loading ca-skel" role="status" aria-label="正在确认 AI 连接和权限"><div class="ca-skel-list" data-skeleton><span style="--i:0"><i></i><i></i></span><span style="--i:1"><i></i><i></i></span><span style="--i:2"><i></i><i></i></span><span style="--i:3"><i></i><i></i></span><span style="--i:4"><i></i><i></i></span><span style="--i:5"><i></i><i></i></span><span style="--i:6"><i></i><i></i></span><span style="--i:7"><i></i><i></i></span><span style="--i:8"><i></i><i></i></span></div><div class="ca-skel-panel" aria-hidden="true"><i class="pill"></i><i class="block"></i><i class="line"></i><i class="line short"></i><i class="block tall"></i></div></div></div>
         <p class="client-access-boundary">这些权限管的是 AI 通过界渡读资料；普通文件本身，这台电脑上的其他程序仍然打得开。</p>
       </section>
     </div></section>
@@ -317,16 +317,17 @@
   <script defer src="/static/codex-archive.js?v=b2-r1"></script>
   <script defer src="/static/update-notice.js?v=20261020-update-summary"></script>
   <script defer src="/static/diagnostics.js?v=b2-r3"></script>
-  <script src="/static/client-state.js?v=b2-r3"></script>
-  <script defer src="/static/app.js?v=b2-r3"></script>
-  <script defer src="/static/pages-studio.js?v=b2-r2"></script>
-  <script defer src="/static/local-chat-collectors.js?v=b2-r3"></script>
-  <script defer src="/static/prompt-workflow.js?v=b2-r1"></script>
+  <script src="/static/client-state.js?v=b2-r4"></script>
+  <script defer src="/static/app.js?v=b2-r4"></script>
+  <script defer src="/static/pages-studio.js?v=b2-r4"></script>
+  <script defer src="/static/local-chat-collectors.js?v=b2-r4"></script>
+  <script defer src="/static/prompt-workflow.js?v=b2-r4"></script>
   <script defer src="/static/butler-controls.js?v=b1-r1"></script>
-  <script defer src="/static/butler.js?v=b1-r1"></script>
+  <script defer src="/static/butler.js?v=b2-r4"></script>
+  <script defer src="/static/desktop-frame.js?v=b2-r4"></script>
   <script defer src="/static/workspace-shell.js?v=20261007-customer-r10b"></script>
 <script defer src="/static/software-update.js?v=20261017-auto-update"></script>
-  <script defer src="/static/home-studio.js?v=b2-r3"></script>
+  <script defer src="/static/home-studio.js?v=b2-r4"></script>
   <script src="/static/boot-pulse.js?v=20261201"></script></body>
 </html>
 

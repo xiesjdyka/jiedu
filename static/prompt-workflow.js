@@ -62,7 +62,7 @@
   async function attachWikiGuide(){
     const page=$('#memory');if(!page||$('#wikiGuide'))return;
     const host=document.createElement('section');host.id='wikiGuide';host.className='prompt-workflow-card wiki-guide';
-    host.innerHTML='<h2>交给 Codex 整理</h2><p role="status">正在读取当前工作区的整理指令…</p>';page.querySelector('.memory-status-deck')?.before(host);
+    host.innerHTML='<h2>交给 AI 整理</h2>'+(typeof skeletonList==='function'?skeletonList(2,{label:'正在读取这个知识库的整理指令…',variant:'is-guide'}):'<p role="status">正在读取这个知识库的整理指令…</p>');page.querySelector('.memory-status-deck')?.before(host);
     const suggestions=page.querySelector('.organize-suggestions'),tools=page.querySelector('#organizationTools'),records=page.querySelector('#organizeWikiRecords');
     if(suggestions){host.after(suggestions);if(tools)suggestions.after(tools);if(records)(tools||suggestions).after(records)}
     let recordGuide=null;
@@ -87,9 +87,9 @@
         return '每日自动任务尚未安排；复制指令只是手动整理。';
       };
       host.replaceChildren();
-      const h=document.createElement('h2');h.textContent='交给 Codex 整理';host.append(h);
-      const summary=document.createElement('p');summary.textContent='把已有聊天交给 Codex 整理，建议会留在下方等你核对。';host.append(summary);
-      const steps=document.createElement('p');steps.className='organize-simple-steps';steps.textContent='复制指令  →  发给 Codex 并等它读取  →  回来核对建议后保存';host.append(steps);
+      const h=document.createElement('h2');h.textContent='交给 AI 整理';host.append(h);
+      const summary=document.createElement('p');summary.textContent='把已有聊天交给你在用的 AI 整理（任何已连接界渡的 AI 都可以），建议会留在下方等你核对。';host.append(summary);
+      const steps=document.createElement('p');steps.className='organize-simple-steps';steps.textContent='复制整理指令  →  发给你在用的 AI，等它读取  →  回来核对建议后保存';host.append(steps);
       if(records){recordGuide=document.createElement('details');recordGuide.className='organize-schedule-option';recordGuide.innerHTML='<summary>每日安排与整理说明</summary>';records.querySelector('#organizeWikiHost')?.before(recordGuide)}
       const guideContainer=recordGuide||host;
       for(const line of [guide.description,guide.model_choice])if(line){const p=document.createElement('p');p.textContent=line;guideContainer.append(p)}
@@ -116,10 +116,10 @@
         }catch{showToast('当前工作区指令无法核对，未复制；请刷新后重试。')}finally{button.disabled=false}};
         section.append(button,details);host.append(section);
       };
-      addPrompt('现在整理','只处理当前可读取的记录；缺失部分会单独说明。','预览完整指令','wikiManualPromptPreview',result.daily_prompt,'复制给 Codex 的整理指令','已复制。请发给 Codex，等待它实际读取并提交待审建议。');
+      addPrompt('现在整理','只处理当前可读取的记录；缺失部分会单独说明。','预览完整指令','wikiManualPromptPreview',result.daily_prompt,'复制整理指令','已复制。请发给你在用的 AI，等待它实际读取并提交待审建议。');
       addPrompt('安排每日任务',guide.schedule_notice,'预览安排指令与每日执行正文','wikiSchedulePromptPreview',result.schedule_setup_prompt,'复制每日任务指令','已复制；交给已连接的 AI 后，请核对真实安排状态。');
       guideContainer.append(host.lastElementChild);
-    }catch{recordGuide?.remove();host.innerHTML='<h2>交给 Codex 整理</h2><p role="status">当前工作区的整理指令暂时无法核对。</p><button id="retryWikiGuide" type="button" class="copy-button">重新读取</button>';$('#retryWikiGuide').onclick=()=>{host.remove();attachWikiGuide()}}
+    }catch{recordGuide?.remove();host.innerHTML='<h2>交给 AI 整理</h2><p role="status">这个知识库的整理指令暂时读不到，复制功能先停用，免得发出过期的指令。</p><button id="retryWikiGuide" type="button" class="copy-button">重新读取</button>';$('#retryWikiGuide').onclick=()=>{host.remove();attachWikiGuide()}}
   }
 
   /* B2：整理指令要读 /api/wiki/status（较重），不再在启动时偷跑；第一次切到「整理知识」或「知识百科」时才加载 */

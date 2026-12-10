@@ -99,7 +99,7 @@ function setupButler(){
   tidy();const dlg=$('#butlerSettingsDialog');if(dlg)new MutationObserver(tidy).observe(dlg,{attributes:true,attributeFilter:['open']});
 }
 /* ---------- 连接 AI：按状态文字给客户端 / 聊天来源打上颜色 ---------- */
-const toneOf=t=>/需处理|需要|失效|异常|失败|错误|重新/.test(t)?'warn':/已连接|已验证|持续|正常|已启用|运行中|读取已验证|读取成功/.test(t)?'ok':'idle';
+const toneOf=t=>/仅存聊天|仅保存聊天|^保存中$/.test(t.trim())?'local':/需处理|需要|失效|异常|失败|错误|重新/.test(t)?'warn':/已连接|已验证|持续|正常|已启用|运行中|读取已验证|读取成功/.test(t)?'ok':'idle';
 function tagAccess(){
   $$('#access .client-identity-card').forEach(card=>{
     const tone=toneOf($('.identity-status',card)?.textContent||''); /* 需处理 → 警示色，已连接 → 正常色，其余（未连接）保持灰 */

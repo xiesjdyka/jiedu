@@ -246,6 +246,7 @@ static/butler.js
 static/client-state.js
 static/codex-archive.js
 static/design-system.css
+static/desktop-frame.js
 static/diagnostics.css
 static/diagnostics.js
 static/home-studio.css

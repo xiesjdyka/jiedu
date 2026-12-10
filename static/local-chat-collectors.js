@@ -65,9 +65,12 @@
       (status.indexed_without_transcript?.in_scope_count || 0) > 0);
     /* B2-r2：这张子卡只说「本机自动保存聊天」自己的开关态，不拿合并了 MCP 的 unified_label 来盖——
        没开启 / 已暂停 / 本机没找到时如实显示未连接；开着时，只有本卡自己的后端状态（/status）报需处理才显示需处理。 */
+    /* B2-r4：AI 本身没连上界渡、只在本机自动保存（local_only）时，这张卡的小标签说「保存中」，不说「已连接」，免得和左侧的「仅存聊天」打架 */
+    const sharedMode = window.jieduAiState?.connectionMode?.(status);
+    const mcpLocalOnly = sharedMode ? sharedMode === 'local_only' : Boolean(window.jieduAiState?.toolState?.(id)?.localOnly);
     const own = sourceMissing ? { state: 'off', label: '未连接', hint: '这台电脑上没找到它，设置还在' } :
       hardIssue && enabled ? { state: 'warn', label: '需处理', hint: '保存聊天时遇到问题' } :
-      enabled ? { state: 'ok', label: '已连接', hint: stale ? '最近一次检查有点久了' : isAntigravity && !status.last_sync_at ? '等第一次检查' : issueSoft ? '正在自动保存新聊天，有一条小提示' : '正在自动保存新聊天' } :
+      enabled ? { state: 'ok', label: mcpLocalOnly ? '保存中' : '已连接', hint: stale ? '最近一次检查有点久了' : isAntigravity && !status.last_sync_at ? '等第一次检查' : issueSoft ? '正在自动保存新聊天，有一条小提示' : '正在自动保存新聊天' } :
       { state: 'off', label: '未连接', hint: status.policy === 'paused' || wasConnected ? '已暂停，存好的都还在' : isAntigravity ? '还没授权' : '还没开启自动保存' };
     const backend = window.jieduAiState?.unifiedFrom?.(status);
     const unified = own.state !== 'off' && backend?.status === 'attention' ? { state: 'warn', label: '需处理', hint: backend.hint || own.hint } : own;

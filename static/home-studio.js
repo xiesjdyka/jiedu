@@ -45,13 +45,15 @@ const AI_NAMES={codex:'Codex',hermes:'Hermes',dsh:'DSH',claude:'Claude',cursor:'
 /* r46：客户端名单、展示规则统一在 client-state.js；这里只留首页「指定展示」的存储键，并清掉已废弃的数量上限键 */
 const AI_PICK_KEY='jiedu.home.aiPick';
 try{localStorage.removeItem('jiedu.home.aiShow')}catch(e){}
-function moreNode(rest){const mix={ok:0,warn:0,un:0};rest.forEach(r=>{mix[r.state==='ok'?'ok':r.state==='warn'?'warn':'un']++});
-  const tone=mix.warn?'warn':mix.ok?'ok':rest.some(r=>r.state==='idle')?'idle':'off';
-  const parts=[mix.ok&&`${mix.ok} 已连接`,mix.warn&&`${mix.warn} 需处理`,mix.un&&`${mix.un} 未连接`].filter(Boolean);
-  const group=k=>rest.filter(r=>(r.state==='ok'?'ok':r.state==='warn'?'warn':'un')===k).map(r=>r.label).join('、');
-  const hint=[mix.ok&&`已连接：${group('ok')}`,mix.warn&&`需处理：${group('warn')}`,mix.un&&`未连接：${group('un')}`].filter(Boolean).join('；');
-  return {key:'__more',label:`其余 ${rest.length} 个`,hint,state:'more',tone,mix,sub:mix.ok||mix.warn?parts.join(' · '):'都还没连接',kind:'ai',count:null,more:true}}
-const aiStateText=s=>s==='ok'?'已连接':s==='warn'?'需处理':'未连接';
+/* B2-r4：「仅存聊天」（只开了本机自动保存、AI 没连上）单独成一档：不算已连接，也不和真正未连接混在一起 */
+function moreNode(rest){const mix={ok:0,warn:0,local:0,un:0};rest.forEach(r=>{mix[aiBucket(r)]++});
+  const tone=mix.warn?'warn':mix.ok?'ok':rest.some(r=>r.state==='idle'||r.state==='local')?'idle':'off';
+  const parts=[mix.ok&&`${mix.ok} 已连接`,mix.warn&&`${mix.warn} 需处理`,mix.local&&`${mix.local} 仅存聊天`,mix.un&&`${mix.un} 未连接`].filter(Boolean);
+  const group=k=>rest.filter(r=>aiBucket(r)===k).map(r=>r.label).join('、');
+  const hint=[mix.ok&&`已连接：${group('ok')}`,mix.warn&&`需处理：${group('warn')}`,mix.local&&`仅存聊天：${group('local')}`,mix.un&&`未连接：${group('un')}`].filter(Boolean).join('；');
+  return {key:'__more',label:`其余 ${rest.length} 个`,hint,state:'more',tone,mix,sub:mix.ok||mix.warn||mix.local?parts.join(' · '):'都还没连接',kind:'ai',count:null,more:true}}
+const aiBucket=r=>r.state==='ok'?'ok':r.state==='warn'?'warn':r.state==='local'?'local':'un';
+const aiStateText=s=>s==='ok'?'已连接':s==='warn'?'需处理':s==='local'?'仅存聊天':'未连接';
 
 /* ---------- 数据 ---------- */
 const getJSON=url=>fetch(url+(url.includes('?')?'&':'?')+'t='+Date.now(),{cache:'no-store',signal:AbortSignal.timeout(15000)}).then(r=>r.ok?r.json():null).catch(()=>null);
@@ -65,7 +67,9 @@ const settleWithin=(promise,ms)=>Promise.race([promise,new Promise(resolve=>setT
    下次打开首页时同步读出来，第一帧就点亮完整大圆盘并放行开场脉冲，不再先画横杠「—」和「正在读取…」。
    真实接口回来后按签名比对，数据没变就不重画，变了也只是在开场动画落定后静默替换。全新安装没有快照时才显示轻柔加载态。 */
 const SNAP_KEY='jiedu.home.snapshot.v1',SNAP_MAX_AGE=30*24*3600*1000;
-let snapAis=null,snapSaved='',snapWsId='';
+let snapAis=null,snapSaved='',snapWsId='',liveSeen=false;
+/* B2-r4：快照严格按知识库隔离——当前知识库还不知道、或快照没记知识库，都不读不写 */
+const homeWsId=()=>window.jieduAiState?.status?.workspace_id||window.jieduAiState?.health?.workspace_id||'';
 function trimRaw({kb,ov,objects,recent}){
   const paths=new Set((recent?.items||[]).map(x=>x.path));
   return {
@@ -77,16 +81,15 @@ function trimRaw({kb,ov,objects,recent}){
 function saveSnapshot(raw){
   try{
     const S=window.jieduAiState,ais=S?.ready?S.list.map(({key,label,state,statusLabel,unified,hint,detected,order})=>({key,label,state,statusLabel,unified,hint,detected,order})):snapAis;
-    const ws=raw?.kb?.workspace_id||S?.status?.workspace_id||'';
+    const ws=raw?.kb?.workspace_id||S?.status?.workspace_id||S?.health?.workspace_id||'';if(!ws)return;
     const trimmed=trimRaw(raw),body=JSON.stringify({ws,raw:trimmed,ais:ais||null});if(body===snapSaved)return;snapSaved=body;snapWsId=ws;
     localStorage.setItem(SNAP_KEY,JSON.stringify({v:1,at:Date.now(),ws,raw:trimmed,ais:ais||null}));
   }catch(e){}
 }
-function readSnapshot(){
+function readSnapshot(ws){
   try{const s=JSON.parse(localStorage.getItem(SNAP_KEY)||'null');
     if(!s||s.v!==1||!s.raw?.kb||Date.now()-Number(s.at||0)>SNAP_MAX_AGE)return null;
-    const curWs=window.jieduAiState?.status?.workspace_id||'';
-    if(curWs&&s.ws&&s.ws!==curWs)return null;
+    if(!ws||!s.ws||s.ws!==ws)return null;
     snapWsId=s.ws||'';if(Array.isArray(s.ais))snapAis=s.ais;return s.raw}catch(e){return null}
 }
 async function loadModel(onFirst){
@@ -94,6 +97,7 @@ async function loadModel(onFirst){
     pAi=Promise.resolve().then(()=>window.jieduAiState?.refresh()).catch(()=>null),pRecent=getJSON('/api/knowledge-base/recent?limit=4&days=56');
   const kb=await pKb;
   if(!kb)throw new Error('知识库状态读取失败');
+  liveSeen=true;
   if(kb.workspace_id&&snapWsId&&kb.workspace_id!==snapWsId){snapAis=null;snapWsId=kb.workspace_id;lastSig=''}
   if(onFirst){const ov=await settleWithin(pOv,300);onFirst({...buildModel({kb,ov:ov||null,objects:null,recent:null}),pending:true})}
   const [ov,objects,,recent]=await Promise.all([pOv,pObjects,pAi,pRecent]);
@@ -341,7 +345,7 @@ function focusNode(n,quiet=false){
   if(g&&!quiet&&!reduceMotion.matches){g.classList.remove('pulse');void g.getBoundingClientRect();g.classList.add('pulse');
     clearTimeout(focusNode.t);focusNode.t=setTimeout(()=>{core.classList.remove('ripple');void core.offsetWidth;core.classList.add('ripple')},520)}
   if(n.kind==='cat')setCore({kicker:n.label,value:n.count,unit:n.hint,hint:'点一下打开'});
-  else if(n.more)setCore({kicker:n.label,text:n.tone==='warn'?'有需处理':n.tone==='ok'?'含已连接':'未连接',unit:n.sub==='都还没连接'?n.hint:n.sub,hint:'点一下去「连接 AI」'});
+  else if(n.more)setCore({kicker:n.label,text:n.tone==='warn'?'有需处理':n.tone==='ok'?'含已连接':n.mix?.local?'含仅存聊天':'未连接',unit:n.sub==='都还没连接'?n.hint:n.sub,hint:'点一下去「连接 AI」'});
   else setCore({kicker:n.label,text:n.statusLabel,unit:n.hint,hint:n.state==='ok'?'点一下查看权限':'点一下查看连接'});
 }
 function render(){
@@ -619,7 +623,9 @@ document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLower
 /* ---------- 启动 ---------- */
 function start(){
   build();buildModeSwitch();
-  const snap=readSnapshot();if(snap&&host){lastRaw=snap;apply(buildModel(snap),true)}
+  /* 首帧快照：等本机服务报出当前知识库（通常几十毫秒内）再读；600ms 还不知道就不用快照，宁可显示骨架也不串库 */
+  const paintSnap=ws=>{if(liveSeen||lastRaw||!host)return;const snap=readSnapshot(ws);if(snap){lastRaw=snap;apply(buildModel(snap),true)}};
+  const ws0=homeWsId();if(ws0)paintSnap(ws0);else{let tries=0;const wait=setInterval(()=>{const ws=homeWsId();if(ws||liveSeen||++tries>20){clearInterval(wait);if(ws)paintSnap(ws)}},30)}
   refresh(true);
   setInterval(()=>{if(!document.hidden&&$('#overview')?.classList.contains('active'))refresh()},20000);
   addEventListener('jiedu:ai-state',relive);addEventListener('jiedu:home-ai-show',relive);

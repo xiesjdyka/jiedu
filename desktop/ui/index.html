@@ -33,6 +33,14 @@
   .bar{position:relative;width:168px;height:2px;border-radius:2px;background:rgba(255,255,255,.07);overflow:hidden}
   .bar::after{content:"";position:absolute;top:0;bottom:0;left:-40%;width:40%;border-radius:2px;background:linear-gradient(90deg,transparent,rgba(214,219,234,.75),transparent);animation:sweep 1.9s cubic-bezier(.45,.05,.35,1) infinite}
   .hint{position:fixed;left:0;right:0;bottom:28px;margin:0;text-align:center;font-size:12px;color:#5f626c;letter-spacing:.02em;animation:fade 1s .8s both}
+  .tb{position:fixed;top:0;left:0;right:0;height:32px;display:flex;align-items:center;justify-content:space-between;background:#0c0d10;z-index:10}
+  .tb-drag{flex:1;height:100%;display:flex;align-items:center;gap:8px;padding-left:12px;font-size:12px;color:#9ea2b0;letter-spacing:.04em}
+  .tb-drag img{width:15px;height:15px;object-fit:contain;opacity:.92}
+  .tb-btns{display:flex;height:100%}
+  .tb-btn{width:46px;height:32px;border:0;background:transparent;color:#9ea2b0;display:grid;place-items:center;padding:0;cursor:default;transition:background .12s,color .12s}
+  .tb-btn:hover{background:rgba(255,255,255,.07);color:#f2f3f6}
+  .tb-btn.close:hover{background:#e81123;color:#fff}
+  .tb-btn svg{width:10px;height:10px;stroke:currentColor;fill:none;stroke-width:1.2}
   @keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
   @keyframes fade{from{opacity:0}to{opacity:1}}
   @keyframes breathe{0%,100%{transform:scale(.92);opacity:.55}50%{transform:scale(1.18);opacity:1}}
@@ -47,6 +55,14 @@
 </style>
 </head>
 <body>
+  <header class="tb">
+    <div class="tb-drag" id="tbDrag"><img src="logo.png" width="15" height="15" alt=""><span>界渡</span></div>
+    <div class="tb-btns">
+      <button class="tb-btn" id="tbMin" type="button" aria-label="最小化"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
+      <button class="tb-btn" id="tbMax" type="button" aria-label="最大化或还原"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7"/></svg></button>
+      <button class="tb-btn close" id="tbClose" type="button" aria-label="收起到托盘"><svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></button>
+    </div>
+  </header>
   <main class="stage" role="status" aria-live="polite">
     <div class="mark" aria-hidden="true"><img src="logo.png" width="46" height="46" alt=""></div>
     <h1>界渡</h1>
@@ -56,7 +72,34 @@
   <p class="hint">关掉窗口后界渡会留在右下角托盘，聊天照常保存。</p>
   <script>
     // 等得久一点时换一句安抚的话；页面被主界面替换后自然结束，不依赖任何外部资源
-    (function(){var s=document.getElementById('status');var lines=['正在打开你的知识库…','快好了，正在准备搜索和连接…','第一次打开会稍慢一些，请稍等…'];var i=0;setInterval(function(){if(i<lines.length-1){i++;s.textContent=lines[i]}},4500)})();
+    (function(){
+      var s=document.getElementById('status');var lines=['正在打开你的知识库…','快好了，正在准备搜索和连接…','第一次打开会稍慢一些，请稍等…'];var i=0;setInterval(function(){if(i<lines.length-1){i++;s.textContent=lines[i]}},4500);
+      var api=function(){return window.__jieduDesktopWindow};
+      var drag=document.getElementById('tbDrag');
+      var bMin=document.getElementById('tbMin'),bMax=document.getElementById('tbMax'),bClose=document.getElementById('tbClose');
+      var maxSvg='<svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7"/></svg>';
+      var restoreSvg='<svg viewBox="0 0 10 10"><path d="M3 3V1.5h5.5V7H7"/><rect x="1.5" y="3" width="5.5" height="5.5"/></svg>';
+      function syncMaxIcon(){
+        if(!bMax||!api()||!api().isMaximized)return;
+        api().isMaximized().then(function(max){
+          bMax.innerHTML=max?restoreSvg:maxSvg;
+          bMax.setAttribute('aria-label',max?'还原':'最大化');
+        }).catch(function(){});
+      }
+      function toggleMax(){
+        if(!api())return;
+        Promise.resolve(api().toggleMaximize()).then(syncMaxIcon,syncMaxIcon);
+      }
+      if(drag){
+        drag.addEventListener('mousedown',function(e){if(e.button===0){if(e.detail===2){e.preventDefault();toggleMax()}else{api()&&api().startDragging()}}});
+        drag.addEventListener('dblclick',function(e){e.preventDefault()});
+      }
+      if(bMin)bMin.onclick=function(){api()&&api().minimize()};
+      if(bMax)bMax.onclick=toggleMax;
+      if(bClose)bClose.onclick=function(){api()&&api().close()};
+      window.addEventListener('resize',syncMaxIcon);
+      syncMaxIcon();
+    })();
   </script>
 </body>
 </html>

@@ -2,7 +2,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Literal
 import base64,hashlib,json,re,sqlite3
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from contextlib import asynccontextmanager
 import os
 import subprocess
@@ -1793,15 +1793,69 @@ def api_client_access_revoke(internal_id:str,request:Request):
     try:return registry.revoke(internal_id)
     except ValueError as exc:raise HTTPException(404,str(exc))
 
+class ClientDeleteRequest(BaseModel):
+    pause_collector: bool = False
+
+
+def _pause_local_collector_for_client(client_type: str | None) -> bool:
+    source = str(client_type or "").strip().casefold()
+    if source in {"dsh", "cursor", "claude", "antigravity", "workbuddy", "opencode", "zcode", "kimi"}:
+        collector = _local_chat_collector(source)
+        state_path = getattr(collector, "state_path", None)
+        if isinstance(state_path, Path):
+            if not state_path.exists():
+                return True
+            from .durable_state import read_object
+            saved = read_object(state_path, {})
+            if isinstance(saved, dict) and saved.get("policy") == "paused":
+                return True
+        else:
+            st = collector.status() if hasattr(collector, "status") else {}
+            if isinstance(st, dict) and (not st.get("ever_configured") or not st.get("enabled")):
+                return True
+        collector.configure("paused", (), owner_confirmed=True)
+        return True
+    if source == "codex":
+        from .codex_source_adapter import CodexSourceAdapter
+        from .durable_state import read_object
+        probe = CodexSourceAdapter(status_only=True)
+        if not probe.state_path.exists():
+            return True
+        saved = read_object(probe.state_path, {})
+        policy = saved.get("archive_policy") if isinstance(saved, dict) else None
+        if policy not in {"paused", "all", "selected"}:
+            policy = "selected" if isinstance(saved, dict) and saved.get("enabled") else "paused"
+        if policy == "paused":
+            return True
+        CodexSourceAdapter().configure(enabled=False, owner_confirmed=True)
+        return True
+    if source == "hermes":
+        from . import hermes_session_adapter
+        if not hermes_session_adapter.is_active_or_configured():
+            return True
+        hermes_session_adapter.configure_pause(True, owner_confirmed=True)
+        return True
+    # doubao_work 采集器严格绑定活跃客户端身份，无独立暂停配置；删除客户端连接后会自动停止采集。
+    return False
+
+
 @app.post("/api/client-access/clients/{internal_id}/delete")
-def api_client_access_delete(internal_id:str,request:Request):
+def api_client_access_delete(internal_id:str,request:Request,payload:ClientDeleteRequest|None=Body(default=None)):
     _same_origin(request);_owner(request,refresh=True);registry,_=_client_services(request)
+    existing = next((r for r in registry.list_clients() if r.get("internal_id") == internal_id), None)
+    client_type = existing.get("client_type") if isinstance(existing, dict) else None
     try:result=registry.delete(internal_id)
     except ValueError as exc:raise HTTPException(404,str(exc))
     from .client_config import remove_identity_configuration
     try:result['configuration']=remove_identity_configuration(registry,internal_id)
     except (ValueError,OSError):
         result['configuration_warning']='连接已删除，旧凭据已失效；配置文件未能清理，可稍后手动移除对应旧连接。'
+    if payload and payload.pause_collector and client_type:
+        try:
+            result['collector_paused']=_pause_local_collector_for_client(client_type)
+        except Exception:
+            result['collector_paused']=False
+            result['collector_warning']='连接已删除，但未能自动暂停本机聊天采集器；可稍后在界面中手动暂停。'
     return result
 
 @app.post("/api/client-access/clients/{internal_id}/policy")

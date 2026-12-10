@@ -8,6 +8,30 @@ mod update_stop;
 const APP_USER_MODEL_ID:&str="local.jiedu.desktop";
 #[link(name="shell32")]
 extern "system" {fn SetCurrentProcessExplicitAppUserModelID(app_id:*const u16)->i32;}
+#[link(name="dwmapi")]
+extern "system" {fn DwmSetWindowAttribute(hwnd:isize,dw_attribute:u32,pv_attribute:*const u32,cb_attribute:u32)->i32;}
+fn colorref(r:u8,g:u8,b:u8)->u32 { (r as u32) | ((g as u32) << 8) | ((b as u32) << 16) }
+fn apply_windows_titlebar(window:&tauri::WebviewWindow,dark:bool,bg_rgb:Option<[u8;3]>){
+    let [r,g,b]=bg_rgb.unwrap_or(if dark {[12,13,16]} else {[236,238,243]});
+    let _=window.set_background_color(Some(tauri::window::Color(r,g,b,255)));
+    let Ok(hwnd)=window.hwnd() else {return;};
+    let raw=hwnd.0 as isize;
+    let dark_mode:u32=if dark {1} else {0};
+    let caption:u32=colorref(r,g,b);
+    let text:u32=if dark {colorref(238,240,246)} else {colorref(27,31,46)};
+    let border:u32=if dark {colorref(26,29,38)} else {colorref(214,219,230)};
+    unsafe {
+        let _=DwmSetWindowAttribute(raw,20,&dark_mode,4);
+        let _=DwmSetWindowAttribute(raw,35,&caption,4);
+        let _=DwmSetWindowAttribute(raw,36,&text,4);
+        let _=DwmSetWindowAttribute(raw,34,&border,4);
+    }
+}
+#[tauri::command]
+fn sync_titlebar_appearance(window:tauri::WebviewWindow,dark:bool,bg_rgb:Option<[u8;3]>){
+    let _=window.set_theme(Some(if dark {tauri::Theme::Dark} else {tauri::Theme::Light}));
+    apply_windows_titlebar(&window,dark,bg_rgb);
+}
 fn set_windows_app_identity(){
     let value:Vec<u16>=APP_USER_MODEL_ID.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {SetCurrentProcessExplicitAppUserModelID(value.as_ptr());}
@@ -129,7 +153,7 @@ fn main(){
     if acceptance.is_none(){builder=builder.plugin(tauri_plugin_single_instance::init(|app,args,_|{
         if !args.iter().any(|a|a=="--background"){show_main(app);}
     }));}
-    builder.plugin(tauri_plugin_dialog::init()).setup(move|app|{
+    builder.plugin(tauri_plugin_dialog::init()).invoke_handler(tauri::generate_handler![sync_titlebar_appearance]).setup(move|app|{
         let program=program_path().or_else(||app.dialog().file().set_title("选择已有的界渡工作区").blocking_pick_folder()
             .and_then(|p|p.into_path().ok()).map(|p|p.join(".jiedu/program")));
         let Some(program)=program else {app.handle().exit(0);return Ok(())};
@@ -163,30 +187,75 @@ fn main(){
         let console_origin=format!("http://127.0.0.1:{}",port(&program));
         app.add_capability(serde_json::json!({
             "identifier": "console-window-theme",
-            "local": false,
+            "local": true,
             "remote": {"urls": [format!("{console_origin}/*")]},
             "webviews": ["main"],
-            "permissions": ["core:window:allow-set-theme"]
+            "permissions": [
+                "core:window:allow-set-theme",
+                "core:window:allow-minimize",
+                "core:window:allow-toggle-maximize",
+                "core:window:allow-is-maximized",
+                "core:window:allow-close",
+                "core:window:allow-start-dragging",
+                "allow-sync-titlebar-appearance"
+            ]
         }).to_string().as_str())?;
         let theme_script=format!(r#"
-            if (location.origin === {}) {{
+            (function() {{
+                const allowed = location.origin === {0} || location.protocol === 'tauri:' || location.hostname === 'tauri.localhost';
+                if (!allowed) return;
+                const markFrame = () => {{
+                    if (document.documentElement) document.documentElement.dataset.desktopFrame = 'custom';
+                }};
+                markFrame();
+                document.addEventListener('readystatechange', markFrame);
+                const invoke = (cmd, args) => {{
+                    const fn = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+                    return fn ? fn(cmd, args || {{}}) : Promise.reject(new Error('tauri unavailable'));
+                }};
+                window.__jieduDesktopWindow = {{
+                    frame: 'custom',
+                    minimize: () => invoke('plugin:window|minimize', {{label: 'main'}}),
+                    toggleMaximize: () => invoke('plugin:window|toggle_maximize', {{label: 'main'}}),
+                    isMaximized: () => invoke('plugin:window|is_maximized', {{label: 'main'}}),
+                    close: () => invoke('plugin:window|close', {{label: 'main'}}),
+                    startDragging: () => invoke('plugin:window|start_dragging', {{label: 'main'}}),
+                }};
+                if (location.origin !== {0}) return;
                 addEventListener('DOMContentLoaded', () => {{
                     const root = document.documentElement;
-                    let current;
-                    function syncTitleBar() {{
-                        const theme = root.dataset.theme === 'dark' ? 'dark' : 'light';
-                        if (current === theme) return;
-                        current = theme;
-                        window.__TAURI_INTERNALS__.invoke('plugin:window|set_theme', {{label: 'main', value: theme}})
-                            .catch(() => {{ if (current === theme) current = undefined }});
+                    if (!root) return;
+                    root.dataset.desktopFrame = 'custom';
+                    let lastKey;
+                    function parseBgRgb() {{
+                        const raw = (getComputedStyle(root).getPropertyValue('--bg') || '').trim()
+                            || (document.body ? getComputedStyle(document.body).backgroundColor : '');
+                        const hex = raw.match(/^#([0-9a-f]{{6}})$/i);
+                        if (hex) {{ const n = parseInt(hex[1], 16); return [(n>>16)&255, (n>>8)&255, n&255]; }}
+                        const rgb = raw.match(/rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/);
+                        if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+                        return null;
                     }}
-                    new MutationObserver(syncTitleBar).observe(root, {{attributes: true, attributeFilter: ['data-theme']}});
-                    syncTitleBar();
+                    function syncTitleBar(force) {{
+                        const dark = root.dataset.theme === 'dark';
+                        const theme = dark ? 'dark' : 'light';
+                        const bgRgb = parseBgRgb();
+                        const key = theme + ':' + (bgRgb ? bgRgb.join(',') : '');
+                        if (!force && lastKey === key) return;
+                        lastKey = key;
+                        invoke('plugin:window|set_theme', {{label: 'main', value: theme}})
+                            .catch(() => {{ if (lastKey === key) lastKey = undefined }});
+                        invoke('sync_titlebar_appearance', {{dark, bgRgb}}).catch(() => {{}});
+                    }}
+                    new MutationObserver(() => syncTitleBar(false)).observe(root, {{attributes: true, attributeFilter: ['data-theme']}});
+                    addEventListener('load', () => syncTitleBar(true), {{once: true}});
+                    syncTitleBar(true);
                 }}, {{once: true}});
-            }}
+            }})();
         "#,serde_json::to_string(&console_origin)?);
         let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()))
             .title("界渡").inner_size(1320.,880.).min_inner_size(960.,640.)
+            .decorations(false).shadow(true)
             .maximized(true).theme(Some(tauri::Theme::Dark)).background_color(tauri::window::Color(12,13,16,255))
             .visible(!background).focused(!background)
             .initialization_script(theme_script)
@@ -196,13 +265,22 @@ fn main(){
             })
             .data_directory(program.parent().unwrap().join(if is_test{"desktop-acceptance-data"}else{"desktop-data"})).build()?;
         window.set_icon(tauri::image::Image::new_owned(include_bytes!("../icons/window.rgba").to_vec(),32,32))?;
+        apply_windows_titlebar(&window,true,Some([12,13,16]));
         app.state::<Acceptance>().window_icon_set.store(true,Ordering::SeqCst);
         let close_handle=app.handle().clone();
         window.on_window_event(move|event|{
-            if let tauri::WindowEvent::CloseRequested{api,..}=event{
-                api.prevent_close();
-                close_handle.state::<Acceptance>().close_received.store(true,Ordering::SeqCst);
-                if let Some(w)=close_handle.get_webview_window("main"){let _=w.hide();}
+            match event {
+                tauri::WindowEvent::CloseRequested{api,..}=>{
+                    api.prevent_close();
+                    close_handle.state::<Acceptance>().close_received.store(true,Ordering::SeqCst);
+                    if let Some(w)=close_handle.get_webview_window("main"){let _=w.hide();}
+                }
+                tauri::WindowEvent::ThemeChanged(theme)=>{
+                    if let Some(w)=close_handle.get_webview_window("main"){
+                        apply_windows_titlebar(&w,matches!(theme,tauri::Theme::Dark),None);
+                    }
+                }
+                _=>{}
             }
         });
         if let Some(report)=acceptance {

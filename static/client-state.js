@@ -41,7 +41,17 @@
      后端返回 unified_status / unified_label / unified_hint 时直接用；旧后台没有这些字段时按同样的三态兜底：
      正常连上 → 已连接；没接上（包括暂停、本机没找到）→ 未连接；只有真出错（配置损坏、保存出错）才算需处理。 */
   const UNIFIED={connected:{state:'ok',label:'已连接'},disconnected:{state:'off',label:'未连接'},attention:{state:'warn',label:'需处理'}};
-  function unifiedFrom(item){const u=item&&UNIFIED[item.unified_status];return u?{status:item.unified_status,state:u.state,label:item.unified_label||u.label,hint:item.unified_hint||''}:null}
+  /* B2-r4：后端 compute_unified_status 新增 connection_mode（mcp_and_local / mcp_only / local_only / none）。
+     local_only = AI 本身没连上界渡、只有本机聊天自动保存在跑：诚实地标成中性的「仅存聊天」，
+     状态仍按「未连接」算（不计入已连接、不解锁权限面板），绝不显示绿色「已连接」。 */
+  const LOCAL_ONLY_HINT='本机聊天自动保存中（未连接 AI）';
+  const localOnly=hint=>({status:'disconnected',state:'local',label:'仅存聊天',hint:hint||LOCAL_ONLY_HINT,localOnly:true});
+  function connectionMode(item){if(!item)return '';if(item.connection_mode)return String(item.connection_mode);if(item.mcp_connected===false&&item.local_collector_active===true)return 'local_only';return ''}
+  function unifiedFrom(item){
+    const u=item&&UNIFIED[item.unified_status];if(!u)return null;
+    if(item.unified_status!=='attention'&&(connectionMode(item)==='local_only'||/仅保存聊天|仅存聊天/.test(item.unified_label||'')))return localOnly(item.unified_hint);
+    return {status:item.unified_status,state:u.state,label:item.unified_label||u.label,hint:item.unified_hint||''};
+  }
   const make=(status,hint)=>({status,state:UNIFIED[status].state,label:UNIFIED[status].label,hint:hint||''});
   const BROKEN_CONFIG=new Set(['invalid','unreadable']);
   function unifiedClient(client,legacy,kind=client?.client_type){
@@ -98,14 +108,17 @@
     if(c.status==='attention')return c;
     if(s?.status==='attention')return s;
     if(c.status==='connected')return c;
-    if(s?.status==='connected')return {...s,hint:s.hint||'正在自动保存新聊天'};
+    /* MCP 没连上、只有本机自动保存在跑：中性「仅存聊天」，不再抬成已连接 */
+    if(c.localOnly)return c;
+    if(s?.localOnly)return s;
+    if(s?.status==='connected')return localOnly();
     return c;
   }
   function unifiedTool(client,legacy,kind=client?.client_type||legacy?.claimed_id,src){
     const source=kind?sourceOf(kind,src):null;
     let s=source?unifiedSource(source):null;
     /* 程序已经卸载（旧注册记录）：本机自动保存的兜底推算不能把它抬成已连接；后端明确给出的统一状态照用 */
-    if(s&&s.status==='connected'&&!unifiedFrom(source)&&(client?.installation_state==='absent'||source.detected===false||source.source_detected===false))s=null;
+    if(s&&(s.status==='connected'||s.localOnly)&&!source.unified_status&&(client?.installation_state==='absent'||source.detected===false||source.source_detected===false))s=null;
     return mergeUnified(unifiedClient(client,legacy,kind),s);
   }
   /* 后端标为需处理（unified_status）的记录照常参与；同一工具有多条时优先用没撤销的那条，只剩撤销记录时也交给统一规则判断，不再直接当成"没有" */
@@ -124,10 +137,11 @@
   }
   /* 首页外部智能域展示规则（首页与设置页共用）：上限 3–8 / 全部（默认 5）；可指定具体客户端，未指定=自动 */
   /* r40：去掉数量上限。自动模式按状态取前 5 个；手动模式就显示用户点选的那几个，其余全部合并 */
-  const RANK={ok:0,warn:1,idle:2,off:3},AUTO_COUNT=5,PICK_KEY='jiedu.home.aiPick';
+  const RANK={ok:0,warn:1,local:2,idle:3,off:4},AUTO_COUNT=5,PICK_KEY='jiedu.home.aiPick';
   const ls=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
   function homePrefs(){let pick=null;try{const p=JSON.parse(ls(PICK_KEY)||'null');if(Array.isArray(p)&&p.length)pick=p.filter(k=>NAMES[k])}catch(e){}return {pick:pick&&pick.length?pick:null,auto:AUTO_COUNT}}
-  function rankSort(l){return [...l].sort((a,b)=>RANK[a.state]-RANK[b.state]||a.order-b.order)}
+  const rankOf=st=>RANK[st]??RANK.off;
+  function rankSort(l){return [...l].sort((a,b)=>rankOf(a.state)-rankOf(b.state)||a.order-b.order)}
   function homeSelection(l){const {pick}=homePrefs(),s=rankSort(l||list),shown=pick?s.filter(a=>pick.includes(a.key)):s.slice(0,AUTO_COUNT);return {shown,rest:s.filter(a=>!shown.includes(a)),pick}}
   function setHomePrefs({pick}={}){try{if(pick!==undefined){if(pick===null)localStorage.removeItem(PICK_KEY);else localStorage.setItem(PICK_KEY,JSON.stringify(pick))}}catch(e){}window.dispatchEvent(new CustomEvent('jiedu:home-ai-show'))}
   let status=null,sources=null,list=[],sig='',stamp=0,inflight=null;
@@ -225,5 +239,5 @@
   if(typeof document!=='undefined'&&document.addEventListener)document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
   /* 故障排查「重新检查」：服务健康 + 连接状态 + 本机来源一起拉一遍 */
   function refreshAll(){return Promise.all([checkHealth(),refresh({force:true})]).then(()=>list)}
-  window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,unifiedClient,unifiedSource,unifiedFrom,unifiedTool,mergeUnified,softIssue,sourceNotes,configurationLabel,signature,recentRead,derive,refresh,refreshAll,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k),toolState:(key,source)=>{const st=status||{},leg=(st.legacy||[]).find(r=>(r.configured||r.unified_status)&&r.claimed_id===key)||null;return unifiedTool(pickClient(st.registered||[],key),leg,key,source?{sources:[source]}:null)}};
+  window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,connectionMode,localOnly,unifiedClient,unifiedSource,unifiedFrom,unifiedTool,mergeUnified,softIssue,sourceNotes,configurationLabel,signature,recentRead,derive,refresh,refreshAll,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k),toolState:(key,source)=>{const st=status||{},leg=(st.legacy||[]).find(r=>(r.configured||r.unified_status)&&r.claimed_id===key)||null;return unifiedTool(pickClient(st.registered||[],key),leg,key,source?{sources:[source]}:null)}};
 })();

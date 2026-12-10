@@ -814,6 +814,231 @@ class Hotfix1222Tests(unittest.TestCase):
             self.assertEqual(200, r_col.status_code, r_col.text)
             self.assertEqual("soft", r_col.json()["issue_severity"])
 
+    def test_local_only_connection_mode_and_delete_pause_collector(self):
+        # DSH local collector active WITHOUT MCP client_row -> honest 'local_only' ('仅保存聊天'), NOT falsely claiming MCP connected
+        dsh_local = {
+            "id": "dsh",
+            "installed": True,
+            "detected": True,
+            "readable": True,
+            "configured": True,
+            "participating": True,
+            "paused": False,
+            "last_error": None,
+            "history": {"status": "complete"},
+            "live": {"status": "watching", "last_message_at": "2026-12-10T06:00:00Z"},
+        }
+        res = source_adapters.compute_unified_status(local_source=dsh_local, client_row=None)
+        self.assertEqual("connected", res["unified_status"])
+        self.assertEqual("仅保存聊天", res["unified_label"])
+        self.assertFalse(res["mcp_connected"])
+        self.assertTrue(res["local_collector_active"])
+        self.assertEqual("local_only", res["connection_mode"])
+        self.assertIn("未连接 AI", res["unified_hint"])
+
+        # Delete client with pause_collector=True pauses local collector while omitting body keeps default behavior
+        registry = ClientIdentityRegistry(self.context, self.base / "machine_del")
+        permissions = ClientPermissionService(registry)
+        c1 = registry.create("dsh_del_1", "DSH 1", "dsh", "stdio")
+        c2 = registry.create("dsh_del_2", "DSH 2", "dsh", "stdio")
+        paused_calls = []
+        with patch.object(web, "active_workspace", return_value=self.context), \
+             patch.object(web, "_same_origin"), \
+             patch.object(web, "_owner"), \
+             patch.object(web, "_pause_local_collector_for_client", side_effect=lambda ct: (paused_calls.append(ct) or True)), \
+             patch.object(web.app.state, "client_registry", registry, create=True), \
+             patch.object(web.app.state, "client_permissions", permissions, create=True), \
+             patch.object(web.app.state, "knowledge_objects", object(), create=True), \
+             patch.object(web.app.state, "update_coordinator", None, create=True):
+            client = TestClient(web.app, client=("127.0.0.1", 50003))
+            r1 = client.post(f"/api/client-access/clients/{c1['internal_id']}/delete")
+            self.assertEqual(200, r1.status_code, r1.text)
+            self.assertEqual([], paused_calls)
+            r2 = client.post(
+                f"/api/client-access/clients/{c2['internal_id']}/delete",
+                json={"pause_collector": True},
+            )
+            self.assertEqual(200, r2.status_code, r2.text)
+            self.assertTrue(r2.json().get("collector_paused"))
+            self.assertEqual(["dsh"], paused_calls)
+
+    def test_delete_pause_collector_idempotent_never_creates_dirty_state_files(self):
+        from knowledge_bridge.cursor_source_adapter import CursorSourceAdapter
+        from knowledge_bridge.dsh_source_adapter import DSHSourceAdapter
+        from knowledge_bridge.four_local_collectors import LocalCompletedCollector
+
+        registry = ClientIdentityRegistry(self.context, self.base / "machine_del_idemp")
+        permissions = ClientPermissionService(registry)
+        c_cursor = registry.create("cursor_unconf", "Cursor", "cursor", "stdio")
+        c_wb = registry.create("wb_unconf", "WorkBuddy", "workbuddy", "stdio")
+        c_codex = registry.create("codex_unconf", "Codex", "codex", "stdio")
+        c_dsh = registry.create("dsh_active", "DSH", "dsh", "stdio")
+        c_doubao = registry.create("doubao_del", "Doubao", "doubao_work", "stdio")
+
+        cursor_state_file = self.context.sync / "cursor-source-adapter.json"
+        wb_state_file = self.context.sync / "workbuddy-source-adapter.json"
+        codex_state_file = self.context.sync / "codex-source-adapter.json"
+        dsh_state_file = self.context.sync / "dsh-source-adapter.json"
+
+        # Enable DSH collector actively so we also verify an active collector IS paused
+        with patch("knowledge_bridge.dsh_source_adapter.require_active_workspace", return_value=self.context):
+            DSHSourceAdapter(self.context, source_root=self.base / "empty_dsh").configure("all", (), owner_confirmed=True)
+        self.assertTrue(dsh_state_file.exists())
+
+        def fake_collector(source, profile_id=None):
+            if source == "cursor":
+                return CursorSourceAdapter(self.context, database=self.base / "empty_cursor.vscdb", projects=self.base / "empty_cursor_proj")
+            if source == "workbuddy":
+                return LocalCompletedCollector("workbuddy", self.context)
+            if source == "dsh":
+                return DSHSourceAdapter(self.context, source_root=self.base / "empty_dsh")
+            raise AssertionError(f"unexpected source {source}")
+
+        with patch.object(web, "active_workspace", return_value=self.context), \
+             patch("knowledge_bridge.codex_source_adapter.require_active_workspace", return_value=self.context), \
+             patch("knowledge_bridge.client_config.remove_identity_configuration", return_value={"removed": [], "skipped": []}), \
+             patch.object(web, "_same_origin"), \
+             patch.object(web, "_owner"), \
+             patch.object(web, "_local_chat_collector", side_effect=fake_collector), \
+             patch.object(web.app.state, "client_registry", registry, create=True), \
+             patch.object(web.app.state, "client_permissions", permissions, create=True), \
+             patch.object(web.app.state, "knowledge_objects", object(), create=True), \
+             patch.object(web.app.state, "update_coordinator", None, create=True):
+            client = TestClient(web.app, client=("127.0.0.1", 50004))
+
+            # Unconfigured cursor / workbuddy / codex MUST return collector_paused=True WITHOUT creating state files
+            for row, state_file in (
+                (c_cursor, cursor_state_file),
+                (c_wb, wb_state_file),
+                (c_codex, codex_state_file),
+            ):
+                resp = client.post(
+                    f"/api/client-access/clients/{row['internal_id']}/delete",
+                    json={"pause_collector": True},
+                )
+                self.assertEqual(200, resp.status_code, resp.text)
+                self.assertTrue(resp.json().get("collector_paused"))
+                self.assertIsNone(resp.json().get("collector_warning"))
+                self.assertFalse(state_file.exists(), f"{state_file.name} must not be created for unconfigured collector")
+
+            self.assertFalse(CursorSourceAdapter(self.context, database=self.base / "empty_cursor.vscdb", projects=self.base / "empty_cursor_proj").status()["ever_configured"])
+            self.assertFalse(LocalCompletedCollector("workbuddy", self.context).status()["ever_configured"])
+
+            # Actively enabled DSH collector MUST be paused
+            r_dsh = client.post(
+                f"/api/client-access/clients/{c_dsh['internal_id']}/delete",
+                json={"pause_collector": True},
+            )
+            self.assertEqual(200, r_dsh.status_code, r_dsh.text)
+            self.assertTrue(r_dsh.json().get("collector_paused"))
+            dsh_status = DSHSourceAdapter(self.context, source_root=self.base / "empty_dsh").status()
+            self.assertFalse(dsh_status["enabled"])
+            self.assertEqual("paused", dsh_status["policy"])
+
+            # doubao_work has no standalone pause toggle -> returns collector_paused=False without error
+            r_db = client.post(
+                f"/api/client-access/clients/{c_doubao['internal_id']}/delete",
+                json={"pause_collector": True},
+            )
+            self.assertEqual(200, r_db.status_code, r_db.text)
+            self.assertFalse(r_db.json().get("collector_paused"))
+
+    def test_delete_hermes_pause_collector_without_history_import_pauses_cleanly_and_not_local_only(self):
+        import sqlite3
+        from knowledge_bridge import hermes_session_adapter as hsa
+
+        # Create a real minimal Hermes SQLite DB and active adapter state with NO history import ever started
+        hermes_db = self.base / "hermes_state.db"
+        conn = sqlite3.connect(hermes_db)
+        conn.execute("create table sessions (id text primary key, source text, title text, started_at real, last_activity_at real)")
+        conn.execute("create table messages (id integer primary key, session_id text, role text, content text, timestamp real, token_count integer, platform_message_id text, display_metadata text, active integer)")
+        conn.execute("insert into sessions values ('s1', 'hermes', '测试会话', 1700000000.0, 1700000001.0)")
+        conn.execute("insert into messages values (1, 's1', 'user', '你好', 1700000001.0, 5, 'm1', null, 1)")
+        conn.commit()
+        conn.close()
+
+        hermes_state = self.context.sync / "hermes-adapter.json"
+        hermes_state.parent.mkdir(parents=True, exist_ok=True)
+        hermes_state.write_text(
+            json.dumps({
+                "cursor": 1,
+                "status": "watching",
+                "db_path": str(hermes_db),
+                "last_error": None,
+                "last_sync": "2026-12-10T10:00:00+00:00",
+                "synced_messages": 1,
+                "history": None,
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        registry = ClientIdentityRegistry(self.context, self.base / "machine_hermes_del")
+        permissions = ClientPermissionService(registry)
+        c_hermes = registry.create("hermes_main", "Hermes", "hermes", "stdio")
+
+        with patch.object(web, "active_workspace", return_value=self.context), \
+             patch.object(hsa, "STATE", hermes_state), \
+             patch.object(hsa, "selected_db_path", return_value=hermes_db), \
+             patch.object(hsa, "_worker_error", None), \
+             patch("knowledge_bridge.client_config.remove_identity_configuration", return_value={"removed": [], "skipped": []}), \
+             patch.object(web, "_same_origin"), \
+             patch.object(web, "_owner"), \
+             patch.object(web.app.state, "client_registry", registry, create=True), \
+             patch.object(web.app.state, "client_permissions", permissions, create=True), \
+             patch.object(web.app.state, "knowledge_objects", object(), create=True), \
+             patch.object(web.app.state, "update_coordinator", None, create=True):
+            client = TestClient(web.app, client=("127.0.0.1", 50005))
+            resp = client.post(
+                f"/api/client-access/clients/{c_hermes['internal_id']}/delete",
+                json={"pause_collector": True},
+            )
+            self.assertEqual(200, resp.status_code, resp.text)
+            body = resp.json()
+            self.assertTrue(body.get("collector_paused"))
+            self.assertIsNone(body.get("collector_warning"))
+
+            # Adapter status & summary_status accurately report paused; sync_once skips collection
+            st = hsa.status()
+            summ = hsa.summary_status()
+            self.assertEqual("paused", st["status"])
+            self.assertTrue(st["paused"])
+            self.assertFalse(st["archive_enabled"])
+            self.assertEqual("paused", summ["status"])
+            self.assertTrue(summ["paused"])
+            self.assertFalse(summ["archive_enabled"])
+
+            synced = hsa.sync_once(hermes_db)
+            self.assertEqual("paused", synced["status"])
+            self.assertEqual(1, synced["cursor"])
+
+            # Unified status MUST NOT treat paused Hermes as local_only / local_collector_active
+            hermes_local_source = {
+                "id": "hermes",
+                "installed": True,
+                "detected": True,
+                "readable": True,
+                "configured": bool(summ["status"] in {"watching", "running"} and summ["archive_enabled"]),
+                "participating": bool(summ.get("db_path")),
+                "paused": summ["status"] == "paused",
+                "history": {"status": "not_started"},
+                "live": {"status": summ["status"]},
+                "last_error": None,
+            }
+            unified = source_adapters.compute_unified_status(local_source=hermes_local_source, client_row=None)
+            self.assertEqual("disconnected", unified["unified_status"])
+            self.assertFalse(unified["local_collector_active"])
+            self.assertEqual("none", unified["connection_mode"])
+            self.assertNotEqual("local_only", unified["connection_mode"])
+
+            # Also verify pausing while a history import IS running pauses that history task safely
+            hsa.configure_pause(False, owner_confirmed=True)
+            saved_data = json.loads(hermes_state.read_text("utf-8"))
+            saved_data["history"] = {"status": "running", "cursor": 0, "upper_id": 1}
+            hermes_state.write_text(json.dumps(saved_data, ensure_ascii=False), encoding="utf-8")
+            paused_with_hist = hsa.configure_pause(True, owner_confirmed=True)
+            self.assertEqual("paused", paused_with_hist["status"])
+            self.assertEqual("paused", paused_with_hist["history"]["status"])
+
 
 if __name__ == "__main__":
     unittest.main()

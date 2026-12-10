@@ -111,7 +111,8 @@ def initialize(db_path=None):
             # Resuming a different database still requires explicit review.
         if state.get("cursor") is None:
             with closing(_connect(db_path)) as db:state["cursor"]=db.execute("select coalesce(max(id),0) from messages").fetchone()[0]
-        state.update({"status":"watching","db_path":str(db_path),"last_error":None});_save(state);return state
+        next_status="paused" if state.get("paused") else "watching"
+        state.update({"status":next_status,"db_path":str(db_path),"last_error":None});_save(state);return state
 
 def enable_history_for_first_pairing(db_path=None):
     """Queue bounded historical backfill after a new Hermes source is selected."""
@@ -119,7 +120,7 @@ def enable_history_for_first_pairing(db_path=None):
     db_path=Path(db_path) if db_path is not None else selected_db_path()
     with _lock:
         state=_load()
-        if (state.get('history') is not None or state.get('status')=='paused' or
+        if (state.get('history') is not None or state.get('paused') or state.get('status')=='paused' or
                 not interface_state()['interfaces']['save_raw_conversation']['enabled']):
             return 'existing_settings_preserved'
         state['auto_history_pending']=True
@@ -308,9 +309,59 @@ def _history_step(state,db_path,*,batch_size=50):
     except Exception as error:
         history.update(status='error',last_error=str(error));_save(state)
 
+def is_active_or_configured(db_path=None) -> bool:
+    """Return True if Hermes collection is currently active/enabled or would auto-start on a readable local DB."""
+    with _lock:
+        state = _load()
+        if state.get("paused") or state.get("status") == "paused":
+            return False
+        if STATE.exists():
+            history = state.get("history") if isinstance(state.get("history"), dict) else {}
+            if state.get("status") in {"watching", "running"} or state.get("db_path") or history.get("status") == "running":
+                return True
+        candidate = Path(db_path) if db_path is not None else selected_db_path()
+        if candidate.is_file():
+            try:
+                with closing(_connect(candidate)) as db:
+                    tables = {row[0] for row in db.execute("select name from sqlite_master where type='table'")}
+                    if {"sessions", "messages"} <= tables:
+                        return True
+            except (OSError, sqlite3.Error):
+                pass
+        return False
+
+
+def configure_pause(paused: bool, *, owner_confirmed: bool = False) -> dict:
+    """Persist per-source Hermes live collection pause/resume independently of global save_raw_conversation."""
+    global _worker_error
+    if owner_confirmed is not True:
+        raise PermissionError("请确认暂停或恢复 Hermes 聊天采集")
+    with _lock:
+        state = _load()
+        state["paused"] = bool(paused)
+        if paused:
+            state["status"] = "paused"
+            state["last_error"] = None
+            history = state.get("history")
+            if isinstance(history, dict) and history.get("status") == "running":
+                history["status"] = "paused"
+            _worker_error = None
+        else:
+            if state.get("status") == "paused":
+                state["status"] = "watching" if state.get("db_path") else "not_started"
+        _save(state)
+    return summary_status()
+
+
 def sync_once(db_path=None):
     db_path=Path(db_path) if db_path is not None else selected_db_path()
     with _lock:
+        existing=_load()
+        if existing.get("paused"):
+            if existing.get("status")!="paused":
+                existing.update({"status":"paused","last_error":None})
+                _save(existing)
+            return existing
         state=initialize(db_path);cursor=int(state.get("cursor") or 0)
         from .memory_control import interface_state
         if not interface_state()["interfaces"]["save_raw_conversation"]["enabled"]:
@@ -372,9 +423,13 @@ def sync_once(db_path=None):
         _save(state);return state
 def status():
     state=_load();sessions=[session_status(x["session_id"]) for x in list_sessions("hermes") if x.get("memory_mode")=="full" and x.get("user_message_count",0)+x.get("assistant_message_count",0)>0]
+    is_paused=bool(state.get("paused")) or state.get("status")=="paused"
+    if is_paused:
+        state["paused"]=True
+        state["status"]="paused"
     state['worker_alive']=_worker_thread.is_alive() if _worker_thread is not None else None
-    if _worker_error:state.update(status='error',last_error=_worker_error)
-    return state|{"current_session":sessions[0] if sessions else None,"memory_mode":"full" if state.get("status") in {"watching","running"} and sessions else "readonly","archive_enabled":state.get("status")!="paused"}
+    if _worker_error and not is_paused:state.update(status='error',last_error=_worker_error)
+    return state|{"current_session":sessions[0] if sessions else None,"memory_mode":"full" if (not is_paused and state.get("status") in {"watching","running"} and sessions) else "readonly","archive_enabled":not is_paused}
 def run(interval=2.0,stop_event=None,db_path=None):
     global _worker_thread,_worker_error
     _worker_thread=threading.current_thread();_worker_error=None
@@ -398,10 +453,14 @@ def run(interval=2.0,stop_event=None,db_path=None):
 def summary_status():
     """Status without observations, source fingerprints or session-body reconstruction."""
     state=_load()
+    is_paused=bool(state.get("paused")) or state.get("status")=="paused"
     result={k:state.get(k) for k in ['cursor','status','db_path','last_error','last_sync','last_live_sync','synced_messages','history']}
+    result['paused']=bool(state.get('paused'))
+    if is_paused:
+        result['status']='paused'
     result['worker_alive']=_worker_thread.is_alive() if _worker_thread is not None else None
-    if _worker_error:result.update(status='error',last_error=_worker_error)
+    if _worker_error and not is_paused:result.update(status='error',last_error=_worker_error)
     result['pending_projection_count']=len(state.get('pending_materializations',{}))
     result['observation_count']=len(state.get('observations',{}))
-    result['archive_enabled']=state.get('status')!='paused'
+    result['archive_enabled']=not is_paused
     return result

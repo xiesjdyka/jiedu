@@ -51,8 +51,11 @@ html[data-theme] main .page .empty{color:var(--muted)!important;background:trans
 html[data-theme] main .page .empty span{color:var(--text-2)!important}
 
 /* 列表行、选中态 */
-html[data-theme] main .page :is(.file,.knowledge-object-row,.archive-row,.session-row,[class*="-row"]):not(.sh-row):hover{background:var(--surface-2)!important}
-html[data-theme] main .page :is(.file.selected,.knowledge-object-row.selected,[class*="-row"].active,[class*="-row"].selected,[aria-current="true"]){background:var(--tab-on)!important;box-shadow:inset 3px 0 0 var(--accent),0 1px 3px rgba(0,0,0,.08)!important}
+/* B2-r4：通用兜底只作用于「叶子行」，用 :where 压到最低优先级、不再加 !important——
+   以前 [class*="-row"] 会连带命中行容器（-rows）、行内按钮区（-row-actions）、改动对比行（wiki-diff-row），
+   [aria-current="true"] 会命中行里的按钮，和各页面自己的选中样式叠成两层；具体页面的样式现在总能盖过这里。 */
+html[data-theme] main .page :where(.file,.knowledge-object-row,.archive-row,.session-row,[class*="-row"]):where(:not(.sh-row,[class*="-rows"],[class*="-row-"],.wiki-diff-row)):hover{background-color:var(--surface-2)}
+html[data-theme] main .page :where(.file.selected,.knowledge-object-row.selected,[class*="-row"].active,[class*="-row"].selected):where(:not([class*="-rows"],[class*="-row-"])){background-color:color-mix(in srgb,var(--accent) 9%,var(--surface-2));background-image:linear-gradient(var(--accent),var(--accent));background-size:3px 18px;background-position:0 50%;background-repeat:no-repeat}
 
 /* 状态徽标 */
 html[data-theme] main .page :is(.badge,.pill,.tag,.chip,.status-pill,[class*="policy"]){border-color:var(--line)!important}
@@ -77,14 +80,16 @@ html[data-theme] #files .file-path{font-weight:550;color:var(--text)!important}
 
 /* ---------- 全站按压反馈 ---------- */
 html[data-theme] :is(main .page:not(#overview),dialog) button:not(:disabled):active{transform:scale(.97)}
-html[data-theme] main .page :is(.file,.knowledge-object-row,[class*="-row"]):not(.sh-row){transition:background .15s,box-shadow .15s,transform .12s}
-html[data-theme] main .page :is(.file,.knowledge-object-row,[class*="-row"]):not(.sh-row):active{transform:scale(.995);background:var(--press)!important}
+html[data-theme] main .page :where(.file,.knowledge-object-row,[class*="-row"]):where(:not(.sh-row,[class*="-rows"],[class*="-row-"],.wiki-diff-row)){transition:background-color .15s,box-shadow .15s,transform .12s}
+html[data-theme] main .page :where(.file,.knowledge-object-row,[class*="-row"]):where(:not(.sh-row,[class*="-rows"],[class*="-row-"],.wiki-diff-row)):where(:not(:has(button:active,a:active,input:active,select:active))):active{transform:scale(.995);background-color:var(--press)}
 html[data-theme] main .page details>summary{cursor:pointer;transition:color .15s}
 
 /* ---------- 全站悬停高亮（浅色 / 深色通用） ---------- */
-html[data-theme] :is(main .page:not(#overview),dialog) button:not(.primary):not(:disabled):hover{border-color:var(--line-hot);box-shadow:0 0 0 3px var(--accent-dim)}
+/* 悬停只换边框色；3px 光圈留给键盘焦点（:focus-visible），避免每个按钮一悬停就像被选中 */
+html[data-theme] :is(main .page:not(#overview),dialog) button:not(.primary):not(:disabled):hover{border-color:var(--line-hot)}
 html[data-theme] :is(main .page:not(#overview),dialog) button.primary:not(:disabled):hover{transform:translateY(-1px);box-shadow:0 10px 22px -10px var(--accent)!important}
-html[data-theme] main .page:not(#overview) :is(.file,.knowledge-object-row,[class*="-row"],[class*="-item"]):not(.sh-row):not(.palette-item):hover{background:var(--surface-2)!important;box-shadow:inset 0 0 0 1px var(--line)!important}
+/* 只给「叶子」列表行/列表项悬停底色：排除整组容器（-rows / -items）、行内零件（-row- / -item-）和里面还套着行的外层，不再加描边光圈 */
+html[data-theme] main .page:where(:not(#overview)) :where(.file,.knowledge-object-row,[class*="-row"],[class*="-item"]):where(:not(.sh-row,.palette-item,[class*="-rows"],[class*="-items"],[class*="-row-"],[class*="-item-"],.wiki-diff-row)):where(:not(:has([class*="-row"]:not([class*="-row-"]):not([class*="-rows"]),[class*="-item"]:not([class*="-item-"]):not([class*="-items"])))):hover{background-color:var(--surface-2)}
 html[data-theme] main .page:not(#overview) :is([class$="-card"],[class*="-card "]):has(button,a):hover{border-color:var(--line-hot)!important}
 html[data-theme] main .page details>summary:hover{background:var(--surface-2);border-radius:8px}
 html[data-theme] main .page :is(input,select,textarea):hover:not(:focus){border-color:var(--line-hot)!important}
