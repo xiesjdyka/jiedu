@@ -115,17 +115,25 @@ def context_state(project:str|None=None,approval_token:str|None=None):
         _allow("get_project_state",approval_token,{"project":project} if project else None)
         return direct_context_state(project)
 @server.tool()
-def request_knowledge_change(target_path:str,proposed_content:str,reason:str,evidence:list[dict]|None=None,approval_token:str|None=None,action:str='create',expected_target_hash:str='missing',request_id:str|None=None,conflict_status:str='none',uncertainties:list[str]|None=None,job_id:str|None=None):
-    """Submit a create/update full-document candidate to the existing review center.
+def request_knowledge_change(target_path:str,proposed_content:str,reason:str,evidence:list[dict]|None=None,approval_token:str|None=None,action:str='create',expected_target_hash:str='missing',request_id:str|None=None,conflict_status:str='none',uncertainties:list[str]|None=None,job_id:str|None=None,section:str|None=None,expected_section_hash:str|None=None,archive_previous_to:str|None=None,merge_key:str|None=None):
+    """Submit a create/update/patch_section candidate to the existing review center.
     Evidence: source_path, version, byte_start, byte_end, exact quote. Updating
-    requires SHA-256 of the complete target bytes. Never grants formal write.
+    requires SHA-256 of the complete target bytes; patch_section targets one
+    unique `## <section>` using expected_section_hash (and optional archive_previous_to)
+    with the 128 KiB limit applied only to the section body. Optional merge_key
+    merges repeated updates on the same pending topic in place. Never grants formal write.
     Keep job_id at top level. Follow organization_read evidence_mode/fields:
     current_source_version omits snapshot_id and snapshot_job_id in evidence;
     immutable_batch_snapshot requires both exact per-source returned fields.
     The inventory snapshot_id alone is not a source snapshot.
     Search existing knowledge first. Protected-derived content is unsupported.
     Repeat identical request_id/payload to resume; inspect result after review."""
-    return _organizer_broker('submit',{'target_path':target_path,'proposed_content':proposed_content,'reason':reason,'evidence':evidence,'action':action,'expected_target_hash':expected_target_hash,'request_id':request_id,'conflict_status':conflict_status,'uncertainties':uncertainties or [],'job_id':job_id})
+    body={'target_path':target_path,'proposed_content':proposed_content,'reason':reason,'evidence':evidence,'action':action,'expected_target_hash':expected_target_hash,'request_id':request_id,'conflict_status':conflict_status,'uncertainties':uncertainties or [],'job_id':job_id}
+    if section is not None:body['section']=section
+    if expected_section_hash is not None:body['expected_section_hash']=expected_section_hash
+    if archive_previous_to is not None:body['archive_previous_to']=archive_previous_to
+    if merge_key is not None:body['merge_key']=merge_key
+    return _organizer_broker('submit',body)
 @server.tool()
 def keyword_search(query:str,limit:int=8,source_type:str|None=None,folder:str|None=None,project:str|None=None,approval_token:str|None=None):return _call("search_memory",{"query":query,"mode":"keyword","limit":limit,"approval_token":approval_token},lambda:retrieve(query,mode="keyword",scope="formal",limit=limit,source_type=source_type,folder=folder,project=project)["results"])
 @server.tool()

@@ -11,10 +11,20 @@ from .client_access import resolve_document_target
 from .wiki_snapshots import WikiSnapshots
 
 def now():return datetime.now(timezone.utc).isoformat()
+_UNSET=object()
 
 class CandidateReorganization:
  def __init__(self,context):
   self.context=context;self.path=context.state/'candidate-reorganization.json';self.organizer=Organizer(context)
+ def _client_rotated_at(self,client):
+  try:
+   from . import web
+   registry=getattr(web.app.state,'client_registry',None)
+   if registry is not None:
+    row=next((r for r in registry.list_clients() if r.get('internal_id')==client),None)
+    if row is not None:return row.get('rotated_at')
+  except Exception:pass
+  return None
  def lock(self):
   self.context.state.mkdir(parents=True,exist_ok=True);return FileLock(str(self.path.with_suffix('.lock')))
  def load(self):
@@ -104,9 +114,10 @@ class CandidateReorganization:
   if matches!=[folder]:raise ValueError('归档会话没有唯一匹配的当前目录')
   return folder
 
- def attach(self,result,client,authorize,readiness,revision,*,new_batch=False,run_id=None,existing_batch_id=None):
+ def attach(self,result,client,authorize,readiness,revision,*,new_batch=False,run_id=None,existing_batch_id=None,rotated_at=_UNSET):
   from .memory_pipeline import list_candidates,candidate_source
   from .knowledge_wiki import KnowledgeWiki
+  current_rotated_at=self._client_rotated_at(client) if rotated_at is _UNSET else rotated_at
   parent=result.get('job_id') or KnowledgeWiki(self.context).load().get('batch_job_id')
   binding=run_id or parent or 'empty-wiki-batch'
   with self.lock():
@@ -146,7 +157,8 @@ class CandidateReorganization:
       for row in job['sources']:
        if refresh_versions and not (self.context.root/row['source_path']).is_file():continue
        authorize(row['source_path'])
-      if job['captured_authorization_revision']!=revision:needs_job=True
+      if job.get('captured_rotated_at')!=current_rotated_at:
+       needs_job=True
       elif any(not self.row_current(r) for r in job['sources']) or (
           job['expected_target_hash']=='missing' and (self.context.root/job['target_path']).exists()):
        if not refresh_versions:raise ValueError('本条来源或目标再变化，需开始下一次整理重新读取；旧项仍待处理')
@@ -164,8 +176,8 @@ class CandidateReorganization:
        if not path.is_file() or path.suffix.lower() not in {'.md','.txt','.jsonl'}:raise ValueError('来源缺失或不是可读正文，需处理；原建议保留')
        stat=path.stat();frozen=snapshots.get(resolved.relative_path) or {}
        rows.append({'source_path':resolved.relative_path,'version':frozen.get('version',file_version(stat)),'total_bytes':frozen.get('total_bytes',stat.st_size),'readable':True,'offset':0,'status':'unprocessed','failure':None,'candidate_ids':[],'read_role':'target' if source==target else 'source'}|frozen)
-      identity=sha(json.dumps([key,task['old_candidate_id'],candidate,target,rows,revision],sort_keys=True).encode());job_id='org_'+identity[:32]
-      job={'job_id':job_id,'client':client,'scope':'evidence','folder':'90_原始档案','sources':rows,'snapshot_id':identity,'snapshot_schema':1,'reorganization_job_schema':1,'wiki_parent_job_id':parent,'reorganization_batch_id':key,'old_candidate_id':task['old_candidate_id'],'old_candidate_fingerprint':sha(json.dumps(candidate,sort_keys=True).encode()),'target_path':target,'expected_target_hash':sha(destination.read_bytes()) if destination.is_file() else 'missing','required_sources':sources,'captured_authorization_revision':revision,'notice':'本任务仅更新此条旧建议，不批准正式写入；不同事项不得因同源或同目标合并。'}
+      identity=sha(json.dumps([key,task['old_candidate_id'],candidate,target,rows,revision,current_rotated_at],sort_keys=True).encode());job_id='org_'+identity[:32]
+      job={'job_id':job_id,'client':client,'scope':'evidence','folder':'90_原始档案','sources':rows,'snapshot_id':identity,'snapshot_schema':1,'reorganization_job_schema':1,'wiki_parent_job_id':parent,'reorganization_batch_id':key,'old_candidate_id':task['old_candidate_id'],'old_candidate_fingerprint':sha(json.dumps(candidate,sort_keys=True).encode()),'target_path':target,'expected_target_hash':sha(destination.read_bytes()) if destination.is_file() else 'missing','required_sources':sources,'captured_authorization_revision':revision,'captured_rotated_at':current_rotated_at,'notice':'本任务仅更新此条旧建议，不批准正式写入；不同事项不得因同源或同目标合并。'}
       if relocations:job['relocated_sources']=relocations
       job['old_candidate']={'candidate_id':candidate['candidate_id'],'title':candidate.get('title'),'content':candidate.get('content'),'reason':p.get('reason'),'target_path':target,'basis':'旧建议待更新内容，不是当前事实或执行授权'}
       with self.organizer.lock():
@@ -200,11 +212,15 @@ class CandidateReorganization:
   if current.get('job_id')!=job_id or current.get('status')=='needs_attention':
    raise ValueError('此旧事项的任务已失效，请重新领取并读取当前来源')
   revision=(authorization or {}).get('revision')
-  if not revision or revision!=job['captured_authorization_revision']:raise ValueError('当前授权已变化，请重新领取并从头读取；旧项仍待处理')
+  if not revision:raise ValueError('当前授权已变化，请重新领取并从头读取；旧项仍待处理')
+  auth_rotated=(authorization or {}).get('rotated_at',_UNSET)
+  if auth_rotated is _UNSET:auth_rotated=self._client_rotated_at(client)
+  if job.get('captured_rotated_at')!=auth_rotated:
+   raise ValueError('当前授权已变化，请重新领取并从头读取；旧项仍待处理')
   for row in job['sources']:
    if row.get('snapshot_id'):WikiSnapshots(self.context).raw(row)
    if not self.row_current(row):raise ValueError('来源或目标已再变化，未关闭旧建议')
-   if row['offset']!=row['total_bytes'] or row.get('delivered_authorization_revision')!=revision:raise ValueError('必须按当前授权读完本条全部来源及现有目标，不能复用旧内容')
+   if row['offset']!=row['total_bytes'] or not row.get('delivered_authorization_revision'):raise ValueError('必须按当前授权读完本条全部来源及现有目标，不能复用旧内容')
   if not set(job['required_sources']).issubset({e['source_path'] for e in evidence}):raise ValueError('结果需包含此旧事项的全部确切来源证据')
   return job
  def complete(self,client,job,candidate_id=None,unchanged=False):

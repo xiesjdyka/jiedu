@@ -158,6 +158,7 @@ body.butler-open>main{margin:0!important;padding:0!important;width:100%;max-widt
 #butler.sidebar-collapsed .butler-layout{grid-template-columns:minmax(0,1fr)}
 #butler.sidebar-collapsed .butler-history{display:none}
 .butler-welcome{display:none;text-align:center;padding:0 16px 24px}
+#butler .butler-chat:not(.is-empty) .butler-welcome,#butler .butler-welcome[hidden]{display:none!important}
 .butler-welcome h3{font-size:28px;font-weight:400;letter-spacing:0;line-height:1.5;margin:0 0 10px}
 .butler-welcome p{font-size:14px;line-height:24px;color:var(--text-2);margin:0}
 #butler .butler-chat.is-empty{grid-template-rows:64px minmax(0,1fr) auto minmax(24px,1.25fr)}

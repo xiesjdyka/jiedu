@@ -25,7 +25,11 @@ html[data-theme] #butler .butler-model-picker:active,html[data-theme] #butler .b
 html[data-theme] #butler .butler-model-picker p{margin:0;color:inherit}
 
 /* 空状态：一颗会呼吸的液态光核，代替小 logo */
-html[data-theme] #butler .butler-welcome{position:relative;display:grid;justify-items:center;gap:10px}
+html[data-theme] #butler .butler-welcome{position:relative;display:none;justify-items:center;gap:10px}
+html[data-theme] #butler .butler-chat.is-empty .butler-welcome:not([hidden]){display:grid;animation:butler-welcome-in .42s cubic-bezier(.2,.7,.2,1) both}
+html[data-theme] #butler .butler-chat:not(.is-empty) .butler-welcome,html[data-theme] #butler .butler-welcome[hidden]{display:none!important}
+@keyframes butler-welcome-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){html[data-theme] #butler .butler-chat.is-empty .butler-welcome{animation:none}}
 html[data-theme] #butler .butler-welcome::before{content:"";position:absolute;left:50%;top:44px;width:420px;height:420px;transform:translate(-50%,-50%);border-radius:50%;pointer-events:none;z-index:-1;background:radial-gradient(circle,color-mix(in srgb,var(--glow) 14%,transparent),transparent 65%)}
 html[data-theme] #butler .butler-orb{position:relative;display:block;width:86px;height:86px;margin-bottom:8px;border-radius:50%;--core-tint:var(--core-default)}
 html[data-theme] #butler .butler-orb .core-plate{position:absolute;inset:0}
@@ -61,7 +65,7 @@ html[data-theme] #butlerSettingsDialog .butler-settings-note{display:none}
 html[data-theme] #butlerSettingsDialog .butler-permission-groups>p,html[data-theme] #butlerSettingsDialog .butler-group-row p{font-size:12px;color:var(--muted)}
 html[data-theme] #butlerSettingsDialog .studio-dup-note{display:none}
 html[data-theme] #butler .butler-welcome .butler-welcome-title h3{font-size:22px!important;font-weight:680!important;letter-spacing:-.01em}
-html[data-theme] #butler .butler-welcome{margin-top:4vh}
+html[data-theme] #butler .butler-chat.is-empty .butler-welcome{margin-top:0}
 html[data-theme] main>.page #butlerSettingsDialog .butler-control-panel.butler-control-panel{border:0!important;background:transparent!important;box-shadow:none!important;backdrop-filter:none!important;margin-top:8px}
 html[data-theme] #butler #butlerSettingsDialog .butler-control-panel{border:0!important;background:transparent!important;box-shadow:none!important;backdrop-filter:none!important}
 
@@ -218,3 +222,13 @@ html[data-theme] label.butler-check:has(.butler-check-indicator)+label.butler-ch
 html[data-theme] #butlerSettingsDialog .butler-group-row{min-height:56px}
 html[data-theme] dialog#butlerSettingsDialog#butlerSettingsDialog :is(section,details,form,div)>button:not(.butler-switch):not(.s-select-btn)+button:not(.butler-switch):not(.s-select-btn){margin-left:8px!important}
 html[data-theme] dialog#butlerSettingsDialog#butlerSettingsDialog .butler-flat-section>button{margin-top:12px}
+
+/* ===================== 管家顶栏平衡（B1） =====================
+   左：菜单 + 模型；中：对话标题；右：设置。空对话不再给标题留一块看不见的占位。 */
+html[data-theme] #butler .butler-chat>.butler-topbar{display:flex;align-items:center;gap:10px;min-width:0;height:100%;padding:0 20px}
+html[data-theme] #butler .butler-topbar>#butlerMenuButton{order:0;flex:none}
+html[data-theme] #butler .butler-topbar>#butlerChooseModel{order:1;flex:0 1 auto;min-width:0;max-width:min(320px,42%)}
+html[data-theme] #butler .butler-topbar>#butlerConversationTitle{order:2;flex:1 1 auto;min-width:0;visibility:visible;text-align:center;color:var(--muted);font-size:13px;font-weight:500}
+html[data-theme] #butler .butler-topbar>#butlerSettingsButton{order:3;flex:none;margin-left:auto}
+html[data-theme] #butler .butler-chat.is-empty>.butler-topbar>#butlerConversationTitle{display:none}
+@media (max-width:600px){html[data-theme] #butler .butler-chat>.butler-topbar{padding:0 10px;gap:6px}html[data-theme] #butler .butler-topbar>#butlerChooseModel{max-width:none;flex:1 1 auto}}

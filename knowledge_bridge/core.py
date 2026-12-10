@@ -253,26 +253,63 @@ def start_model_warmup():
         finally:_model_loading=False
     timer=threading.Timer(.5,load);timer.name="jiedu-model-warmup";timer.daemon=True;timer.start();return True
 
-def index_freshness(*,max_age_seconds=15.0):
+_file_hash_cache: dict[str, tuple[int, int, str]] = {}
+
+def _path_stat_sig(path: Path):
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+def index_freshness(*,max_age_seconds=60.0):
     global _freshness_cache
     now=time.monotonic()
+    ttl=max(0,float(max_age_seconds))
+    ws_key=str(VAULT)
     with _freshness_lock:
-        if _freshness_cache and now-_freshness_cache['at']<=max(0,float(max_age_seconds)):
+        if ttl>0 and _freshness_cache and _freshness_cache.get('workspace')==ws_key and now-_freshness_cache['at']<=ttl:
+            return _freshness_cache['value']
+    state_sig=_path_stat_sig(_active_state_path()) if active_workspace().initialized else None
+    scanned=scan_files()
+    entries=[]
+    for path in scanned:
+        entries.append((path,rel(path),_path_stat_sig(path)))
+    fingerprint=(ws_key,state_sig,tuple((r,s) for _,r,s in entries))
+    with _freshness_lock:
+        if ttl>0 and _freshness_cache and _freshness_cache.get('fingerprint')==fingerprint:
+            _freshness_cache['at']=now
             return _freshness_cache['value']
     indexed=state().get("files",{});current={};unreadable=[]
-    for path in scan_files():
-        try:
-            raw,_=parse_markdown(path);current[rel(path)]=sha(raw)
-        except (OSError,UnicodeError,ValueError):unreadable.append(rel(path))
+    for path,relative,sig in entries:
+        cache_key=str(path)
+        digest=None
+        if ttl>0 and sig is not None:
+            with _freshness_lock:
+                hit=_file_hash_cache.get(cache_key)
+                if hit and hit[0]==sig[0] and hit[1]==sig[1]:
+                    digest=hit[2]
+        if digest is None:
+            try:
+                raw,_=parse_markdown(path);digest=sha(raw)
+                if sig is not None:
+                    with _freshness_lock:
+                        if len(_file_hash_cache)>8192:_file_hash_cache.clear()
+                        _file_hash_cache[cache_key]=(sig[0],sig[1],digest)
+            except (OSError,UnicodeError,ValueError):
+                unreadable.append(relative);continue
+        current[relative]=digest
     stale=sorted(path for path,digest in current.items() if path not in indexed or indexed[path].get("hash")!=digest)
     missing=sorted(path for path in indexed if path not in current)
     value={"fresh":not stale and not missing and not unreadable,"actual_files":len(current),"indexed_files":len(indexed),
-           "stale_or_unindexed":stale,"indexed_but_missing":missing,"unreadable":unreadable,"checked_at":utcnow(),"cache_ttl_seconds":max_age_seconds}
-    with _freshness_lock:_freshness_cache={'at':now,'value':value}
+           "stale_or_unindexed":stale,"indexed_but_missing":missing,"unreadable":unreadable,"checked_at":utcnow(),"cache_ttl_seconds":ttl}
+    with _freshness_lock:_freshness_cache={'at':now,'workspace':ws_key,'fingerprint':fingerprint,'value':value}
     return value
 def invalidate_index_freshness():
     global _freshness_cache
-    with _freshness_lock:_freshness_cache=None
+    with _freshness_lock:
+        _freshness_cache=None
+        _file_hash_cache.clear()
 def _atomic_json(path: Path, value: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary=path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")

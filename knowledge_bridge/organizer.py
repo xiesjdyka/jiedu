@@ -32,7 +32,7 @@ def reject_protected(value, _field=None):
             reject_protected(item,key)
     elif isinstance(value,list):
         for item in value:reject_protected(item,_field)
-    elif isinstance(value,str) and _field not in {'content','proposed_content','quote','title','reason','note','uncertainties'} and ('.jiedu/protected' in value.replace('\\','/').casefold() or value.startswith('protected:')):
+    elif isinstance(value,str) and _field not in {'content','proposed_content','quote','title','reason','note','uncertainties','diff','diff_preview'} and ('.jiedu/protected' in value.replace('\\','/').casefold() or value.startswith('protected:')):
         raise PermissionError('受保护来源不能进入公开整理链')
 
 @visibility_operation
@@ -195,8 +195,7 @@ class Organizer:
                         from .wiki_snapshots import WikiSnapshots
                         try:
                             store=WikiSnapshots(self.context)
-                            if (job.get('reorganization_job_schema') and job.get('captured_authorization_revision')==revision
-                                    and row.get('offset')==row.get('total_bytes')):
+                            if row.get('offset')==row.get('total_bytes'):
                                 store.verify_frozen_prefix(row)
                             else:store.verify_current(row)
                         except (OSError,ValueError):continue
@@ -232,28 +231,53 @@ def submit(context,client,target_path,content,reason,evidence,**options):
     from .memory_pipeline import candidate_transaction
     with candidate_transaction():return _submit(context,client,target_path,content,reason,evidence,**options)
 
-def _submit(context,client,target_path,content,reason,evidence,*,action='create',expected_target_hash='missing',request_id=None,conflict_status='none',uncertainties=None,job_id=None,authorization=None,continuity=None,source_interface='external_organizer'):
+def _submit(context,client,target_path,content,reason,evidence,*,action='create',expected_target_hash='missing',request_id=None,conflict_status='none',uncertainties=None,job_id=None,authorization=None,continuity=None,source_interface='external_organizer',section=None,expected_section_hash=None,archive_previous_to=None,merge_key=None):
     if source_interface not in {'external_organizer','owner_butler'}:raise ValueError('整理来源接口不支持')
     if source_interface=='owner_butler' and (client!='owner-butler' or not authorization or authorization.get('authority')!='owner_butler_service'):
         raise PermissionError('管家候选需要服务端授权回执')
-    reject_protected({'evidence':evidence,'content':content})
-    from .writer_core import Writer
-    from .memory_pipeline import create_candidate,list_candidates
-    if action not in {'create','update','supersede'}:raise ValueError('请明确创建、更新或取代动作')
+    reject_protected({'evidence':evidence,'content':content,'archive_previous_to':archive_previous_to})
+    from .writer_core import Writer,extract_section,replace_section,section_hash_matches
+    from .memory_pipeline import create_candidate,list_candidates,merge_continuity_candidate
+    if action not in {'create','update','supersede','patch_section'}:raise ValueError('请明确创建、更新、取代或章节补丁动作')
     if conflict_status not in {'none','possible','confirmed'}:raise ValueError('冲突状态无效')
     if not isinstance(request_id,str) or not 1<=len(request_id)<=120:raise ValueError('需要稳定 request_id（1–120 字符）以保证重试不重复提交')
-    target=Writer(context.root,context.versions/'formal-memory').target(target_path)
+    if merge_key is not None:
+        if not isinstance(merge_key,str) or not merge_key.strip() or len(merge_key)>120:raise ValueError('merge_key 必须为 1–120 字符的非空字符串')
+        merge_key=merge_key.strip()
+    writer_instance=Writer(context.root,context.versions/'formal-memory')
+    target=writer_instance.target(target_path)
     if target.parts[-2:] and target_path.startswith('99_收件箱'):raise ValueError('正式知识目标不能是收件箱')
     if len(content.encode())>131072 or not content.strip() or not reason.strip():raise ValueError('候选正文为空或超过 128 KiB')
-    request_digest=sha(json.dumps({'target':target_path,'content':content,'reason':reason,'evidence':evidence,'action':action,'expected_target_hash':expected_target_hash,'conflict_status':conflict_status,'uncertainties':uncertainties or [],'job_id':job_id},sort_keys=True).encode())
+    normalized_archive=None
+    if archive_previous_to is not None:
+        if action!='patch_section':raise ValueError('仅 patch_section 支持 archive_previous_to')
+        writer_instance.target(archive_previous_to)
+        normalized_archive=Path(archive_previous_to).as_posix()
+        if normalized_archive.startswith('99_收件箱') or normalized_archive==Path(target_path).as_posix():
+            raise ValueError('演进沉淀目标必须是与主目标不同的正式知识文件')
+    if action=='patch_section':
+        if not isinstance(section,str) or not section.strip() or '\n' in section or '\r' in section:
+            raise ValueError('patch_section 必须指定有效二级标题 section')
+        if not target.exists():raise ValueError('章节补丁目标不存在')
+        replace_section(target.read_bytes().decode('utf-8-sig'),section,content)
+    digest_payload={'target':target_path,'content':content,'reason':reason,'evidence':evidence,'action':action,'expected_target_hash':expected_target_hash,'conflict_status':conflict_status,'uncertainties':uncertainties or [],'job_id':job_id}
+    if section is not None:digest_payload['section']=section
+    if expected_section_hash is not None:digest_payload['expected_section_hash']=expected_section_hash
+    if normalized_archive is not None:digest_payload['archive_previous_to']=normalized_archive
+    if merge_key is not None:digest_payload['merge_key']=merge_key
+    request_digest=sha(json.dumps(digest_payload,sort_keys=True).encode())
     from .candidate_reorganization import CandidateReorganization
     renewal=CandidateReorganization(context);renewal_job=renewal.validate_submission(client,job_id,target_path,evidence or [],authorization)
     if request_id:
         for existing in list_candidates():
             old=existing.get('provenance') or {}
-            if old.get('client_id')==client and old.get('request_id')==request_id:
-                if old.get('request_digest')!=request_digest:raise ValueError('同一 request_id 的内容发生变化；请使用新的请求标识')
-                if old.get('authorization')!=authorization:continue
+            merged_digests=old.get('merged_request_digests') or {}
+            if old.get('client_id')==client and (old.get('request_id')==request_id or request_id in merged_digests):
+                recorded_digest=merged_digests[request_id] if request_id in merged_digests else old.get('request_digest')
+                if recorded_digest!=request_digest:raise ValueError('同一 request_id 的内容发生变化；请使用新的请求标识')
+                old_auth=old.get('authorization') or {}
+                if authorization and 'rotated_at' in authorization and old_auth.get('rotated_at')!=authorization.get('rotated_at'):continue
+                if old.get('authorization')!=authorization and request_id not in merged_digests:continue
                 if renewal_job:
                     # A crash may have saved the successor before closing its
                     # old candidate. Retry must recheck the frozen evidence and
@@ -270,21 +294,35 @@ def _submit(context,client,target_path,content,reason,evidence,*,action='create'
             Organizer(context).load(ev['snapshot_job_id'],client)
             if job_id!=ev['snapshot_job_id']:raise ValueError('快照候选必须关联实际读取任务')
     append_stable=False
-    if job_id and authorization and authorization.get('revision') and evidence and any(e.get('snapshot_id') for e in evidence):
+    if job_id and authorization and evidence and any(e.get('snapshot_id') for e in evidence):
         job=Organizer(context).load(job_id,client)
-        revision=authorization['revision']
         append_stable=all(
             (not ev.get('snapshot_id')) or any(
                 row['source_path']==ev.get('source_path') and row.get('snapshot_id')==ev.get('snapshot_id')
-                and row['offset']==row['total_bytes'] and row.get('delivered_authorization_revision')==revision
+                and row['offset']==row['total_bytes'] and bool(row.get('delivered_authorization_revision'))
                 for row in job['sources'])
             for ev in evidence)
     checked=evidence_checked(context,evidence,allow_frozen_prefix=append_stable)
-    if expected_target_hash is None:raise ValueError('更新必须提供已读取目标的 SHA-256；创建使用 missing')
-    actual=sha(target.read_bytes()) if target.exists() else 'missing'
-    if actual!=expected_target_hash:raise ValueError('目标与已读取版本不同，请重新读取')
-    if (action=='create')!=(actual=='missing'):raise ValueError('创建/更新动作与目标存在状态不符')
+    if action=='patch_section':
+        target_text=target.read_bytes().decode('utf-8-sig')
+        if expected_section_hash is not None:
+            if not section_hash_matches(target_text,section,expected_section_hash):
+                raise ValueError('目标章节与已读取版本不同，请重新读取')
+            actual=sha(target.read_bytes())
+        else:
+            if expected_target_hash is None or expected_target_hash=='missing':raise ValueError('章节补丁必须提供 expected_section_hash 或已读取目标的 SHA-256')
+            actual=sha(target.read_bytes())
+            if actual!=expected_target_hash:raise ValueError('目标与已读取版本不同，请重新读取')
+    else:
+        if expected_target_hash is None:raise ValueError('更新必须提供已读取目标的 SHA-256；创建使用 missing')
+        actual=sha(target.read_bytes()) if target.exists() else 'missing'
+        if actual!=expected_target_hash:raise ValueError('目标与已读取版本不同，请重新读取')
+        if (action=='create')!=(actual=='missing'):raise ValueError('创建/更新动作与目标存在状态不符')
     provenance={'interface':source_interface,'client_id':client,'target_path':target_path,'proposed_action':action,'expected_target_hash':expected_target_hash,'reason':reason,'conflict_status':conflict_status,'uncertainties':uncertainties or [],'request_id':request_id,'request_digest':request_digest,'job_id':job_id,'evidence_verified':True,'storage_policy':'open'}
+    if section is not None:provenance['section']=section
+    if expected_section_hash is not None:provenance['expected_section_hash']=expected_section_hash
+    if normalized_archive is not None:provenance['archive_previous_to']=normalized_archive
+    if merge_key is not None:provenance['merge_key']=merge_key
     if authorization:provenance['authorization']=authorization
     if append_stable:provenance['append_stable_window']=True
     if continuity:provenance['continuity']=continuity
@@ -297,9 +335,34 @@ def _submit(context,client,target_path,content,reason,evidence,*,action='create'
     if renewal_job:
         if actual!=renewal_job['expected_target_hash']:raise ValueError('本任务目标基线已变化，旧建议保留')
         provenance['reorganization']={'old_candidate_id':renewal_job['old_candidate_id'],'job_id':job_id}
-        if actual!='missing' and target.read_bytes()==content.encode('utf-8'):
+        if actual!='missing' and action!='patch_section' and target.read_bytes()==content.encode('utf-8'):
             proof=renewal.complete(client,renewal_job,unchanged=True)
             return {'request_id':request_id,'status':'unchanged_verified','candidate_created':False,'formal_write_performed':False,'target_path':target_path,'resolution':proof}
+    if merge_key and not renewal_job and source_interface=='external_organizer':
+        existing_pending=next((c for c in list_candidates(status='pending')
+            if (c.get('provenance') or {}).get('client_id')==client
+            and (c.get('provenance') or {}).get('target_path')==target_path
+            and (c.get('provenance') or {}).get('section')==section
+            and (c.get('provenance') or {}).get('merge_key')==merge_key
+            and (c.get('provenance') or {}).get('proposed_action')==action),None)
+        if existing_pending:
+            def _evkey(row):return (row.get('source_path'),row.get('version'),row.get('byte_start'),row.get('byte_end'),row.get('quote_sha256'))
+            combined=[];seen_ev=set()
+            for row in list(existing_pending.get('evidence') or [])+list(checked):
+                key=_evkey(row)
+                if key not in seen_ev:seen_ev.add(key);combined.append(row)
+            if len(combined)>32:raise ValueError('原位续并后的证据总数超过 32 条上限')
+            merged=merge_continuity_candidate(
+                context,existing_pending['candidate_id'],content,combined,
+                conflicts=[] if conflict_status=='none' else [conflict_status],
+                uncertainties=uncertainties or [],
+                allow_frozen_prefix=append_stable or bool((existing_pending.get('provenance') or {}).get('append_stable_window')),
+                reason=reason,request_id=request_id,request_digest=request_digest,
+                authorization=authorization,expected_target_hash=expected_target_hash,
+                expected_section_hash=expected_section_hash,
+                archive_previous_to=normalized_archive,append_stable_window=append_stable)
+            _link_candidate(context,client,job_id,merged,checked)
+            return {'request_id':request_id,'candidate_id':merged['candidate_id'],'candidate_created':False,'candidate_merged':True,'status':merged['status'],'formal_write_performed':False,'target_path':target_path,'action':action,'merge_key':merge_key}
     result=create_candidate({'type':'knowledge','title':reason[:120],'content':content,'evidence':checked,'conflicts':[] if conflict_status=='none' else [conflict_status],'provenance':provenance},provider='external-agent')
     candidate=result.get('candidate') or result['duplicate_of']
     _link_candidate(context,client,job_id,candidate,checked)

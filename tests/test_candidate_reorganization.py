@@ -47,7 +47,9 @@ class CandidateReorganizationTests(unittest.TestCase):
         job=self.call('start',{'scope':scope,'folder':str(Path(path).parent).replace('\\','/'),'request_id':request_id})
         page=self.call('read',{'job_id':job['job_id'],'source_path':path})
         return {'source_path':path,'version':page['version'],'byte_start':0,'byte_end':page['returned_bytes'],'quote':page['content']}
-    def change_revision(self):self.permissions.set_policy(self.client,'protected','read_protected','deny')
+    def change_revision(self):
+        rotated=self.registry.rotate(self.client)
+        self.identity=self.registry.authenticate('renew_fixture',rotated['secret'])
     def test_reread_new_receipt_creates_current_candidate_and_retry_is_idempotent(self):
         self.change_revision()
         state=web._candidate_readiness(memory.candidate_source(self.old))

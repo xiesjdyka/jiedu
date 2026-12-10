@@ -58,7 +58,7 @@
   for(i=0;i<ND;i++){p={k:'dust'};seed(p,true);P.push(p)}
   function bez(pp,t){var a=1-t;return [a*a*a*pp[0][0]+3*a*a*t*pp[1][0]+3*a*t*t*pp[2][0]+t*t*t*pp[3][0],a*a*a*pp[0][1]+3*a*a*t*pp[1][1]+3*a*t*t*pp[2][1]+t*t*t*pp[3][1]]}
   for(i=0;i<(dark?66:78);i++)ORB.push({k:i%3,t:Math.random(),v:.045+Math.random()*.07,o:(Math.random()-.5)*.016,c:Math.random()*2|0,s:.7+Math.random()*1.6,ph:Math.random()*6.28});
-  var t=0,wt=0,going=false,running=true,frozen=false,raf=0,lastNow=0,TA=1300,VMAX=46;
+  var t=0,wt=0,going=false,running=true,frozen=false,raf=0,lastNow=0,TA=760,VMAX=46;  // B1：跃迁整体压缩到约 1.2 秒（原 2.2 秒）
   // 平滑加速：起步柔和、后段迅猛（ease-in 的五次方混合），避免速度突变
   function speed(){if(!going)return V0;var q=Math.min(1,wt*1000/TA),e=q*q*(.35+.65*q*q*q);return V0+VMAX*e}
   function step(dt){
@@ -116,20 +116,21 @@
     try{if(typeof window.switchPage==='function')window.switchPage('overview')}catch(e){}
     setTimeout(function(){try{window.dispatchEvent(new CustomEvent('jiedu:boot-prepare'))}catch(e){}},400)}
   (window.requestIdleCallback||function(f){return setTimeout(f,800)})(prepareHome,{timeout:1500});
-  var T_FLASH=820,T_WHITE=1560,FADE=700;
+  var T_FLASH=460,T_WHITE=900,FADE=420;
   function hideHeavy(){[back,near,rift,strands,cv].forEach(function(el){if(el)el.style.visibility='hidden'})}
   // 白光铺满的那一帧直接开始连续淡出（不再停顿）：开场重图层已被白光盖住，立刻收起；
   // 主界面不做缩放（它内含大量毛玻璃，缩放会让每帧重算背景模糊），落定感改由余晖层轻微外扩来表现
   function swap(freeze){
     stopCanvas();hideHeavy();prepareHome();
     if(freeze)return;
-    A(flash,[{opacity:1},{opacity:0}],{duration:460,easing:'cubic-bezier(.25,.1,.25,1)',composite:'replace'});
+    L.style.pointerEvents='none';
+    A(flash,[{opacity:1},{opacity:0}],{duration:320,easing:'cubic-bezier(.25,.1,.25,1)',composite:'replace'});
     A(after,[{transform:'scale(1)'},{transform:'scale(1.08)'}],{duration:FADE,easing:'cubic-bezier(.2,.6,.3,1)'});
     A(L,[{opacity:1},{opacity:.9,offset:.18},{opacity:0}],{duration:FADE,easing:'cubic-bezier(.33,0,.25,1)'});
-    later(200,boot);later(FADE+40,end);
+    later(120,boot);later(FADE+40,end);
   }
   function go(opt){
-    if(going)return;going=true;opt=opt||{};
+    if(going)return;going=true;opt=opt||{};try{sessionStorage.setItem('jiedu.launch.played','1')}catch(e){}
     L.classList.add('lx-go');
     if(reduce){prepareHome();A(L,[{opacity:1},{opacity:0}],{duration:300});later(320,function(){boot();end()});return}
     // 点击反馈：文字与两侧光带亮起、轻微扩散回弹，随即淡出，和跃迁同时开始、无缝衔接
@@ -160,6 +161,9 @@
     A(tap,[{transform:'scale(.55)',opacity:0,easing:UP},{transform:'scale(1.1)',opacity:1,offset:.3,easing:'ease-out'},{transform:'scale(1.55)',opacity:0}],{duration:640});
   }
   function key(e){if(e.key==='Enter'||e.key===' '||e.key==='Escape'){e.preventDefault();e.stopPropagation();go()}}
+  /* 同一次打开里刷新页面（这一轮已经看过开场）不再重播，直接淡出进首页 */
+  var played=false;try{played=sessionStorage.getItem('jiedu.launch.played')==='1'}catch(e){}
+  if(played){going=true;L.style.pointerEvents='none';stopCanvas();prepareHome();A(L,[{opacity:1},{opacity:0}],{duration:200,easing:'ease-out'});later(60,boot);later(220,end);return}
   L.addEventListener('click',function(){go()});document.addEventListener('keydown',key,true);
   try{L.focus({preventScroll:true})}catch(e){}
   window.jieduLaunch={enter:function(){go()},

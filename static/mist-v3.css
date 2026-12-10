@@ -40,9 +40,7 @@ html[data-theme="mist"] body .sidebar{background:linear-gradient(180deg,rgba(255
 html[data-theme="mist"] .sidebar [data-page]:not(.active):hover{background:rgba(255,255,255,.7)!important}
 html[data-theme="mist"] .sidebar [data-page].active{background:rgba(255,255,255,.88)!important}
 
-/* 吸顶顶栏：和雾同色 */
-html[data-theme="mist"] body .topbar.is-stuck{background:rgba(236,238,243,.9)!important}
-html[data-theme="mist"] body .topbar::after{background:linear-gradient(180deg,rgba(236,238,243,.9),rgba(236,238,243,0))!important}
+/* 吸顶顶栏：见文末「顶栏统一」，深浅主题共用一套规则 */
 
 /* 输入框与按钮：玻璃感 */
 html[data-theme="mist"] :is(main,dialog) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),textarea),html[data-theme="mist"] .s-select-btn{background:rgba(255,255,255,.62)!important;border-color:rgba(32,38,64,.1)!important}
@@ -54,3 +52,30 @@ html[data-theme="mist"] dialog[open]{background:linear-gradient(180deg,rgba(248,
 /* 首页圆盘：盘面改为半透明珠光玻璃 */
 html[data-theme="mist"]{--face:radial-gradient(circle at 50% 36%,rgba(255,255,255,.86),rgba(246,247,251,.5) 62%,rgba(236,238,245,.38) 100%);
   --face-shadow:inset 0 2px 0 rgba(255,255,255,.95),inset 0 -14px 34px -14px rgba(88,101,242,.14),0 0 0 1px rgba(255,255,255,.75),0 0 0 2px rgba(32,38,64,.035),0 26px 60px -30px rgba(40,50,110,.42)}
+
+/* ===================== 顶栏统一（B1） =====================
+   之前 style / home-studio / pages-mist / site-studio-2/3 / mist-v3 各写一份高度与吸顶底色，
+   页面之间在 60/72/92/118px 间跳，吸顶时浅色主题还多出一条实心灰带。
+   这里收口成一个高度变量 + 一种半透明雾面吸顶，两套主题只换底色变量。 */
+html[data-theme]{--topbar-h:80px;--topbar-home-h:60px;--topbar-veil:color-mix(in srgb,var(--bg) 76%,transparent);--topbar-edge:var(--line-soft,var(--line))}
+html[data-theme="mist"]{--topbar-veil:rgba(241,243,247,.66);--topbar-edge:rgba(32,38,64,.06)}
+html[data-theme="dark"]{--topbar-veil:color-mix(in srgb,var(--bg) 78%,transparent);--topbar-edge:color-mix(in srgb,var(--line) 70%,transparent)}
+html[data-theme] body main>.topbar{position:sticky!important;top:0;z-index:40;box-sizing:border-box;height:var(--topbar-h)!important;min-height:var(--topbar-h);margin:0 -8px 20px!important;padding:0 8px!important;border:0!important;display:flex;align-items:center;justify-content:space-between;gap:16px;transition:background-color .24s ease,box-shadow .24s ease,-webkit-backdrop-filter .24s ease,backdrop-filter .24s ease}
+html[data-theme] body main>.topbar .page-heading{min-width:0}
+html[data-theme] body main>.topbar h1{margin:0;font-size:26px!important;line-height:1.2!important;font-weight:650!important;letter-spacing:-.015em!important}
+html[data-theme] body main>.topbar p{margin:4px 0 0!important;font-size:13px!important;line-height:1.5;max-width:640px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html[data-theme] body main>.topbar:not(.is-stuck){background:transparent!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+html[data-theme] body main>.topbar.is-stuck{background:var(--topbar-veil)!important;box-shadow:0 1px 0 var(--topbar-edge)!important;-webkit-backdrop-filter:blur(20px) saturate(1.35)!important;backdrop-filter:blur(20px) saturate(1.35)!important}
+html[data-theme] body main>.topbar::after{content:"";position:absolute;left:0;right:0;top:100%;height:18px!important;pointer-events:none;opacity:0;transition:opacity .24s ease;background:linear-gradient(180deg,var(--topbar-veil),transparent)!important}
+html[data-theme] body main>.topbar.is-stuck::after{opacity:.55}
+/* 首页：只留右侧状态与主题切换，更矮更轻 */
+html[data-theme] body.studio-home-active main>.topbar{height:var(--topbar-home-h)!important;min-height:var(--topbar-home-h);margin-bottom:0!important;justify-content:flex-end}
+@media (max-width:768px){html[data-theme]{--topbar-h:68px;--topbar-home-h:56px}html[data-theme] body main>.topbar{top:56px;z-index:18}html[data-theme] body main>.topbar h1{font-size:22px!important}html[data-theme] body main>.topbar p{display:none}}
+@media (prefers-reduced-motion:reduce){html[data-theme] body main>.topbar,html[data-theme] body main>.topbar::after{transition:none}}
+
+/* ===================== 点击反馈（B1） =====================
+   保存类请求进行中：按钮不再接受点击，稍等 160ms 仍未完成就轻轻呼吸，告诉用户「在处理」。 */
+button[data-pending]{pointer-events:none}
+button.is-loading{cursor:progress;animation:jd-busy 1.1s ease-in-out infinite}
+@keyframes jd-busy{50%{opacity:.55}}
+@media (prefers-reduced-motion:reduce){button.is-loading{animation:none;opacity:.7}}

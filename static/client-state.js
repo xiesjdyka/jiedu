@@ -133,9 +133,20 @@
       .then(()=>list).finally(()=>{inflight=null});
     return inflight;
   }
+  /* 交互避让（全站共用）：刚按下鼠标/键盘（700ms 内）、正在拖选文字、或焦点在输入框里，就算用户正在操作。
+     轮询拿到新数据后先问一句，忙就推迟重绘，避免 innerHTML 重建把用户的这次点击吞掉。scope 传入时只看这个区域。 */
+  let lastInputAt=0;
+  const nowMs=()=>typeof performance!=='undefined'&&performance.now?performance.now():Date.now();
+  if(typeof addEventListener==='function')for(const type of ['pointerdown','keydown'])addEventListener(type,()=>{lastInputAt=nowMs()},{capture:true,passive:true});
+  window.jieduUserBusy=function(scope){
+    if(nowMs()-lastInputAt<700)return true;
+    const selection=typeof document!=='undefined'?document.getSelection?.():null;if(selection&&!selection.isCollapsed&&selection.anchorNode&&(!scope||scope.contains(selection.anchorNode)))return true;
+    const active=typeof document!=='undefined'?document.activeElement:null;if(active&&active.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=range]),textarea,select,[contenteditable="true"]')&&(!scope||scope.contains(active)))return true;
+    return false;
+  };
   /* 首页 / 设置页可见时每 4 秒核对一次；「连接 AI」页可见时由它自己的 5 秒轮询带动（同一个接口，经上面的 fetch 广播） */
-  setInterval(()=>{if(document.hidden)return;const a=document.querySelector('.page.active')?.id;if(a==='overview'||a==='protection'||a==='troubleshooting')refresh()},4000);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+  setInterval(()=>{if((typeof document!=='undefined'&&document.hidden)||nowMs()-lastInputAt<700)return;const a=typeof document!=='undefined'?document.querySelector?.('.page.active')?.id:null;if(a==='overview'||a==='protection'||a==='troubleshooting')refresh()},4000);
+  if(typeof document!=='undefined'&&document.addEventListener)document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
   /* 故障排查「重新检查」：服务健康 + 连接状态 + 本机来源一起拉一遍 */
   function refreshAll(){return Promise.all([checkHealth(),refresh()]).then(()=>list)}
   window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,configurationLabel,signature,recentRead,derive,refresh,refreshAll,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k)};

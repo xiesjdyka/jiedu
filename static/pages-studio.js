@@ -123,7 +123,7 @@ function accessLock(){const bc=$('#access .branded-connect');
   const state=$('.branded-connect',panel)?'locked':$('.legacy-permissions,.permission-groups',panel)?'open':'other';
   if(accessPrev[key]==='locked'&&state==='open'){panel.classList.remove('sl-unlock');void panel.offsetWidth;panel.classList.add('sl-unlock');setTimeout(()=>panel.classList.remove('sl-unlock'),1200)}
   accessPrev[key]=state}
-function setupAccess(){const hub=$('#access .access-hub');if(!hub)return;tagAccess();new MutationObserver(()=>tagAccess()).observe(hub,{childList:true,subtree:true,characterData:true})}
+function setupAccess(){const hub=$('#access .access-hub');if(!hub)return;tagAccess();let frame=0;new MutationObserver(()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;tagAccess()})}).observe(hub,{childList:true,subtree:true,characterData:true})}
 /* ---------- 品牌标：双门 + 绸带，矢量重绘，深浅双色自适应 ---------- */
 let markSeq=0;
 function jieduMark(){const k='jm'+(++markSeq);return `<svg class="jiedu-mark" viewBox="0 0 48 48" aria-hidden="true">
@@ -200,7 +200,9 @@ let selTimer=0;
 function setupTopbar(){const f=()=>{const y=(document.scrollingElement||document.documentElement).scrollTop>4;$$('.topbar').forEach(t=>t.classList.toggle('is-stuck',y))};addEventListener('scroll',f,{passive:true});addEventListener('resize',f);f()}
 function tidyCounts(){$$('#pendingMemoryList span,#pendingMemoryList p').forEach(e=>{if(!e.children.length)e.classList.toggle('studio-zero',/^共\s*0\s*条$/.test(e.textContent.trim()))})}
 function setupTidy(){const h=$('#pendingMemoryList');if(!h)return;tidyCounts();new MutationObserver(tidyCounts).observe(h,{childList:true,subtree:true,characterData:true})}
-function setupSelects(){enhanceAllSelects();new MutationObserver(()=>{clearTimeout(selTimer);selTimer=setTimeout(()=>enhanceAllSelects(),60)}).observe(document.body,{childList:true,subtree:true});
+/* 全局只关心「新出现的 select」：管家逐字输出、列表刷新这类不含 select 的变动直接跳过，不再每 60ms 扫一遍全树 */
+const hasNewSelect=records=>records.some(r=>{for(const n of r.addedNodes)if(n.nodeType===1&&(n.tagName==='SELECT'||n.querySelector?.('select')))return true;return false});
+function setupSelects(){enhanceAllSelects();new MutationObserver(records=>{if(!hasNewSelect(records))return;clearTimeout(selTimer);selTimer=setTimeout(()=>enhanceAllSelects(),60)}).observe(document.body,{childList:true,subtree:true});
   /* 页面切换后可见性可能变化，切页时补同步一次即可 */
   document.addEventListener('click',e=>{if(e.target.closest('[data-page],[data-go]'))setTimeout(()=>document.querySelectorAll('main .page.active .s-select>select').forEach(syncSelect),60)},true)}
 
@@ -276,7 +278,9 @@ function skScan(){skTimer=0;
   const scope=$$('main .page.active:not(#overview), dialog[open]');for(const root of scope){const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let n;while((n=w.nextNode())){const t=n.nodeValue.trim();if(!t||t.length>26||!SK_RE.test(t))continue;const e=n.parentElement;if(!e||skSet.has(e)||e.children.length||e.closest('button,select,option,.s-select,textarea,pre,label,.studio-health,.lx-enter'))continue;if(!e.offsetParent)continue;
     e.__skHost=e.parentElement;const k=skKind(e);e.classList.add('sk','sk-'+k);skSet.add(e)}}}
 function skQueue(){if(!skTimer)skTimer=setTimeout(skScan,60)}
-function setupSkeleton(){const m=$('main');if(m)new MutationObserver(skQueue).observe(m,{childList:true,subtree:true,characterData:true});document.addEventListener('click',e=>{if(e.target.closest('[data-page],[data-go],.se-folder'))setTimeout(skQueue,40)},true);new MutationObserver(skQueue).observe(document.body,{childList:true});skScan();
+/* 管家正文逐字输出时会产生大量文字变动，这些和骨架屏无关，直接忽略 */
+const skRelevant=records=>records.some(r=>{const el=r.target.nodeType===1?r.target:r.target.parentElement;return !el?.closest?.('.butler-reading,#butlerMessages')});
+function setupSkeleton(){const m=$('main');if(m)new MutationObserver(records=>{if(skRelevant(records))skQueue()}).observe(m,{childList:true,subtree:true,characterData:true});document.addEventListener('click',e=>{if(e.target.closest('[data-page],[data-go],.se-folder'))setTimeout(skQueue,40)},true);new MutationObserver(skQueue).observe(document.body,{childList:true});skScan();
   /* r46：去掉 1.5 秒整页重扫——切页（.page 的 class 变化）或对话框打开时补扫一次 */
   const pm=new MutationObserver(skQueue);$$('main .page').forEach(p=>pm.observe(p,{attributes:true,attributeFilter:['class']}));
   new MutationObserver(skQueue).observe(document.body,{attributes:true,attributeFilter:['open'],subtree:true})}

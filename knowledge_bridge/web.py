@@ -2446,6 +2446,42 @@ def api_writer_undo(version:str,request:OwnerConfirmRequest,mode:str="acceptance
     if mode=='production':raise HTTPException(409,'正式知识撤销请使用对应候选的撤销入口')
     try:return production_undo(version,request.owner_confirmed,mode)
     except PermissionError as e:raise HTTPException(403,str(e))
+@app.get("/api/memory/writer/versions")
+def api_writer_versions(request:Request,target_path:str|None=None,limit:int=50):
+    _owner_read(request)
+    from .production_writer import writer
+    try:return writer('production').list_versions(target_path=target_path,limit=limit)
+    except PermissionError as e:raise HTTPException(403,str(e))
+    except ValueError as e:raise HTTPException(400,str(e))
+@app.get("/api/memory/writer/versions/{version}")
+def api_writer_version_detail(version:str,request:Request):
+    _owner_read(request)
+    from .production_writer import writer
+    try:return writer('production').get_version(version)
+    except FileNotFoundError as e:raise HTTPException(404,str(e))
+    except PermissionError as e:raise HTTPException(403,str(e))
+    except ValueError as e:raise HTTPException(400,str(e))
+@app.post("/api/memory/writer/versions/{version}/undo")
+def api_writer_version_undo(version:str,request:Request):
+    _same_origin(request);_owner(request,refresh=True)
+    from .production_writer import writer
+    from .memory_pipeline import candidate_transaction
+    with app.state.protection_control._lock,app.state.client_permissions._lock,app.state.client_registry._lock,candidate_transaction():
+        try:
+            w=writer('production')
+            detail=w.get_version(version)
+            result=w.undo(version,owner_confirmed=True)
+            cid=detail.get('candidate_id')
+            if cid:
+                try:
+                    cand=candidate_source(cid)
+                    if cand.get('status')=='written' and cand.get('writer_version')==version:
+                        revert_candidate_written(cid,version);update_review_state(cid)
+                except ValueError:pass
+            return result|({'candidate_id':cid} if cid else {})
+        except FileNotFoundError as e:raise HTTPException(404,str(e))
+        except PermissionError as e:raise HTTPException(403,str(e))
+        except ValueError as e:raise HTTPException(409,str(e))
 @app.get("/api/memory/bootstrap")
 def api_memory_bootstrap(): return bootstrap_documents()
 @app.get("/api/memory/core-bootstrap")
@@ -2775,7 +2811,8 @@ def api_external_organizer(action:str,request:Request,payload:dict):
                 for ev in payload.get('evidence') or []:
                     target=resolve_document_target(active_workspace(),ev.get('source_path',''));allow(target.scope.value,'read',target.selector)
                     scopes.add(target.scope.value)
-                authorization={'scopes':sorted(scopes),'revision':_organization_auth_revision(client,scopes)}
+                client_row=next((r for r in registry.list_clients() if r['internal_id']==client),None)
+                authorization={'scopes':sorted(scopes),'revision':_organization_auth_revision(client,scopes),'rotated_at':(client_row or {}).get('rotated_at')}
                 if payload.get('job_id'):
                     bound=service.load(payload['job_id'],client)
                     if bound.get('reorganization_job_schema'):
@@ -2783,9 +2820,12 @@ def api_external_organizer(action:str,request:Request,payload:dict):
                             document=resolve_document_target(active_workspace(),row['source_path']);allow(document.scope.value,'read',document.selector)
                         allow('formal','read',{'document_path':bound['target_path'],'chunk_id':''})
                 prior=[c for c in list_candidates() if c.get('status') in {'pending','approved_staging'} and (c.get('provenance') or {}).get('client_id')==client and (c.get('provenance') or {}).get('target_path')==payload['target_path']]
-                if any(((c.get('provenance') or {}).get('authorization') or {}).get('revision')!=authorization['revision'] for c in prior):
+                def _prior_auth_expired(cand):
+                    try:_validate_external_candidate_authorization(cand);return False
+                    except (CandidateAuthorizationError,PermissionError,ValueError):return True
+                if any(_prior_auth_expired(c) for c in prior):
                     service.require_current_delivery(client,authorization['revision'],payload.get('evidence'),payload['target_path'])
-                return submit(active_workspace(),client,payload['target_path'],payload['proposed_content'],payload['reason'],payload.get('evidence'),authorization=authorization,**{k:payload[k] for k in ['action','expected_target_hash','request_id','conflict_status','uncertainties','job_id'] if k in payload})
+                return submit(active_workspace(),client,payload['target_path'],payload['proposed_content'],payload['reason'],payload.get('evidence'),authorization=authorization,**{k:payload[k] for k in ['action','expected_target_hash','request_id','conflict_status','uncertainties','job_id','section','expected_section_hash','archive_previous_to','merge_key'] if k in payload})
             if action=='start':
                 allow(payload['scope'],'search',{'folder':payload['folder']});allow(payload['scope'],'read',{'folder':payload['folder']})
                 def source_allowed(path):
@@ -2897,9 +2937,20 @@ def _validate_external_candidate_authorization(c):
         target=resolve_document_target(active_workspace(),evidence.get('source_path',''))
         if permissions._policy(client,target.scope,ClientOperation.READ,target.selector)!=PolicyDecision.ALLOW:
             raise _candidate_authorization_error('source_read_not_allowed')
-    try:current=_organization_auth_revision(client,receipt.get('scopes',[]))
-    except PermissionError:raise _candidate_authorization_error('client_revoked')
-    if receipt.get('revision')!=current:raise _candidate_authorization_error('authorization_revision_expired')
+    target_path=p.get('target_path') or ''
+    if p.get('proposed_action') in {'update','supersede','patch_section'} and target_path:
+        if permissions._policy(client,KnowledgeScope.FORMAL,ClientOperation.READ,{'document_path':target_path,'chunk_id':''})!=PolicyDecision.ALLOW:
+            raise _candidate_authorization_error('source_read_not_allowed')
+    if permissions._policy(client,KnowledgeScope.FORMAL,ClientOperation.SUBMIT_CANDIDATE,{'target_path':target_path})!=PolicyDecision.ALLOW:
+        raise _candidate_authorization_error('authorization_revision_expired')
+    current_rotated=row.get('rotated_at')
+    if 'rotated_at' in receipt:
+        if current_rotated!=receipt.get('rotated_at'):
+            raise _candidate_authorization_error('authorization_revision_expired')
+    elif current_rotated is not None:
+        created_at=c.get('created_at')
+        if not created_at or str(current_rotated)>=str(created_at):
+            raise _candidate_authorization_error('authorization_revision_expired')
 
 def _validate_candidate_evidence(c):
     from .organizer import evidence_checked,reject_protected
@@ -2935,7 +2986,8 @@ def _candidate_readiness(c,metadata_cache=None):
             try:_validate_external_candidate_authorization(c)
             except CandidateAuthorizationError as exc:return result('needs_reorganization',exc.code,exc.message)
             except ValueError:return result('needs_reorganization','source_unavailable','原始来源已不存在或不在当前可读范围，需要核实来源后重新整理。')
-        if not p.get('target_path') or p.get('expected_target_hash') is None:return result('needs_reorganization','target_baseline_missing','旧建议缺少目标版本，需要读取当前知识页后重新整理。')
+        has_baseline=(p.get('expected_section_hash') is not None or p.get('expected_target_hash') is not None) if p.get('proposed_action')=='patch_section' else (p.get('expected_target_hash') is not None)
+        if not p.get('target_path') or not has_baseline:return result('needs_reorganization','target_baseline_missing','旧建议缺少目标版本，需要读取当前知识页后重新整理。')
         _candidate_write_target(c)
         evidence=c.get('evidence') or []
         if not evidence or any(not e.get('source_path') or not e.get('version') or not isinstance(e.get('quote'),str) or not isinstance(e.get('byte_end'),int) for e in evidence):return result('needs_reorganization','versioned_evidence_missing','旧建议缺少可核对的来源版本，需要重新读取原文。')
@@ -2970,8 +3022,13 @@ def _candidate_readiness(c,metadata_cache=None):
 def _candidate_preview(c):
     _validate_candidate_evidence(c)
     p=c.get('provenance') or {}
-    if p.get('proposed_action') in {'create','update','supersede'} and p.get('expected_target_hash') is None:raise ValueError('候选缺少目标基线：请先读取目标完整内容及 SHA-256，再通过 request_knowledge_change 重新提交；创建使用 missing')
-    return production_preview(_candidate_write_target(c),c['title'],c['content'],c['evidence'],c.get('supersedes') or [],'production',action=p.get('proposed_action','append'),expected_hash=p.get('expected_target_hash'),context={'candidate_id':c['candidate_id'],'candidate_digest':hashlib.sha256(json.dumps(c,sort_keys=True).encode()).hexdigest(),'conflict_status':p.get('conflict_status','none'),'uncertainties':p.get('uncertainties',[])})
+    action=p.get('proposed_action','append')
+    ctx={'candidate_id':c['candidate_id'],'candidate_digest':hashlib.sha256(json.dumps(c,sort_keys=True).encode()).hexdigest(),'conflict_status':p.get('conflict_status','none'),'uncertainties':p.get('uncertainties',[]),'reason':p.get('reason') or c.get('title')}
+    if action=='patch_section':
+        if p.get('expected_section_hash') is None and p.get('expected_target_hash') is None:raise ValueError('章节补丁候选缺少基线哈希：请先读取目标章节及哈希，再通过 request_knowledge_change 重新提交')
+        return production_preview(_candidate_write_target(c),c['title'],c['content'],c['evidence'],c.get('supersedes') or [],'production',action='patch_section',expected_hash=None if p.get('expected_section_hash') else p.get('expected_target_hash'),section=p.get('section'),expected_section_hash=p.get('expected_section_hash'),archive_previous_to=p.get('archive_previous_to'),context=ctx)
+    if action in {'create','update','supersede'} and p.get('expected_target_hash') is None:raise ValueError('候选缺少目标基线：请先读取目标完整内容及 SHA-256，再通过 request_knowledge_change 重新提交；创建使用 missing')
+    return production_preview(_candidate_write_target(c),c['title'],c['content'],c['evidence'],c.get('supersedes') or [],'production',action=action,expected_hash=p.get('expected_target_hash'),context=ctx)
 @app.post("/api/memory/candidates/{candidate_id}/writer-preview")
 @organization_transaction
 def api_candidate_writer_preview(candidate_id:str,http_request:Request):

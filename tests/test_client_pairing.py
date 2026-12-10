@@ -263,7 +263,7 @@ class PairingTransactionTests(unittest.TestCase):
         root=Path(__file__).resolve().parents[1]
         html=(root/"static"/"index.html").read_text("utf-8")
         script=(root/"static"/"app.js").read_text("utf-8")
-        self.assertIn("确认配对并应用配置",html)
+        self.assertIn('id="finishClientSecret" type="button" class="primary">确认连接</button>',html)
         self.assertNotIn("clientSecretSaved",html+script)
         self.assertIn("showRotationPreview",script)
         self.assertIn("'rotations':'pairings'",script)
@@ -271,9 +271,9 @@ class PairingTransactionTests(unittest.TestCase):
         self.assertIn("data-pair-permission=\"evidence\"",html)
         self.assertIn("data-pair-permission=\"formal_write\"",html)
         self.assertIn('data-pair-permission="inbox_write"',html)
-        self.assertIn('<option value="allow" selected>允许提交候选</option>',html)
+        self.assertIn('<option value="allow" selected>允许提交建议</option>',html)
         self.assertIn('restore-recommended',script)
-        self.assertIn('历史补齐＋新消息',script)
+        self.assertIn('补存以前的聊天，并继续保存新聊天',script)
         self.assertIn("read_verified",script)
         self.assertIn("/static/app.js?v=",html)
 

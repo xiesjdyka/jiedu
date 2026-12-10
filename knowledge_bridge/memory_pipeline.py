@@ -191,8 +191,8 @@ def _create_candidate(data:dict,provider:str="manual"):
     if not isinstance(evidence,list) or not evidence: raise ValueError("候选必须包含证据")
     provenance=data.get('provenance') or {}
     identity={"type":memory_type,"content":content,"evidence":evidence,"target":provenance.get('target_path'),"action":provenance.get('proposed_action'),"expected_target_hash":provenance.get('expected_target_hash')}
-    if provenance.get('continuity'):identity['continuity']=provenance['continuity']
-    if provenance.get('reorganization'):identity['reorganization']=provenance['reorganization']
+    for key in ('continuity','reorganization','section','expected_section_hash','archive_previous_to','merge_key'):
+        if provenance.get(key) is not None:identity[key]=provenance[key]
     canonical=_digest(json.dumps(identity,ensure_ascii=False,sort_keys=True))
     for existing in list_candidates():
         old=existing.get('provenance') or {}
@@ -242,34 +242,55 @@ def edit_candidate(candidate_id:str,changes:dict):
     return _candidate_snapshot()[candidate_id]
 
 @serialized_candidate
-def merge_continuity_candidate(context,candidate_id:str,content:str,evidence:list[dict],source_roles:list[dict],content_hash:str,conflicts:list,uncertainties:list):
-    """Extend one pending project-continuity candidate without changing its identity.
+def merge_continuity_candidate(context,candidate_id:str,content:str,evidence:list[dict],source_roles:list[dict]|None=None,content_hash:str|None=None,conflicts:list|None=None,uncertainties:list|None=None,*,allow_frozen_prefix:bool=False,reason:str|None=None,request_id:str|None=None,request_digest:str|None=None,authorization:dict|None=None,expected_target_hash:str|None=None,expected_section_hash:str|None=None,archive_previous_to:str|None=None,append_stable_window:bool|None=None):
+    """Extend one pending continuity or merge_key candidate without changing its identity.
 
     This is deliberately narrower than ``edit_candidate``: only an explicitly
-    keyed continuity item may gain source evidence, and the target/baseline/client
-    receipt stay immutable.  The caller has already decided semantic sameness;
-    this function never guesses it from text similarity.
+    keyed continuity or merge_key item may gain source evidence, and the
+    target/client receipt stay immutable.  The caller has already decided
+    semantic sameness; this function never guesses it from text similarity.
     """
     from .organizer import evidence_checked,reject_protected
+    source_roles=source_roles or []
+    conflicts=conflicts or []
+    uncertainties=uncertainties or []
     reject_protected({'content':content,'evidence':evidence,'source_roles':source_roles})
     current=_candidate_snapshot().get(candidate_id)
     if not current or current['status']!='pending':raise ValueError('连续事项候选不存在或已离开待审核状态')
     provenance=current.get('provenance') or {};continuity=provenance.get('continuity') or {}
-    if provenance.get('interface')!='external_organizer' or continuity.get('mode')!='project_issue' or not continuity.get('merge_key'):
+    is_project_issue=continuity.get('mode')=='project_issue' and bool(continuity.get('merge_key'))
+    is_topic_merge=bool(provenance.get('merge_key'))
+    if provenance.get('interface')!='external_organizer' or not (is_project_issue or is_topic_merge):
         raise PermissionError('只有显式事项标识的待审核连续候选可以续并')
-    checked=evidence_checked(context,evidence)
+    checked=evidence_checked(context,evidence,allow_frozen_prefix=allow_frozen_prefix)
     def evkey(row):return (row.get('source_path'),row.get('version'),row.get('byte_start'),row.get('byte_end'),row.get('quote_sha256'))
     if not {evkey(x) for x in current['evidence']}<={evkey(x) for x in checked}:raise ValueError('续并不得删除或替换既有来源')
-    old_roles={(x.get('session_id'),x.get('message_id'),x.get('version'),x.get('kind')) for x in continuity.get('source_roles',[])}
-    new_roles={(x.get('session_id'),x.get('message_id'),x.get('version'),x.get('kind')) for x in source_roles}
-    if not old_roles<=new_roles:raise ValueError('续并不得删除或改写既有消息角色')
-    updated_continuity=continuity|{'source_roles':source_roles,'content_hash':content_hash}
-    updated_provenance=provenance|{'continuity':updated_continuity}
-    identity={'type':current['type'],'content':content,'evidence':checked,'target':provenance.get('target_path'),'action':provenance.get('proposed_action'),'expected_target_hash':provenance.get('expected_target_hash'),'continuity':updated_continuity}
+    updated_provenance=dict(provenance)
+    if is_project_issue:
+        old_roles={(x.get('session_id'),x.get('message_id'),x.get('version'),x.get('kind')) for x in continuity.get('source_roles',[])}
+        new_roles={(x.get('session_id'),x.get('message_id'),x.get('version'),x.get('kind')) for x in source_roles}
+        if not old_roles<=new_roles:raise ValueError('续并不得删除或改写既有消息角色')
+        updated_continuity=continuity|{'source_roles':source_roles,'content_hash':content_hash or _digest(content.strip())}
+        updated_provenance['continuity']=updated_continuity
+    if reason:updated_provenance['reason']=reason
+    if authorization:updated_provenance['authorization']=authorization
+    if expected_target_hash is not None:updated_provenance['expected_target_hash']=expected_target_hash
+    if expected_section_hash is not None:updated_provenance['expected_section_hash']=expected_section_hash
+    if archive_previous_to is not None:updated_provenance['archive_previous_to']=archive_previous_to
+    if append_stable_window:updated_provenance['append_stable_window']=True
+    if request_id and request_digest:
+        merged_requests=dict(updated_provenance.get('merged_request_digests') or {})
+        merged_requests[request_id]=request_digest
+        updated_provenance['merged_request_digests']=merged_requests
+    updated_provenance['merge_count']=int(updated_provenance.get('merge_count') or 0)+1
     updated_provenance['uncertainties']=uncertainties
     updated_provenance['conflict_status']='possible' if conflicts else 'none'
+    identity={'type':current['type'],'content':content,'evidence':checked,'target':updated_provenance.get('target_path'),'action':updated_provenance.get('proposed_action'),'expected_target_hash':updated_provenance.get('expected_target_hash')}
+    for key in ('continuity','section','expected_section_hash','archive_previous_to','merge_key'):
+        if updated_provenance.get(key) is not None:identity[key]=updated_provenance[key]
     changes={'content':content,'evidence':checked,'conflicts':conflicts,'provenance':updated_provenance,'dedup_key':_digest(json.dumps(identity,ensure_ascii=False,sort_keys=True))}
-    with _lock:_append_jsonl(_workspace_path('CANDIDATE_EVENTS'),{'event':'edited','at':utcnow(),'candidate_id':candidate_id,'changes':changes});_audit('continuity_candidate_merged',candidate_id,{'source_count':len(source_roles)})
+    if reason:changes['title']=reason[:120]
+    with _lock:_append_jsonl(_workspace_path('CANDIDATE_EVENTS'),{'event':'edited','at':utcnow(),'candidate_id':candidate_id,'changes':changes});_audit('continuity_candidate_merged',candidate_id,{'source_count':len(source_roles) if is_project_issue else len(checked),'merge_key':updated_provenance.get('merge_key') or continuity.get('merge_key')})
     return _candidate_snapshot()[candidate_id]
 
 @serialized_candidate
@@ -325,9 +346,13 @@ def memory_apply_dry_run(candidate_id:str):
     if p.get('target_path'):
         from .organizer import evidence_checked
         from .production_writer import preview
-        evidence_checked(_workspace(),candidate['evidence'])
+        evidence_checked(_workspace(),candidate['evidence'],allow_frozen_prefix=p.get('append_stable_window') is True)
+        action=p.get('proposed_action','create')
+        if action=='patch_section':
+            if p.get('expected_section_hash') is None and p.get('expected_target_hash') is None:raise ValueError('请重新读取目标版本并提交候选，再生成修改预览')
+            return preview(p['target_path'],candidate['title'],candidate['content'],candidate['evidence'],candidate.get('supersedes'),mode='production',action='patch_section',expected_hash=None if p.get('expected_section_hash') else p.get('expected_target_hash'),section=p.get('section'),expected_section_hash=p.get('expected_section_hash'),archive_previous_to=p.get('archive_previous_to'))|{'dry_run':True,'candidate_id':candidate_id}
         if p.get('expected_target_hash') is None:raise ValueError('请重新读取目标版本并提交候选，再生成修改预览')
-        return preview(p['target_path'],candidate['title'],candidate['content'],candidate['evidence'],candidate.get('supersedes'),mode='production',action=p.get('proposed_action','create'),expected_hash=p['expected_target_hash'])|{'dry_run':True,'candidate_id':candidate_id}
+        return preview(p['target_path'],candidate['title'],candidate['content'],candidate['evidence'],candidate.get('supersedes'),mode='production',action=action,expected_hash=p['expected_target_hash'])|{'dry_run':True,'candidate_id':candidate_id}
     type_to_target={"user_profile":_workspace_root()/"00_系统"/"我的长期画像.md","collaboration_rule":_workspace_root()/"00_系统"/"AI协作规则.md","ai_failure":_workspace_root()/"00_系统"/"AI错误与教训.md","preference":_workspace_root()/"00_系统"/"我的长期画像.md","priority":_workspace_root()/"01_当前状态"/"当前优先事项.md","project":_workspace_root()/"00_系统"/"项目总索引.md","knowledge":_workspace_root()/"03_知识"/"待归档知识.md","decision":_workspace_root()/"01_当前状态"/"最近关键决策.md"}
     if candidate["type"]=="project_state":
         if not candidate.get("project"): raise ValueError("项目状态候选缺少project")

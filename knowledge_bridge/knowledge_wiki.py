@@ -1,5 +1,5 @@
 """Optional Wiki projects existing Organizer jobs, knowledge and Writer evidence."""
-import hashlib,json,re,tomllib
+import copy,hashlib,json,re,threading,time,tomllib
 from datetime import datetime,timezone
 from pathlib import Path
 from filelock import FileLock
@@ -11,6 +11,66 @@ from .search_scopes import files_for_scope
 from .passage_search import file_version
 
 def now():return datetime.now(timezone.utc).isoformat()
+
+_WIKI_CACHE_LOCK=threading.RLock()
+_FINGERPRINT_CACHE:dict[str,tuple[int,int,str]]={}
+_VERSION_COUNT_CACHE:dict[str,tuple[tuple[int,int]|None,dict[str,int]]]={}
+_STATUS_CACHE:dict[str,tuple[tuple,float,dict]]={}
+_PAGES_CACHE:dict[str,tuple[tuple,list[dict]]]={}
+
+def _stat_sig(path:Path):
+    try:st=path.stat();return (st.st_mtime_ns,st.st_size)
+    except OSError:return None
+
+def _cached_fingerprint(path:Path):
+    sig=_stat_sig(path)
+    if sig is None:return _fingerprint(path)
+    key=str(path.resolve())
+    with _WIKI_CACHE_LOCK:
+        hit=_FINGERPRINT_CACHE.get(key)
+        if hit and hit[0]==sig[0] and hit[1]==sig[1]:return (sig[1],hit[2])
+    size,digest=_fingerprint(path)
+    with _WIKI_CACHE_LOCK:
+        if len(_FINGERPRINT_CACHE)>4096:_FINGERPRINT_CACHE.clear()
+        _FINGERPRINT_CACHE[key]=(sig[0],sig[1],digest)
+    return (size,digest)
+
+def _formal_version_counts(context)->dict[str,int]:
+    audit_path=context.versions/'formal-memory'/'audit.jsonl'
+    sig=_stat_sig(audit_path)
+    key=str(audit_path.resolve())
+    with _WIKI_CACHE_LOCK:
+        hit=_VERSION_COUNT_CACHE.get(key)
+        if hit and hit[0]==sig:return hit[1]
+    applied:dict[str,set[str]]={}
+    if sig is not None:
+        try:
+            for line in audit_path.read_text('utf-8').splitlines():
+                if not line.strip():continue
+                try:row=json.loads(line)
+                except ValueError:continue
+                action=row.get('action');version=row.get('version')
+                if not version:continue
+                targets=[t for t in (row.get('target'),row.get('secondary_target')) if isinstance(t,str) and t]
+                if action=='apply':
+                    for t in targets:applied.setdefault(t,set()).add(version)
+                elif action=='undo':
+                    for t in targets:
+                        if t in applied:applied[t].discard(version)
+        except OSError:pass
+    counts={t:len(vs) for t,vs in applied.items() if vs}
+    with _WIKI_CACHE_LOCK:
+        if len(_VERSION_COUNT_CACHE)>64:_VERSION_COUNT_CACHE.clear()
+        _VERSION_COUNT_CACHE[key]=(sig,counts)
+    return counts
+
+def _page_role(relative:str,document_role:str|None)->str:
+    name=Path(relative).name
+    role=(document_role or '').strip()
+    if name=='当前状态.md' or role=='current_snapshot':return 'live_state'
+    if name=='演进历史.md' or role=='evolution_log':return 'evolution_log'
+    if role=='historical_record':return 'historical_record'
+    return 'knowledge'
 
 class KnowledgeWiki:
     def __init__(self,context):
@@ -135,8 +195,46 @@ class KnowledgeWiki:
         return WikiDailyRuns(self.context).status()
     @visibility_operation
     def status(self):
-        state=self.load();jobs=[];counts={};activity=state.get('last_claim_at');candidate_ids=set();latest={};current_hashes={};matching=set();next_round=set()
-        for ref,job in self._jobs(state):
+        state=self.load()
+        ws_key=str(self.context.root.resolve())
+        job_sigs=[]
+        for ref in state.get('jobs',[]):
+            try:jp=self.organizer.path(ref['job_id']);job_sigs.append((ref['job_id'],_stat_sig(jp)))
+            except ValueError:job_sigs.append((ref.get('job_id'),None))
+        # Build lightweight ledger + referenced source stat signature.
+        source_sigs=[]
+        loaded_jobs=self._jobs(state)
+        seen_src=set()
+        for ref,job in loaded_jobs:
+            if not job or ref['job_id'] in state.get('legacy_batch_closures',{}):continue
+            for row in job.get('sources',[]):
+                sp=row.get('source_path')
+                if sp and sp not in seen_src:
+                    seen_src.add(sp);source_sigs.append((sp,_stat_sig(self.context.root/sp)))
+        runner_path=self.context.state/'organization-runner.json'
+        runner_sig=_stat_sig(runner_path)
+        sched_cfg_sig=None
+        if runner_sig is not None:
+            sched_cfg=str((read_json(runner_path,{}).get('scheduler') or {}).get('config_path') or '')
+            if sched_cfg:sched_cfg_sig=_stat_sig(Path(sched_cfg))
+        status_sig=(
+            _stat_sig(self.path),
+            tuple(job_sigs),
+            tuple(source_sigs),
+            _stat_sig(self.context.state/'memory-control'/'candidate-events.jsonl'),
+            _stat_sig(self.context.state/'wiki-daily-runs.json'),
+            _stat_sig(self.context.state/'organization-review-receipt.json'),
+            _stat_sig(self.context.state/'conversation-visibility.json'),
+            runner_sig,
+            sched_cfg_sig,
+        )
+        now_mono=time.monotonic()
+        with _WIKI_CACHE_LOCK:
+            cached=_STATUS_CACHE.get(ws_key)
+            if cached and cached[0]==status_sig and (now_mono-cached[1])<10.0:
+                return copy.deepcopy(cached[2])
+        jobs=[];counts={};activity=state.get('last_claim_at');candidate_ids=set();latest={};current_hashes={};matching=set();next_round=set()
+        for ref,job in loaded_jobs:
             if job is None:
                 counts['failed']=counts.get('failed',0)+1;jobs.append({'job_id':ref['job_id'],'failure':'整理任务记录暂不可读'});continue
             if ref['job_id'] in state.get('legacy_batch_closures',{}):
@@ -150,7 +248,7 @@ class KnowledgeWiki:
                 status=row['status']
                 try:
                     path=row['source_path']
-                    if path not in current_hashes:current_hashes[path]=_fingerprint(self.context.root/path)[1]
+                    if path not in current_hashes:current_hashes[path]=_cached_fingerprint(self.context.root/path)[1]
                     if current_hashes[path]!=ref.get('source_hashes',{}).get(path):
                         next_round.add(path)
                         if not row.get('snapshot_id'):status='stale'
@@ -176,23 +274,49 @@ class KnowledgeWiki:
         resume_at=state.get('resume_requested_at')
         if state.get('enabled') and resume_at:
             observed=False
-            for _,job in self._jobs(state):
+            for _,job in loaded_jobs:
                 if job and any((r.get('last_ai_activity_at') or '')>resume_at for r in job['sources']):observed=True;break
             if not observed:phase='waiting_for_ai'
         _,review=load_receipt(self.context)
         from .wiki_history import candidate_summary
-        return {'enabled':bool(state.get('enabled')),'phase':phase,'started_at':state.get('started_at'),'last_activity_at':activity,'reason':state.get('paused_reason') or ('来源读取失败，可重新领取接续' if phase=='failed' else None),'counts':counts,'jobs':jobs,'next_round_changed_sources':len(next_round),'reused_sources':len(state.get('history_reuse',{})),'unit':'资料项','candidate_ids':sorted(candidate_ids),'candidate_summary':candidate_summary(self.context,candidate_ids),'schedule':self.schedule(),'review_receipt':review,'instructions':self.instructions(),'notice':'进度按资料项计数，不是聊天场数；本轮处理期间新增或变更留待下一轮。建议经审核和 Writer 保存后才成为知识。'}
+        payload={'enabled':bool(state.get('enabled')),'phase':phase,'started_at':state.get('started_at'),'last_activity_at':activity,'reason':state.get('paused_reason') or ('来源读取失败，可重新领取接续' if phase=='failed' else None),'counts':counts,'jobs':jobs,'next_round_changed_sources':len(next_round),'reused_sources':len(state.get('history_reuse',{})),'unit':'资料项','candidate_ids':sorted(candidate_ids),'candidate_summary':candidate_summary(self.context,candidate_ids),'schedule':self.schedule(),'review_receipt':review,'instructions':self.instructions(),'notice':'进度按资料项计数，不是聊天场数；本轮处理期间新增或变更留待下一轮。建议经审核和 Writer 保存后才成为知识。'}
+        with _WIKI_CACHE_LOCK:
+            if len(_STATUS_CACHE)>64:_STATUS_CACHE.clear()
+            _STATUS_CACHE[ws_key]=(status_sig,now_mono,copy.deepcopy(payload))
+        return payload
     def pages(self,candidates):
+        ws_key=str(self.context.root.resolve())
+        formal_files=[]
+        file_sigs=[]
+        for path in files_for_scope(self.context,'formal'):
+            relative=path.relative_to(self.context.root).as_posix()
+            if not relative.startswith(('02_项目/','03_知识/')) or path.suffix.lower()!='.md':continue
+            sig=_stat_sig(path)
+            if sig is None or sig[1]>1024*1024:continue
+            formal_files.append((path,relative,sig))
+            file_sigs.append((relative,sig))
+        written_sig=tuple(
+            (row.get('candidate_id'),row.get('updated_at'),(row.get('provenance') or {}).get('target_path'),len(row.get('evidence') or []))
+            for row in candidates if row.get('status')=='written'
+        )
+        pages_sig=(
+            _stat_sig(self.context.versions/'formal-memory'/'audit.jsonl'),
+            _stat_sig(self.context.root/'.jiedu/state/knowledge-entities.json'),
+            written_sig,
+            tuple(file_sigs),
+        )
+        with _WIKI_CACHE_LOCK:
+            cached=_PAGES_CACHE.get(ws_key)
+            if cached and cached[0]==pages_sig:
+                return copy.deepcopy(cached[1])
         from .knowledge_entities import KnowledgeEntities,facts
         entities=KnowledgeEntities(self.context)
+        version_counts=_formal_version_counts(self.context)
         by_target={}
         for row in candidates:
             if row.get('status')=='written':by_target.setdefault((row.get('provenance') or {}).get('target_path'),[]).append(row)
         result=[]
-        for path in files_for_scope(self.context,'formal'):
-            relative=path.relative_to(self.context.root).as_posix()
-            if not relative.startswith(('02_项目/','03_知识/')) or path.suffix.lower()!='.md':continue
-            if path.stat().st_size>1024*1024:continue
+        for path,relative,_ in formal_files:
             raw=path.read_bytes()
             if len(raw)>1024*1024:continue
             text=raw.decode('utf-8-sig',errors='replace')
@@ -213,5 +337,9 @@ class KnowledgeWiki:
             unique={r['source_id']:r for r in sources};temporal=facts(text);entity=entities.resolve(path=relative)
             fallback=parts[1] if len(parts)>2 else '主题知识'
             view=entities.public(entity) if entity else {'entity_id':'path-'+hashlib.sha256(fallback.encode()).hexdigest()[:16],'name':fallback,'kind':'project' if parts[0]=='02_项目' else 'topic','status':'最近状态待核实','status_basis':'unknown','phases':[],'aliases':[]}
-            result.append({'path':relative,'title':heading[1] if heading else path.stem,'group':'日常事项' if view['kind']=='daily_item' else view['name'],'kind':'日常' if view['kind']=='daily_item' else '事项','entity':view,'entity_name':view['name'],'updated_at':datetime.fromtimestamp(path.stat().st_mtime,timezone.utc).isoformat(),'fact_date':temporal['fact_date'],'temporal_label':temporal['temporal_label'],'document_role':temporal['document_role'],'body_preview':temporal['body'][:4000],'body_truncated':len(temporal['body'])>4000,'sources':list(unique.values()),'source_note':None if unique else '此页尚无已登记的原始来源链接'})
-        return sorted(result,key=lambda r:(r['fact_date'] or '',r['title']),reverse=True)
+            result.append({'path':relative,'title':heading[1] if heading else path.stem,'group':'日常事项' if view['kind']=='daily_item' else view['name'],'kind':'日常' if view['kind']=='daily_item' else '事项','entity':view,'entity_name':view['name'],'updated_at':datetime.fromtimestamp(path.stat().st_mtime,timezone.utc).isoformat(),'fact_date':temporal['fact_date'],'temporal_label':temporal['temporal_label'],'document_role':temporal['document_role'],'page_role':_page_role(relative,temporal['document_role']),'version_count':int(version_counts.get(relative,0)),'body_preview':temporal['body'][:4000],'body_truncated':len(temporal['body'])>4000,'sources':list(unique.values()),'source_note':None if unique else '此页尚无已登记的原始来源链接'})
+        ordered=sorted(result,key=lambda r:(r['fact_date'] or '',r['title']),reverse=True)
+        with _WIKI_CACHE_LOCK:
+            if len(_PAGES_CACHE)>64:_PAGES_CACHE.clear()
+            _PAGES_CACHE[ws_key]=(pages_sig,copy.deepcopy(ordered))
+        return ordered

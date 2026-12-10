@@ -178,12 +178,12 @@ assert.match(empty.note,/尚未选择模型/);assert.doesNotMatch(empty.note,/�
 const local=render({selected:'local'},{enabled:true,state:'stopped',model:'synthetic-local'});
 assert.equal(local.note,'当前使用本机模型。联网须另行开启；工具须逐项授权。');assert.equal(local.model,'synthetic-local');
 const external=render({selected:'external',external:{model:'synthetic-api',credential_present:true,data_scopes:[]}},{enabled:false});
-assert.match(external.note,/外发范围：无工作区资料/);assert.equal(external.model,'synthetic-api');
+assert.match(external.note,/外发范围：不用知识库资料/);assert.equal(external.model,'synthetic-api');
 assert.match(external.note,/当前接入设置下、本对话中已发送的消息和图片/);
 assert.match(external.note,/超过本轮容量时省略较早内容/);
 assert.match(external.note,/旧本地对话、其他接入设置、全库和画像不自动外发/);assert.doesNotMatch(external.note,/单轮/);
 const hermes=render({selected:'hermes',hermes:{model:'synthetic-hermes'}},{enabled:false});
-assert.match(hermes.note,/Hermes：发送本轮问题/);assert.equal(hermes.model,'Hermes · synthetic-hermes');
+assert.match(hermes.note,/Hermes：只发送这次的问题/);assert.equal(hermes.model,'Hermes · synthetic-hermes');
 '''
         result=subprocess.run([node,'-e','const FUNCTION='+json.dumps(function)+';\n'+harness],
                               capture_output=True,text=True,encoding='utf-8',timeout=15,

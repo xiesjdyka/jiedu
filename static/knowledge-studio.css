@@ -127,3 +127,133 @@ html[data-theme] #files .md-front span{padding:2px 9px;border-radius:999px;backg
 html[data-theme] #files #reader .chunk::before{display:none!important}
 html[data-theme] #files .file-group.collapsed .knowledge-object-row,html[data-theme] #files .knowledge-object-row[hidden]{display:none!important}
 html[data-theme] #files .knowledge-object-row{display:flex!important;grid-template-columns:none!important}
+
+/* ===================== 知识百科 B1：当前状态置顶 + 历史收纳 + 版本历史抽屉 ===================== */
+html[data-theme]{--diff-add:#2f9a68;--diff-add-bg:rgba(47,154,104,.1);--diff-add-mark:rgba(47,154,104,.26);--diff-del:#c8455a;--diff-del-bg:rgba(200,69,90,.08);--diff-del-mark:rgba(200,69,90,.22)}
+html[data-theme="dark"]{--diff-add:#7fd3a8;--diff-add-bg:rgba(95,200,150,.1);--diff-add-mark:rgba(95,200,150,.28);--diff-del:#f08c9a;--diff-del-bg:rgba(240,120,140,.09);--diff-del-mark:rgba(240,120,140,.26)}
+
+/* 当前状态：一张安静的主卡，左侧一道强调色，不抢眼但一眼能认出是「最新」 */
+html[data-theme] #wikiHub .wiki-live{margin:4px 0 18px}
+html[data-theme] #wikiHub .wiki-entry.is-live{position:relative;padding:22px 24px 18px;border:1px solid var(--card-line,var(--line-soft));border-left:3px solid var(--accent);border-radius:16px;background:var(--card,transparent);box-shadow:var(--shadow,none)}
+html[data-theme] #wikiHub .wiki-entry.is-live h3{margin:8px 0 2px;font-size:19px}
+html[data-theme] #wikiHub .wiki-live-badge{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:var(--accent);letter-spacing:.01em}
+html[data-theme] #wikiHub .wiki-live-badge i{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent);animation:wiki-live-pulse 2.8s ease-in-out infinite}
+@keyframes wiki-live-pulse{50%{box-shadow:0 0 0 7px color-mix(in srgb,var(--accent) 6%,transparent)}}
+html[data-theme] #wikiHub .wiki-entry-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px}
+html[data-theme] #wikiHub .wiki-version-button{display:inline-flex;align-items:center;gap:6px;min-height:36px!important;padding:0 12px;border:1px solid var(--line-soft);border-radius:999px;background:transparent;color:var(--text-2);font-size:12.5px;transition:border-color .15s,color .15s,background .15s}
+html[data-theme] #wikiHub .wiki-version-button:hover{border-color:var(--line-hot,var(--accent));color:var(--text);background:var(--surface-2,transparent)}
+html[data-theme] #wikiHub .wiki-version-button span{font-size:13px;opacity:.8}
+
+/* 历史与演进：默认收起，展开后整体降一档灰度 */
+html[data-theme] #wikiHub .wiki-history{margin:26px 0 8px;border:1px dashed var(--line-soft);border-radius:14px;padding:0 18px}
+html[data-theme] #wikiHub .wiki-history>summary{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;padding:14px 0;cursor:pointer;list-style:none;color:var(--text)}
+html[data-theme] #wikiHub .wiki-history>summary::-webkit-details-marker{display:none}
+html[data-theme] #wikiHub .wiki-history>summary::before{content:"›";display:inline-block;width:12px;color:var(--muted);transition:transform .18s ease}
+html[data-theme] #wikiHub .wiki-history[open]>summary::before{transform:rotate(90deg)}
+html[data-theme] #wikiHub .wiki-history-title{font-size:15px;font-weight:600}
+html[data-theme] #wikiHub .wiki-history>summary small{font-size:12.5px;color:var(--muted)}
+html[data-theme] #wikiHub .wiki-entry.is-history{opacity:.86}
+html[data-theme] #wikiHub .wiki-entry.is-history h3{font-size:15.5px}
+html[data-theme] #wikiHub .wiki-entry.is-history .wiki-entry-body{max-height:7.2em;overflow:hidden;-webkit-mask-image:linear-gradient(180deg,#000 60%,transparent);mask-image:linear-gradient(180deg,#000 60%,transparent)}
+
+/* 分类卡：有当前状态的项目给一个小标记 */
+html[data-theme] #wikiHub .wiki-live-dot{margin-left:8px;padding:1px 7px;border-radius:999px;font-style:normal;font-size:11px;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+
+/* ---------- 版本历史抽屉 ---------- */
+html[data-theme] dialog#wikiVersionDrawer{position:fixed;inset:0 0 0 auto;margin:0;width:min(560px,100vw);max-width:100vw;height:100dvh;max-height:100dvh;padding:0;display:none;flex-direction:column;overflow:hidden;border-radius:22px 0 0 22px!important;border:0!important;border-left:1px solid var(--card-line,var(--line))!important;box-shadow:-30px 0 80px -40px rgba(10,14,30,.5)!important}
+html[data-theme] dialog#wikiVersionDrawer[open]{display:flex;animation:wiki-drawer-in .28s cubic-bezier(.2,.8,.2,1) both}
+html[data-theme] dialog#wikiVersionDrawer.is-closing{animation:wiki-drawer-out .22s ease-in both}
+html[data-theme] dialog#wikiVersionDrawer::backdrop{background:rgba(16,20,32,.24);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}
+@keyframes wiki-drawer-in{from{transform:translateX(36px);opacity:0}to{transform:none;opacity:1}}
+@keyframes wiki-drawer-out{to{transform:translateX(36px);opacity:0}}
+@media (prefers-reduced-motion:reduce){html[data-theme] dialog#wikiVersionDrawer[open],html[data-theme] dialog#wikiVersionDrawer.is-closing{animation:none}}
+#wikiVersionDrawer .wiki-drawer-head{flex:none;display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:22px 24px 14px;border-bottom:1px solid var(--line-soft)}
+#wikiVersionDrawer .wiki-drawer-kicker{font-size:12px;color:var(--muted);letter-spacing:.04em}
+#wikiVersionDrawer .wiki-drawer-head h2{margin:4px 0 0;font-size:19px;line-height:1.35;font-weight:650;overflow-wrap:anywhere}
+#wikiVersionDrawer .wiki-drawer-close{flex:none;width:34px;height:34px;min-height:34px;border-radius:50%;border:1px solid var(--line-soft);background:transparent;color:var(--text-2);font-size:20px;line-height:1;cursor:pointer;transition:background .15s,transform .15s}
+#wikiVersionDrawer .wiki-drawer-close:hover{background:var(--surface-2)}
+#wikiVersionDrawer .wiki-drawer-close:active{transform:scale(.94)}
+#wikiVersionDrawer .wiki-drawer-body{flex:1;min-height:0;overflow:auto;padding:18px 24px 28px;scrollbar-gutter:stable}
+#wikiVersionDrawer .wiki-drawer-loading{display:flex;align-items:center;gap:10px;padding:28px 0;color:var(--muted);font-size:13.5px}
+#wikiVersionDrawer .wiki-drawer-loading i{width:14px;height:14px;border-radius:50%;border:2px solid color-mix(in srgb,var(--accent) 25%,transparent);border-top-color:var(--accent);animation:studio-spin .8s linear infinite}
+#wikiVersionDrawer .wiki-drawer-empty{padding:36px 8px;text-align:center;color:var(--text-2)}
+#wikiVersionDrawer .wiki-drawer-empty h3{margin:10px 0 8px;font-size:16px;color:var(--text)}
+#wikiVersionDrawer .wiki-drawer-empty p{margin:0 auto 10px;max-width:400px;font-size:13.5px;line-height:1.7}
+#wikiVersionDrawer .wiki-drawer-icon{display:inline-grid;place-items:center;width:46px;height:46px;border-radius:50%;font-size:20px;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+#wikiVersionDrawer .wiki-muted{color:var(--muted);font-size:12.5px}
+#wikiVersionDrawer :is(.secondary,.primary){min-height:36px;padding:0 16px;border-radius:999px;cursor:pointer}
+#wikiVersionDrawer .wiki-version-summary{margin:0 0 12px;font-size:13px;color:var(--muted)}
+#wikiVersionDrawer .wiki-version-list{list-style:none;margin:0;padding:0;position:relative}
+#wikiVersionDrawer .wiki-version-list::before{content:"";position:absolute;left:11px;top:18px;bottom:18px;width:1px;background:var(--line-soft)}
+#wikiVersionDrawer .wiki-version-item{position:relative;width:100%;display:grid;grid-template-columns:22px minmax(0,1fr) 14px;gap:10px;align-items:start;padding:12px 10px 12px 0;margin:0 0 2px;border:0;border-radius:12px;background:transparent;color:var(--text);text-align:left;cursor:pointer;font:inherit;transition:background .15s}
+#wikiVersionDrawer .wiki-version-item:hover{background:var(--surface-2)}
+#wikiVersionDrawer .wiki-version-item:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#wikiVersionDrawer .wiki-version-dot{justify-self:center;margin-top:6px;width:9px;height:9px;border-radius:50%;background:var(--bg,#fff);border:2px solid var(--accent);position:relative;z-index:1}
+#wikiVersionDrawer .is-reverted .wiki-version-dot{border-color:var(--muted)}
+#wikiVersionDrawer .wiki-version-main{display:grid;gap:4px;min-width:0}
+#wikiVersionDrawer .wiki-version-line{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px}
+#wikiVersionDrawer .wiki-version-line strong{font-size:14px;font-weight:600}
+#wikiVersionDrawer .wiki-version-section{font-size:12px;padding:1px 8px;border-radius:6px;background:var(--surface-2);color:var(--text-2)}
+#wikiVersionDrawer .wiki-version-tag{font-style:normal;font-size:11px;padding:1px 7px;border-radius:999px;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+#wikiVersionDrawer .wiki-version-tag.is-muted{color:var(--muted);background:var(--surface-2)}
+#wikiVersionDrawer .wiki-version-main small{font-size:12px;color:var(--muted)}
+#wikiVersionDrawer .wiki-version-reason{font-size:13px;color:var(--text-2);line-height:1.6}
+#wikiVersionDrawer .wiki-version-chevron{margin-top:2px;color:var(--muted);font-size:18px;line-height:1}
+#wikiVersionDrawer .wiki-mini-diff{display:grid;gap:2px;margin-top:4px;font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}
+#wikiVersionDrawer .wiki-mini-diff>span{display:block;padding:1px 8px;border-radius:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#wikiVersionDrawer .wiki-mini-diff .add{color:var(--diff-add);background:var(--diff-add-bg)}
+#wikiVersionDrawer .wiki-mini-diff .del{color:var(--diff-del);background:var(--diff-del-bg)}
+#wikiVersionDrawer .wiki-mini-diff .ctx{color:var(--muted)}
+#wikiVersionDrawer .wiki-drawer-back{min-height:32px;margin:0 0 10px;padding:0;border:0;background:none;color:var(--text-2);font:inherit;font-size:13px;cursor:pointer}
+#wikiVersionDrawer .wiki-drawer-back:hover{color:var(--text)}
+#wikiVersionDrawer .wiki-version-head{padding:4px 0 14px;border-bottom:1px solid var(--line-soft)}
+#wikiVersionDrawer .wiki-version-head .wiki-version-line strong{font-size:16px}
+#wikiVersionDrawer .wiki-version-head small{display:block;margin-top:4px;font-size:12.5px;color:var(--muted)}
+#wikiVersionDrawer .wiki-version-head p{margin:10px 0 0;font-size:13.5px;line-height:1.7;color:var(--text-2)}
+#wikiVersionDrawer h3{margin:0;font-size:14px;font-weight:600}
+#wikiVersionDrawer .wiki-diff-block{margin-top:18px}
+#wikiVersionDrawer .wiki-diff-head{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+#wikiVersionDrawer .wiki-diff-stat{display:inline-flex;gap:8px;font:600 12px ui-monospace,SFMono-Regular,Consolas,monospace}
+#wikiVersionDrawer .wiki-diff-stat .add{color:var(--diff-add)}
+#wikiVersionDrawer .wiki-diff-stat .del{color:var(--diff-del)}
+#wikiVersionDrawer .wiki-diff-toggle{margin-left:auto;display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-2);cursor:pointer}
+#wikiVersionDrawer .wiki-diff-toggle input{appearance:auto;width:14px;height:14px;margin:0;accent-color:var(--accent)}
+#wikiVersionDrawer .wiki-diff{border:1px solid var(--line-soft);border-radius:12px;overflow:hidden;font:12.5px/1.65 ui-monospace,SFMono-Regular,Consolas,"Microsoft YaHei UI",monospace;background:color-mix(in srgb,var(--surface,transparent) 60%,transparent)}
+#wikiVersionDrawer .wiki-diff-row{display:grid;grid-template-columns:34px 34px 16px minmax(0,1fr);align-items:start}
+#wikiVersionDrawer .wiki-diff-row .ln{padding:1px 6px 1px 0;text-align:right;color:var(--muted);opacity:.7;font-size:11px;user-select:none}
+#wikiVersionDrawer .wiki-diff-row .mk{text-align:center;user-select:none}
+#wikiVersionDrawer .wiki-diff-row code{padding:1px 10px 1px 2px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;color:var(--text)}
+#wikiVersionDrawer .wiki-diff-row.is-add{background:var(--diff-add-bg)}
+#wikiVersionDrawer .wiki-diff-row.is-add .mk{color:var(--diff-add)}
+#wikiVersionDrawer .wiki-diff-row.is-del{background:var(--diff-del-bg)}
+#wikiVersionDrawer .wiki-diff-row.is-del .mk{color:var(--diff-del)}
+#wikiVersionDrawer .wiki-diff-row.is-del code{color:var(--text-2)}
+#wikiVersionDrawer .wiki-diff-row.is-add mark{background:var(--diff-add-mark);color:inherit;border-radius:3px}
+#wikiVersionDrawer .wiki-diff-row.is-del mark{background:var(--diff-del-mark);color:inherit;border-radius:3px;text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--diff-del) 55%,transparent)}
+#wikiVersionDrawer .wiki-diff-row.is-ctx code{color:var(--text-2)}
+#wikiVersionDrawer .wiki-diff-row.is-hunk{background:var(--surface-2);color:var(--muted)}
+#wikiVersionDrawer .wiki-diff-row.is-hunk code{color:var(--muted);font-size:11.5px}
+#wikiVersionDrawer .wiki-diff.changed-only :is(.wiki-diff-row.is-ctx,.wiki-diff-fold,.wiki-diff-hidden){display:none}
+#wikiVersionDrawer .wiki-diff-fold{display:block;width:100%;min-height:28px;padding:4px 12px;border:0;border-block:1px dashed var(--line-soft);background:transparent;color:var(--muted);font:12px var(--sans,inherit);text-align:center;cursor:pointer}
+#wikiVersionDrawer .wiki-diff-fold:hover{color:var(--text);background:var(--surface-2)}
+#wikiVersionDrawer .wiki-diff-empty{margin:0;padding:18px;border:1px dashed var(--line-soft);border-radius:12px;font-size:13px;color:var(--muted);text-align:center}
+#wikiVersionDrawer .wiki-version-evidence{margin-top:22px;display:grid;gap:10px}
+#wikiVersionDrawer .wiki-evidence-item{margin:0;padding:12px 14px;border-left:2px solid var(--accent);border-radius:0 10px 10px 0;background:var(--surface-2)}
+#wikiVersionDrawer .wiki-evidence-item blockquote{margin:0;font-size:13.5px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
+#wikiVersionDrawer .wiki-evidence-item figcaption{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;font-size:12px;color:var(--muted)}
+#wikiVersionDrawer .wiki-text-link{flex:none;padding:0;border:0;background:none;color:var(--accent);font:inherit;font-size:12px;cursor:pointer}
+#wikiVersionDrawer .wiki-text-link:hover{text-decoration:underline}
+#wikiVersionDrawer .wiki-version-undo{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 16px;margin-top:22px;padding:14px 16px;border:1px solid var(--line-soft);border-radius:14px}
+#wikiVersionDrawer .wiki-version-undo strong{font-size:13.5px}
+#wikiVersionDrawer .wiki-version-undo p{margin:2px 0 0;font-size:12.5px;color:var(--muted)}
+#wikiVersionDrawer .wiki-undo-error{flex-basis:100%;margin:0;font-size:12.5px;color:var(--diff-del)}
+#wikiVersionDrawer [aria-busy="true"]{cursor:progress;opacity:.7}
+#wikiVersionDrawer .wiki-tech{margin-top:22px;font-size:12px;color:var(--muted)}
+#wikiVersionDrawer .wiki-tech summary{cursor:pointer;padding:6px 0}
+#wikiVersionDrawer .wiki-tech dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:6px 0 0}
+#wikiVersionDrawer .wiki-tech dt{color:var(--muted)}
+#wikiVersionDrawer .wiki-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere;color:var(--text-2)}
+html[data-theme] dialog.wiki-confirm{width:min(420px,calc(100vw - 32px))}
+html[data-theme] dialog.wiki-confirm h2{margin:0 0 8px;font-size:17px}
+html[data-theme] dialog.wiki-confirm p{margin:0 0 18px;font-size:13.5px;line-height:1.7;color:var(--text-2)}
+@media (max-width:600px){html[data-theme] dialog#wikiVersionDrawer{border-radius:0!important}#wikiVersionDrawer .wiki-drawer-head,#wikiVersionDrawer .wiki-drawer-body{padding-left:16px;padding-right:16px}#wikiVersionDrawer .wiki-diff-row{grid-template-columns:0 28px 14px minmax(0,1fr)}#wikiVersionDrawer .wiki-diff-row .ln:first-child{visibility:hidden}}

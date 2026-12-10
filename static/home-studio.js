@@ -318,7 +318,9 @@ function render(){
   $('#studioLegacy').hidden=!(model.connected&&model.cats.reduce((s,c)=>s+c.count,0)===0);
 }
 function sigOf(m){return JSON.stringify([m.recent,m.core,m.cats,m.ais,m.next.map(n=>n.text),m.metrics.map(x=>[x.k,x.v,x.u,x.text,x.tip,x.warn]),m.connected])}
-function apply(m,force){const sig=sigOf(m);model=m;if(sig!==lastSig||force){lastSig=sig;render()}}
+let applyDeferTimer=0;
+/* 数据没变不重画；变了但用户正在点圆盘/按钮时，推迟 700ms 再画，避免重建 innerHTML 吞掉点击 */
+function apply(m,force){const sig=sigOf(m);model=m;if(sig===lastSig&&!force)return;clearTimeout(applyDeferTimer);if(!force&&lastSig&&window.jieduUserBusy?.(host)){applyDeferTimer=setTimeout(()=>apply(model),700);return}lastSig=sig;render()}
 /* 状态一变（任何页面读到新状态、切换模拟、改首页设置）就用已缓存的资料数据立即重算，不等下一轮轮询 */
 function relive(){if(lastRaw&&host)apply(buildModel(lastRaw))}
 /* r46：刷新串行化——同一时刻只跑一轮；期间再有刷新请求就记下来，等这一轮结束后再补跑一次最新的。
@@ -539,7 +541,7 @@ const COMMANDS=[
   {t:'导入资料',d:'把文件、文件夹、截图收进来',go:()=>{switchTo('files');setTimeout(()=>$('#openKnowledgeImport')?.click(),0)}},
   {t:'设置',d:'密码、保护和其他选项',go:()=>switchTo('protection')},
   {t:'故障排查',d:'出问题时来这里看',go:()=>switchTo('troubleshooting')},
-  {t:'工作区',d:'检查或更换知识库文件夹',go:()=>switchTo('workspace')}
+  {t:'知识库',d:'检查或更换知识库文件夹',go:()=>switchTo('workspace')}
 ];
 let palette,pIndex=0,pItems=[],lastFocus=null;
 function buildPalette(){
@@ -570,7 +572,7 @@ document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLower
 /* ---------- 启动 ---------- */
 function start(){
   build();buildModeSwitch();refresh(true);
-  setInterval(()=>{if($('#overview')?.classList.contains('active'))refresh()},20000);
+  setInterval(()=>{if(!document.hidden&&$('#overview')?.classList.contains('active'))refresh()},20000);
   addEventListener('jiedu:ai-state',relive);addEventListener('jiedu:home-ai-show',relive);
   addEventListener('storage',e=>{if(e.key===AI_PICK_KEY)relive()});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('#overview')?.classList.contains('active'))refresh()});

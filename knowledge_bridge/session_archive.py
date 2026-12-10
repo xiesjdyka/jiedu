@@ -1,6 +1,6 @@
 """Canonical, human-readable mirror of append-only L0 session evidence."""
 from __future__ import annotations
-import hashlib,json,os,re,shutil,uuid
+import hashlib,json,os,re,shutil,threading,uuid
 from datetime import datetime,timezone
 from pathlib import Path
 from .session_manager import ARCHIVE_ROOT,SESSIONS_PATH,_archive_path
@@ -101,6 +101,49 @@ def rebuild_archive_display_cache():
  DISPLAY_CACHE.parent.mkdir(parents=True,exist_ok=True);temporary=DISPLAY_CACHE.with_name(f".{DISPLAY_CACHE.name}.{uuid.uuid4().hex}.tmp")
  temporary.write_text(json.dumps(payload,ensure_ascii=False,indent=2)+"\n",encoding="utf-8");os.replace(temporary,DISPLAY_CACHE)
  return {"sessions":len(sessions),"inferred_titles":sum(x["title_origin"]=="content_inferred" for x in sessions.values()),"related_sessions":sum(bool(x["related_projects"]) for x in sessions.values()),"path":str(DISPLAY_CACHE)}
+
+_JSONL_OFFSET_LOCK=threading.RLock()
+_JSONL_OFFSET_CACHE:dict[tuple[str,int,int],list[tuple[int,int]]]={}
+
+def _jsonl_line_offsets(path:Path)->list[tuple[int,int]]:
+ st=path.stat()
+ key=(str(path.resolve()),st.st_mtime_ns,st.st_size)
+ with _JSONL_OFFSET_LOCK:
+  hit=_JSONL_OFFSET_CACHE.get(key)
+  if hit is not None:return hit
+ offsets=[]
+ with path.open("rb") as stream:
+  while True:
+   pos=stream.tell()
+   raw=stream.readline()
+   if not raw:break
+   if raw.strip():offsets.append((pos,len(raw)))
+ with _JSONL_OFFSET_LOCK:
+  if len(_JSONL_OFFSET_CACHE)>=64:_JSONL_OFFSET_CACHE.pop(next(iter(_JSONL_OFFSET_CACHE)))
+  _JSONL_OFFSET_CACHE[key]=offsets
+ return offsets
+
+def _read_message_page(path:Path,before=None,limit=20):
+ if path.suffix.casefold()==".json":
+  all_rows=_read_message_rows(path)
+  total=len(all_rows);end=total if before is None else max(0,min(total,int(before)));start=max(0,end-limit)
+  return all_rows[start:end],start,end,total
+ offsets=_jsonl_line_offsets(path)
+ total=len(offsets);end=total if before is None else max(0,min(total,int(before)));start=max(0,end-limit)
+ rows=[]
+ try:
+  with path.open("rb") as stream:
+   for pos,length in offsets[start:end]:
+    stream.seek(pos)
+    raw=stream.read(length)
+    row=json.loads(raw.decode("utf-8"))
+    if not isinstance(row,dict):raise ValueError("non-dict row")
+    rows.append(row)
+  return rows,start,end,total
+ except (ValueError,UnicodeDecodeError):
+  all_rows=_read_message_rows(path)
+  total=len(all_rows);end=total if before is None else max(0,min(total,int(before)));start=max(0,end-limit)
+  return all_rows[start:end],start,end,total
 
 def _read_message_rows(path):
  text=path.read_text("utf-8")
@@ -384,9 +427,7 @@ def materialize_page(session_id,before=None,limit=20,include_attachments=False):
    metadata=manifest_path.parent;messages_path=metadata/"messages.jsonl"
    if not messages_path.is_file():messages_path=metadata/"messages.json"
    if messages_path.is_file():
-    all_rows=_read_message_rows(messages_path)
-    total=len(all_rows);end=total if before is None else max(0,min(total,int(before)));start=max(0,end-limit)
-    rows=all_rows[start:end]
+    rows,start,end,total=_read_message_page(messages_path,before=before,limit=limit)
     latest=_attachment_ledger(metadata)
     rows=[dict(row,attachments=_message_attachments(metadata,row,latest)) for row in rows]
     if not include_attachments:

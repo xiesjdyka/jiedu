@@ -126,7 +126,7 @@ class ReorganizationLinkTests(unittest.TestCase):
   self.assertEqual('pending',memory.candidate_source(self.old)['status'])
  def test_authorization_revision_change_keeps_old_candidate_pending(self):
   self.stale();task=self.task();payload=self.prepare(task);count=len(memory.list_candidates())
-  self.permissions.set_policy(self.client,'protected','read_protected','deny')
+  self.permissions.set_policy(self.client,'formal','submit_candidate','deny')
   with self.assertRaises(HTTPException):self.call('submit',payload)
   self.assertEqual(count,len(memory.list_candidates()))
   self.assertEqual('pending',memory.candidate_source(self.old)['status'])
