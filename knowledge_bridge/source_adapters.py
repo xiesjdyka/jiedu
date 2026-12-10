@@ -538,7 +538,11 @@ _TOOL_ALIASES = {
     "zcode": "zcode",
     "kimi": "kimi",
     "doubao": "doubao",
+    "doubao_work": "doubao",
 }
+
+_VALID_CONFIG_STATES = frozenset({"valid", "bundle_prepared", "current"})
+_BROKEN_CONFIG_STATES = frozenset({"invalid", "disabled", "mismatch", "outdated"})
 
 
 def canonical_tool_id(value: str | None) -> str:
@@ -556,39 +560,114 @@ def _format_cn_timestamp(value: str | None) -> str | None:
         return None
 
 
+_SOFT_COLLECTOR_MARKERS = (
+    "等待稳定快照",
+    "原归档保留",
+    "有来源尚未核验",
+    "仅已确认可读",
+    "其余正常消息已保留",
+    "已先跳过",
+    "旧缓存",
+    "部分源消息需核对",
+    "来源有改写或分叉",
+    "等待",
+    "稍后",
+    "暂缓",
+    "skip",
+    "snapshot",
+    "partial",
+    "pending",
+    "stale",
+)
+_HARD_COLLECTOR_MARKERS = (
+    "statecorrupterror",
+    "malformed",
+    "permissionerror",
+    "traceback",
+    "已停止",
+    "崩溃",
+    "数据库损坏",
+    "无法打开数据库",
+)
+_CUSTOM_CLIENT_TYPES = frozenset({"custom", "other", "local_agent"})
+
+
+def classify_collector_issue(local_source: dict | None) -> str:
+    """Classify local chat collector issues into 'none', 'soft' (non-fatal notice), or 'hard' (blocking error)."""
+    if not isinstance(local_source, dict):
+        return "none"
+    live_status = str((local_source.get("live") or {}).get("status") or "").strip().casefold()
+    history_status = str((local_source.get("history") or {}).get("status") or "").strip().casefold()
+    err = str(local_source.get("last_error") or "").strip()
+    if live_status in {"stopped", "error", "failed"}:
+        return "hard"
+    if err:
+        low = err.casefold()
+        if any(m in low for m in _HARD_COLLECTOR_MARKERS):
+            return "hard"
+        if any(m in low for m in _SOFT_COLLECTOR_MARKERS):
+            return "soft"
+        return "hard"
+    if history_status in {"error", "failed"}:
+        return "hard"
+    return "none"
+
+
 def compute_unified_status(*, local_source: dict | None = None, client_row: dict | None = None) -> dict:
     """Single source of truth for three-state connection status across pages."""
+    client_type = ""
+    if isinstance(client_row, dict):
+        client_type = str(client_row.get("client_type") or "").strip().casefold()
+    is_custom = client_type in _CUSTOM_CLIENT_TYPES
+
+    local_has_presence = False
+    local_present = False
     local_participating = False
     local_paused = False
     local_connected = False
-    local_error = False
+    local_hard_error = False
     local_last_sync = None
+    issue_severity = classify_collector_issue(local_source)
 
     if isinstance(local_source, dict):
+        local_has_presence = any(k in local_source for k in ("installed", "detected", "readable"))
+        local_present = (
+            bool(local_source.get("installed"))
+            or bool(local_source.get("detected"))
+            or bool(local_source.get("readable"))
+        ) if local_has_presence else True
         local_participating = bool(local_source.get("participating") or local_source.get("configured"))
         local_paused = bool(local_source.get("paused"))
-        history_status = (local_source.get("history") or {}).get("status")
-        live_status = (local_source.get("live") or {}).get("status")
         local_last_sync = (local_source.get("live") or {}).get("last_message_at")
-        has_err = bool(local_source.get("last_error"))
-        local_connected = local_participating and not local_paused
-        local_error = local_connected and (has_err or history_status == "error" or live_status == "stopped")
+        local_connected = local_present and local_participating and not local_paused
+        local_hard_error = local_connected and issue_severity == "hard"
 
     mcp_revoked = False
     mcp_connected = False
+    mcp_verified_valid = False
     mcp_error = False
+    mcp_cfg_valid = False
     mcp_last = None
+    cfg_current = None
+    read_verified = False
+    client_install_absent = False
 
     if isinstance(client_row, dict):
         status = str(client_row.get("status") or "")
         mcp_revoked = status == "revoked"
         cfg_current = client_row.get("configuration_current")
         cfg_present = client_row.get("configuration_present")
+        cfg_state = str(client_row.get("configuration_state") or "").strip().casefold()
+        client_install_absent = str(client_row.get("installation_state") or "").strip().casefold() == "absent"
+        mcp_cfg_valid = (not client_install_absent) and ((cfg_current is True) or (cfg_state in _VALID_CONFIG_STATES))
+        has_read_flag = ("connection_read_verified" in client_row) or ("read_verification_current" in client_row)
         read_verified = bool(
             client_row.get("connection_read_verified")
             if "connection_read_verified" in client_row
             else client_row.get("read_verification_current")
         )
+        requires_read_proof = (client_type in {"claude", "antigravity"}) or (cfg_state == "bundle_prepared")
+        read_proven = read_verified or (status == "read_verified" and not has_read_flag)
         mcp_last = (
             client_row.get("last_used_at")
             or client_row.get("verified_at")
@@ -596,18 +675,69 @@ def compute_unified_status(*, local_source: dict | None = None, client_row: dict
         )
         if mcp_revoked:
             mcp_error = True
+        elif status == "configuration_failed" or (cfg_present is True and cfg_current is False and not read_verified) or (cfg_state in _BROKEN_CONFIG_STATES and not read_verified):
+            mcp_error = True
         elif status in {"authenticated", "read_verified"}:
-            if cfg_present is True and cfg_current is False and not read_verified:
-                mcp_error = True
-            else:
+            if mcp_cfg_valid:
+                if not requires_read_proof or read_proven:
+                    mcp_verified_valid = True
+                    mcp_connected = True
+            elif is_custom:
                 mcp_connected = True
+            elif cfg_current is False:
+                mcp_connected = False
+            else:
+                mcp_connected = not client_install_absent
 
-    if local_error or mcp_error:
-        hint = "连接凭证已撤销，请重新授权" if mcp_revoked and not local_error else "连接或保存有异常，点击查看"
+    # MCP-level error triggers attention (unless the app itself is confirmed uninstalled).
+    if mcp_error and not client_install_absent:
+        hint = "连接凭证已撤销，请重新授权" if mcp_revoked else "连接或保存有异常，点击查看"
         return {
             "unified_status": "attention",
             "unified_label": "需处理",
             "unified_hint": hint,
+            "issue_severity": issue_severity,
+        }
+
+    # Non-custom tool with neither valid current MCP config nor detected/installed local source -> disconnected.
+    # Exception: unmanaged-config tools (cfg_current is None) with live read verification on an installed app.
+    unmanaged_live_read = (cfg_current is None) and read_verified and not client_install_absent
+    if not is_custom and not mcp_cfg_valid and not unmanaged_live_read:
+        no_local_source = (
+            client_install_absent
+            or (local_has_presence and not local_present)
+        )
+        if no_local_source:
+            return {
+                "unified_status": "disconnected",
+                "unified_label": "未连接",
+                "unified_hint": "尚未连接",
+                "issue_severity": issue_severity,
+            }
+
+    # Verified valid MCP connection stays connected on soft collector notices, but surfaces hard collector errors.
+    if mcp_verified_valid:
+        if local_hard_error:
+            return {
+                "unified_status": "attention",
+                "unified_label": "需处理",
+                "unified_hint": "连接或保存有异常，点击查看",
+                "issue_severity": issue_severity,
+            }
+        ts = _format_cn_timestamp(local_last_sync or mcp_last)
+        return {
+            "unified_status": "connected",
+            "unified_label": "已连接",
+            "unified_hint": f"已同步 · {ts}" if ts else "已连接，正常可用",
+            "issue_severity": issue_severity,
+        }
+    # Pure local collector (no valid MCP) with blocking hard error -> attention.
+    if local_hard_error:
+        return {
+            "unified_status": "attention",
+            "unified_label": "需处理",
+            "unified_hint": "连接或保存有异常，点击查看",
+            "issue_severity": issue_severity,
         }
     if local_connected or mcp_connected:
         ts = _format_cn_timestamp(local_last_sync or mcp_last)
@@ -615,9 +745,11 @@ def compute_unified_status(*, local_source: dict | None = None, client_row: dict
             "unified_status": "connected",
             "unified_label": "已连接",
             "unified_hint": f"已同步 · {ts}" if ts else "已连接，正常可用",
+            "issue_severity": issue_severity,
         }
     return {
         "unified_status": "disconnected",
         "unified_label": "未连接",
-        "unified_hint": "已暂停同步，可随时恢复" if local_paused else "尚未连接",
+        "unified_hint": "已暂停同步，可随时恢复" if (local_paused and local_present) else "尚未连接",
+        "issue_severity": issue_severity,
     }

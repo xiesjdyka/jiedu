@@ -52,18 +52,23 @@
     const profiles = status.available_profiles || [];
     const selectedProfile = discovery?.selected_profile || status.selected_profile || '';
     const issue = status.last_error || (discovery?.current_decode_errors ?
-      '当前缓存有 ' + discovery.current_decode_errors + ' 条不可读记录；可读部分可接入，历史覆盖仍不完整。' : '');
+      '有 ' + discovery.current_decode_errors + ' 条旧缓存读不出来，已先跳过；能读的聊天照常保存。' : '');
+    /* B2-r3：跳过旧缓存、等稳定快照这类局部提示只在这张卡里温和地提一句，不把状态拉成需处理 */
+    const softIssue = window.jieduAiState?.softIssue || (() => false);
+    const issueSoft = Boolean(issue) && (!status.last_error || status.issue_severity === 'soft' || (status.issue_severity !== 'hard' && softIssue(status.last_error)));
+    const hardIssue = Boolean(issue) && !issueSoft;
     const pending = id === 'cursor' || fourSources.has(id) ? (status.history?.pending_turns || 0) : 0;
     const sourceMissing = enabled && status.source_detected === false;
     const lastCheck = Date.parse(status.last_sync_at || '');
     const stale = enabled && Number.isFinite(lastCheck) && Date.now() - lastCheck > 120000;
-    const attention = enabled && (issue || (status.history?.unverified_turns || 0) > 0 ||
+    const attention = enabled && !sourceMissing && (hardIssue || (status.history?.unverified_turns || 0) > 0 ||
       (status.indexed_without_transcript?.in_scope_count || 0) > 0);
     /* B2-r2：这张子卡只说「本机自动保存聊天」自己的开关态，不拿合并了 MCP 的 unified_label 来盖——
        没开启 / 已暂停 / 本机没找到时如实显示未连接；开着时，只有本卡自己的后端状态（/status）报需处理才显示需处理。 */
-    const own = issue && enabled ? { state: 'warn', label: '需处理', hint: '保存聊天时遇到问题' } :
-      enabled && !sourceMissing ? { state: 'ok', label: '已连接', hint: stale ? '最近一次检查有点久了' : isAntigravity && !status.last_sync_at ? '等第一次检查' : '正在自动保存新聊天' } :
-      { state: 'off', label: '未连接', hint: sourceMissing ? '这台电脑上没找到它，设置还在' : status.policy === 'paused' || wasConnected ? '已暂停，存好的都还在' : isAntigravity ? '还没授权' : '还没开启自动保存' };
+    const own = sourceMissing ? { state: 'off', label: '未连接', hint: '这台电脑上没找到它，设置还在' } :
+      hardIssue && enabled ? { state: 'warn', label: '需处理', hint: '保存聊天时遇到问题' } :
+      enabled ? { state: 'ok', label: '已连接', hint: stale ? '最近一次检查有点久了' : isAntigravity && !status.last_sync_at ? '等第一次检查' : issueSoft ? '正在自动保存新聊天，有一条小提示' : '正在自动保存新聊天' } :
+      { state: 'off', label: '未连接', hint: status.policy === 'paused' || wasConnected ? '已暂停，存好的都还在' : isAntigravity ? '还没授权' : '还没开启自动保存' };
     const backend = window.jieduAiState?.unifiedFrom?.(status);
     const unified = own.state !== 'off' && backend?.status === 'attention' ? { state: 'warn', label: '需处理', hint: backend.hint || own.hint } : own;
     const stateLabel = unified.label;
@@ -71,7 +76,7 @@
     const scope = mode === 'all' ? '当前及以后发现的会话' :
       mode === 'selected' && selectedIds.size ? '已选 ' + selectedIds.size + ' 个会话' : '尚未授权';
     const sourceNote = status.source_detected === false ? '未发现本机聊天来源' :
-      status.source_readable === false ? (issue ? '来源待核对' : '没有可读正文') : '';
+      status.source_readable === false ? (hardIssue ? '来源待核对' : '暂时没有可读的聊天') : '';
     const attachments = status.attachments || {};
     const imageNote = attachments.available || attachments.missing ?
       ' · 图片已保存 ' + Number(attachments.available || 0) + ' 张' +
@@ -93,7 +98,7 @@
       (isAntigravity ? '<p class="local-chat-scope">' + (enabled ? '当前范围' : '保存的范围') + ' · ' +
         safe(scope) + (sourceNote ? ' · ' + safe(sourceNote) : '') + '</p>' : '') +
       '<details class="local-chat-details"><summary>保存范围和要核对的地方</summary><p>' + safe(description) + '</p>' +
-      (issue ? '<p class="local-chat-issue" role="status">' + safe(issue) + '</p>' : '') +
+      (issue ? '<p class="local-chat-issue' + (issueSoft ? ' is-soft' : '') + '" role="status">' + (issueSoft ? '小提示：' : '') + safe(issue) + '</p>' : '') +
       (pending ? '<p role="status">' + safe(pending) + ' 个回合仍在生成；最终答复尚未归档。</p>' : '') +
       '<p class="local-chat-boundary">' + safe(status.history_coverage || '') + '</p></details>' +
       (id === 'claude' && profiles.length > 1 ?

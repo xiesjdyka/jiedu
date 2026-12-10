@@ -140,8 +140,9 @@ html[data-theme] #archives .arc-error p{margin:0}
 
 /* ---------- 聊天记录 · 列表：切换来源时柔和地淡一下 + 顶部细进度条 ---------- */
 html[data-theme] #archives #rawSessionList{position:relative}
-html[data-theme] #archives #rawSessionList.is-refreshing .archive-session-items{opacity:.5;pointer-events:none;transition:opacity .2s ease}
-html[data-theme] #archives #rawSessionList.is-refreshing::before,html[data-theme] #archives #rawSessionDetail[aria-busy="true"]::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;z-index:5;background:linear-gradient(90deg,transparent,var(--accent),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:jdSweep 1.1s ease-in-out infinite}
+html[data-theme] #archives #rawSessionList.is-refreshing .archive-session-items{opacity:.62;pointer-events:none;transition:opacity .18s ease}
+html[data-theme] #archives #rawSessionList .archive-session-items{transition:opacity .18s ease}
+html[data-theme] #archives #rawSessionList:is(.is-refreshing,.is-syncing)::before,html[data-theme] #archives #rawSessionDetail[aria-busy="true"]::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;z-index:5;background:linear-gradient(90deg,transparent,var(--accent),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:jdSweep 1.1s ease-in-out infinite}
 html[data-theme] #archives #rawSessionDetail{position:relative}
 @keyframes jdSweep{from{background-position:-40% 0}to{background-position:140% 0}}
 
@@ -201,7 +202,7 @@ html[data-theme] #archives .raw-progress-spin{width:12px;height:12px;border-radi
 html[data-theme] #archives .raw-progress-step{padding:10px 0;border-top:1px solid var(--line-soft)}
 html[data-theme] #archives .raw-progress-step small{display:block;margin-bottom:4px;font-size:11px;color:var(--muted)}
 html[data-theme] #archives .raw-progress-step .md-body{font-size:13px;color:var(--text-2)}
-@media (prefers-reduced-motion:reduce){html[data-theme] #archives #rawSessionList.is-refreshing::before,html[data-theme] #archives #rawSessionDetail[aria-busy="true"]::before,html[data-theme] #archives .raw-progress-spin{animation:none}}
+@media (prefers-reduced-motion:reduce){html[data-theme] #archives #rawSessionList:is(.is-refreshing,.is-syncing)::before,html[data-theme] #archives #rawSessionDetail[aria-busy="true"]::before,html[data-theme] #archives .raw-progress-spin{animation:none}}
 html[data-theme] #archives #rawSessionDetail .raw-conversation .md-body pre.md-code{margin:.6em 0 1em!important;padding:12px 14px!important;border:1px solid var(--line-soft)!important;border-radius:10px!important;background:color-mix(in srgb,var(--surface-2) 85%,var(--bg))!important;white-space:pre;overflow-x:auto}
 
 /* ---------- B2 · Phase 2：相关项目与工具 / 已有更新版本 / 最新状态徽标 ---------- */
@@ -253,3 +254,46 @@ html[data-theme] #archives #rawSessionDetail{container-type:inline-size}
 html[data-theme] #access#access#access .client-permission-panel[data-tone="warn"] .client-permission-head span{display:inline-flex;align-items:center;gap:7px;width:max-content;margin-bottom:8px;padding:3px 10px 3px 8px;border-radius:999px;font-size:12px;font-weight:600;color:var(--st-warn-ink,var(--warn));background:color-mix(in srgb,var(--st-warn,var(--warn)) 12%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--st-warn,var(--warn)) 28%,transparent)}
 html[data-theme] #access#access#access .client-permission-panel[data-tone="warn"] .client-permission-head span::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--st-warn,var(--warn))}
 html[data-theme] #access#access#access .client-permission-panel[data-tone="warn"] .client-daily-status{border-left:3px solid color-mix(in srgb,var(--st-warn,var(--warn)) 55%,transparent)}
+/* ---------- B2-r3 · 首页顶栏：一行收齐 ----------
+   左：全局搜索（首页专属）；右：外观切换 + 运行状态。三件控件统一 40px 高、12px 圆角、同一套底色描边，
+   顶栏左右边缘与下方问候、表盘对齐；子页面沿用同样的控件尺寸，切页时右上角不跳。 */
+html[data-theme] body main>.topbar{gap:10px}
+html[data-theme] body main>.topbar .home-search{display:none}
+html[data-theme] body.studio-home-active main>.topbar{justify-content:flex-start!important;align-items:center}
+html[data-theme] body.studio-home-active main>.topbar .home-search{display:flex;align-items:center;gap:10px;flex:1 1 auto;min-width:0;max-width:480px;height:40px;margin:0 auto 0 0;padding:0 8px 0 12px;border:1px solid var(--card-line,var(--line));border-radius:12px;background:var(--card);color:var(--muted);font:inherit;font-size:13.5px;cursor:pointer;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);transition:border-color .2s,box-shadow .2s,color .2s}
+html[data-theme] body.studio-home-active main>.topbar .home-search .ic{flex:none;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+html[data-theme] body.studio-home-active main>.topbar .home-search .ic .du{opacity:.1;fill:currentColor;stroke:none}
+html[data-theme] body.studio-home-active main>.topbar .home-search .txt{flex:1;min-width:0;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html[data-theme] body.studio-home-active main>.topbar .home-search .keys{display:flex;gap:3px;flex:none}
+html[data-theme] body.studio-home-active main>.topbar .home-search kbd{min-width:22px;height:22px;padding:0 6px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;background:var(--surface-2,transparent);color:var(--muted);font:500 11px/1 var(--mono,ui-monospace,monospace)}
+html[data-theme] body.studio-home-active main>.topbar .home-search:hover{color:var(--text);border-color:color-mix(in srgb,var(--accent) 38%,var(--line))}
+html[data-theme] body.studio-home-active main>.topbar .home-search:focus-visible{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+html[data-theme] body main>.topbar .theme-mode{margin-left:auto;flex:none}
+html[data-theme] body.studio-home-active main>.topbar .theme-mode{margin-left:0}
+html[data-theme] body main>.topbar .tm-seg{height:40px;box-sizing:border-box;align-items:center;gap:2px;padding:3px;border:1px solid var(--card-line,var(--line));border-radius:12px;background:var(--card);box-shadow:none}
+html[data-theme] body main>.topbar .tm-seg button{min-height:32px;height:32px;padding:0 11px;border-radius:9px;font-size:13px}
+html[data-theme] body main>.topbar .system-status{height:40px;box-sizing:border-box;flex:none;display:flex;align-items:center;gap:8px;max-width:none;margin:0;padding:0 14px 0 12px!important;border:1px solid var(--card-line,var(--line))!important;border-radius:12px!important;background:var(--card)!important;box-shadow:none!important}
+html[data-theme] body main>.topbar .system-status>div{display:flex;align-items:center;min-width:0}
+html[data-theme] body main>.topbar .system-status small{display:none!important}
+html[data-theme] body main>.topbar .system-status b{font-size:13px;font-weight:600;line-height:1;white-space:nowrap}
+html[data-theme] body main>.topbar .system-status .pulse-dot{width:7px;height:7px;flex:none}
+html[data-theme="mist"] body main>.topbar :is(.home-search,.tm-seg,.system-status){box-shadow:inset 0 1px 0 rgba(255,255,255,.75),0 6px 18px -14px rgba(28,32,48,.35)!important}
+html[data-theme="dark"] body main>.topbar :is(.home-search,.tm-seg,.system-status){box-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 8px 22px -16px #000!important}
+html[data-theme] body.studio-home-active main>.topbar .home-search:focus-visible{outline:none;border-color:var(--accent)!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)!important}
+/* 问候行：左边日期 + 问候，右边状态提示，底边对齐 */
+html[data-theme] .studio-home.twin .sh-top{display:flex;flex-direction:row!important;flex-wrap:wrap;align-items:flex-end!important;justify-content:space-between;gap:10px 24px;min-width:0}
+html[data-theme] .studio-home.twin .sh-hello{flex:1 1 300px;min-width:min(100%,300px);text-align:left}
+/* 顶栏控件的上沿与左侧悬浮侧栏的上沿对齐（桌面宽度） */
+@media (min-width:769px){html[data-theme]{--topbar-home-h:80px}}
+html[data-theme] .studio-home.twin .sh-status{flex:0 1 auto;min-width:0;min-height:32px;margin:0!important;padding-bottom:3px}
+html[data-theme] .studio-home.twin .sh-status .next-ok{padding:6px 12px;border:1px solid var(--line-soft,var(--line));border-radius:999px;background:color-mix(in srgb,var(--card) 70%,transparent)}
+/* 全新安装还没有任何快照时：中心数字位置放一条柔和的呼吸条，不再显示横杠 */
+.studio-home .core-value.is-wait{display:block;width:clamp(72px,9cqw,120px);height:clamp(22px,3cqw,34px);margin:6px auto;border-radius:999px;background:linear-gradient(90deg,color-mix(in srgb,var(--text) 6%,transparent),color-mix(in srgb,var(--text) 14%,transparent),color-mix(in srgb,var(--text) 6%,transparent));background-size:200% 100%;animation:jdWait 1.6s ease-in-out infinite}
+@keyframes jdWait{0%{background-position:100% 0}100%{background-position:-100% 0}}
+@media (prefers-reduced-motion:reduce){.studio-home .core-value.is-wait{animation:none}}
+/* 窄屏：外观切换只留图标，搜索框吃满剩余宽度；再窄时运行状态只留指示灯 */
+@media (max-width:1100px){html[data-theme] body.studio-home-active main>.topbar .home-search .keys{display:none}}
+@media (max-width:900px){html[data-theme] body main>.topbar .tm-seg button span{display:none}html[data-theme] body main>.topbar .tm-seg button{padding:0 9px}html[data-theme] body.studio-home-active main>.topbar .home-search{max-width:none}}
+@media (max-width:640px){html[data-theme] body main>.topbar .system-status{gap:0;padding:0 12px!important}html[data-theme] body main>.topbar .system-status b{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}html[data-theme] .studio-home.twin .sh-status{flex-basis:100%}}
+/* B2-r3：本机自动保存的局部提示——灰色小字，不用警示色 */
+html[data-theme] .local-chat-issue.is-soft{color:var(--muted)!important;font-size:12.5px;padding:6px 10px;border-radius:9px;background:color-mix(in srgb,var(--text) 4%,transparent)}

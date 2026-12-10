@@ -368,7 +368,7 @@ function renderProtection(){
   bindProtectionForms();
 }
 function resetExpiredView(){const labels={reader:'从左侧选择资料查看正文。',fileList:'正在重新读取资料…',results:'输入关键词搜索资料。',rawSessionDetail:'选择一段对话查看档案。',knowledgeObjectDialogBody:'请重新打开资料。'};for(const [id,label] of Object.entries(labels)){const node=$('#'+id);if(node?.textContent==='访问会话已结束，请重新确认身份')node.textContent=label}}
-function clearProtectedView(){knowledgeReadSequence++;invalidateGet();copyRegistry.clear();knowledgeObjectState=null;knowledgeObjectPreview=null;knowledgeObjectJob=null;memoryDocs=null;memoryCandidates=[];rawSessionView=null;for(const page of [...pageControllers.keys()])if(!['protection-session','health'].includes(page))abortPageRequests(page);for(const id of ['reader','fileList','results','rawSessionDetail','knowledgeObjectDialogBody']){const node=$('#'+id);if(node)node.textContent='访问会话已结束，请重新确认身份';}$('#knowledgeObjectDialog')?.close();}
+function clearProtectedView(){knowledgeReadSequence++;invalidateGet();copyRegistry.clear();archiveListCache.clear();archiveSourcesMemo=null;knowledgeObjectState=null;knowledgeObjectPreview=null;knowledgeObjectJob=null;memoryDocs=null;memoryCandidates=[];rawSessionView=null;for(const page of [...pageControllers.keys()])if(!['protection-session','health'].includes(page))abortPageRequests(page);for(const id of ['reader','fileList','results','rawSessionDetail','knowledgeObjectDialogBody']){const node=$('#'+id);if(node)node.textContent='访问会话已结束，请重新确认身份';}$('#knowledgeObjectDialog')?.close();}
 /* B2：保护状态 20 秒核对一次就够；窗口回到前台、或 apiPost 发现令牌过期时会立即刷新 */
 setInterval(()=>{if(!document.hidden&&!protectionBusy)loadProtectionStatus({quiet:true})},20000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!protectionBusy)loadProtectionStatus({quiet:true})});
@@ -730,14 +730,13 @@ async function openCursorCollection(){
 /* 来源条两端：还有内容可滚时才显示渐隐边，滚到头就收起 */
 function syncChipEdges(el){const max=el.scrollWidth-el.clientWidth;el.classList.toggle('fade-start',el.scrollLeft>4);el.classList.toggle('fade-end',max-el.scrollLeft>4)}
 addEventListener('resize',()=>{const chips=document.querySelector('#archives .arc-chips');if(chips)syncChipEdges(chips)},{passive:true});
-async function loadArchiveProgress(options={}){
-  const host=$('#archiveProgress');if(!host)return;clearTimeout(archiveProgressTimer);
-  if(document.hidden&&host.dataset.renderSig){if(activePage==='archives')archiveProgressTimer=setTimeout(loadArchiveProgress,60000);return}
-  try{
-    /* 手动刷新带 refresh=1，绕过后端短缓存；顺带让共享连接状态也强制核对一次，四个页面同时更新 */
-    const manual=options?.manual===true;if(manual)window.jieduAiState?.refresh({force:true});else if(window.jieduAiState&&!window.jieduAiState.ready)window.jieduAiState.refresh();
-    const status=await api('/api/local-sources/status?t='+Date.now()+(manual?'&refresh=1':''),{ttl:0,force:true});
-    if(activePage!=='archives')return;
+/* B2-r3：聊天记录页零等待——来源条与对话列表的会话内缓存（外加一份很小的首屏缓存放在 localStorage，重启后第一屏也不用等） */
+const ARCHIVE_SOURCES_KEY='jiedu.archives.sources.v1',ARCHIVE_FIRST_LIST_KEY='jiedu.archives.firstList.v1',ARCHIVE_SNAP_MAX_AGE=24*3600*1000;
+let archiveSourcesMemo=null,archiveProgressDeferTimer=0,archiveProgressSequence=0;
+const archiveSnapWsId=()=>workspaceRuntime?.workspace_id||knowledgeObjectState?.workspace_id||'';
+function archiveSourcesCached(){if(archiveSourcesMemo)return archiveSourcesMemo;try{const c=JSON.parse(localStorage.getItem(ARCHIVE_SOURCES_KEY)||'null'),ws=archiveSnapWsId();if(c?.status?.sources&&Date.now()-Number(c.at||0)<=ARCHIVE_SNAP_MAX_AGE&&(!ws||!c.ws||c.ws===ws))return archiveSourcesMemo=c.status}catch(e){}return null}
+function archiveSourcesRemember(status){archiveSourcesMemo=status;try{localStorage.setItem(ARCHIVE_SOURCES_KEY,JSON.stringify({at:Date.now(),ws:archiveSnapWsId(),status:{generated_at:status.generated_at,hidden_client_types:status.hidden_client_types,sources:(status.sources||[]).map(({id,source_id,participating,configured,enabled,paused,detected,source_detected,readable,last_error,issue_severity,unified_status,unified_label,unified_hint,live,history})=>({id,source_id,participating,configured,enabled,paused,detected,source_detected,readable,last_error,issue_severity,unified_status,unified_label,unified_hint,live:live&&{status:live.status,last_message_at:live.last_message_at,saved_messages:live.saved_messages},history:history&&{status:history.status,archived:history.archived,by_source:(history.by_source||[]).map(r=>({archived:r.archived}))}}))}}))}catch(e){}}
+function paintArchiveProgress(host,status){
     hiddenClientTypes=new Set(status.hidden_client_types||[]);
     const names=ARCHIVE_SOURCE_NAMES;
     const order=['codex','hermes','cursor','dsh','claude','workbuddy','opencode','zcode','doubao','kimi','antigravity'];
@@ -756,7 +755,8 @@ async function loadArchiveProgress(options={}){
     /* 数据没变就不重建：只更新刷新按钮上的时间；用户正在点按时也先不重绘，下一轮再说，避免吞点击 */
     const renderSig=html.replace(/title="刷新 · 状态更新于 [^"]*"/,'');const refreshTitle='刷新 · 状态更新于 '+formatTime(status.generated_at);
     if(host.dataset.renderSig===renderSig&&host.querySelector('#refreshArchiveProgress')){host.querySelector('#refreshArchiveProgress').title=refreshTitle;return}
-    if(host.dataset.renderSig&&window.jieduUserBusy?.(host))return;
+    if(host.dataset.renderSig&&window.jieduUserBusy?.(host)){clearTimeout(archiveProgressDeferTimer);archiveProgressDeferTimer=setTimeout(()=>{if(activePage==='archives'&&archiveSourcesMemo)paintArchiveProgress(host,archiveSourcesMemo)},750);return}
+    clearTimeout(archiveProgressDeferTimer);
     const keepScroll=host.querySelector('.arc-chips')?.scrollLeft||0;
     host.dataset.renderSig=renderSig;host.innerHTML=html;
     const chips=host.querySelector('.arc-chips');if(chips){chips.scrollLeft=keepScroll;syncChipEdges(chips);chips.addEventListener('scroll',()=>syncChipEdges(chips),{passive:true});
@@ -776,10 +776,23 @@ async function loadArchiveProgress(options={}){
         switchPage('troubleshooting');window.jieduDiag?.select(id);
       }else{switchPage('access');setTimeout(()=>document.getElementById('local-chat-'+id)?.scrollIntoView({behavior:'smooth',block:'center'}),0)}
     });
-  }catch(error){if(!isRequestCancelled(error)){host.dataset.renderSig='';host.innerHTML='<div class="arc-sources arc-error"><p role="status">暂时读不到聊天来源的情况，已保存的聊天不受影响。</p><button id="refreshArchiveProgress" type="button" class="copy-button">重试</button></div>';host.querySelector('#refreshArchiveProgress')?.addEventListener('click',()=>loadArchiveProgress({manual:true}))}}
+}
+async function loadArchiveProgress(options={}){
+  const host=$('#archiveProgress');if(!host)return;clearTimeout(archiveProgressTimer);
+  if(document.hidden&&host.dataset.renderSig){if(activePage==='archives')archiveProgressTimer=setTimeout(loadArchiveProgress,60000);return}
+  const sequence=++archiveProgressSequence;
+  try{
+    /* 手动刷新带 refresh=1，绕过后端短缓存；顺带让共享连接状态也强制核对一次，四个页面同时更新 */
+    const manual=options?.manual===true;if(manual)window.jieduAiState?.refresh({force:true});else if(window.jieduAiState&&!window.jieduAiState.ready)window.jieduAiState.refresh();
+    /* B2-r3：来源条先用上一次的结果（本次会话内存，或上次打开时存下的首屏缓存）立刻画出来，再静默对一遍新数据 */
+    if(!host.dataset.renderSig){const cached=archiveSourcesCached();if(cached)paintArchiveProgress(host,cached)}
+    const status=await api('/api/local-sources/status?t='+Date.now()+(manual?'&refresh=1':''),{ttl:0,force:true});
+    if(sequence!==archiveProgressSequence||activePage!=='archives')return;
+    archiveSourcesRemember(status);paintArchiveProgress(host,status);
+  }catch(error){if(sequence!==archiveProgressSequence)return;if(!isRequestCancelled(error)&&!host.dataset.renderSig){host.innerHTML='<div class="arc-sources arc-error"><p role="status">暂时读不到聊天来源的情况，已保存的聊天不受影响。</p><button id="refreshArchiveProgress" type="button" class="copy-button">重试</button></div>';host.querySelector('#refreshArchiveProgress')?.addEventListener('click',()=>loadArchiveProgress({manual:true}))}}
   finally{clearTimeout(archiveProgressTimer);if(activePage==='archives')archiveProgressTimer=setTimeout(loadArchiveProgress,document.hidden?60000:18000)}
 }
-async function loadArchivesHub(){const list=$('#rawSessionList');if(list&&!list.children.length)list.innerHTML=loadingState('正在读取聊天记录…');try{const visibility=await api('/api/client-access/visibility?t='+Date.now(),{ttl:0,force:true});hiddenClientTypes=new Set(visibility.hidden_client_types||[]);await Promise.all([loadRawSessions(),loadArchiveProgress()])}catch(e){if(isRequestCancelled(e))return;if(e.name==='AbortError')return;if(list){list.innerHTML=errorState(isIdentityError(e)?'本机读取身份失效':'聊天记录暂时无法读取',e);list.querySelector('[data-async-retry]')?.addEventListener('click',loadArchivesHub)}showToast(protectionMessage(e,'聊天记录读取失败'))}}
+async function loadArchivesHub(){const list=$('#rawSessionList'),bar=$('#archiveProgress');if(bar&&!bar.dataset.renderSig){const c=archiveSourcesCached();if(c)paintArchiveProgress(bar,c)}if(list&&!list.children.length){const key=archiveListKey(),cached=archiveCachedList(key);if(cached){renderRawSessionList(list,cached,key);list.classList.add('is-syncing')}else list.innerHTML=loadingState('正在读取聊天记录…')}try{const visibility=await api('/api/client-access/visibility?t='+Date.now(),{ttl:0,force:true});hiddenClientTypes=new Set(visibility.hidden_client_types||[]);await Promise.all([loadRawSessions(),loadArchiveProgress()])}catch(e){if(isRequestCancelled(e))return;if(e.name==='AbortError')return;if(list){list.classList.remove('is-syncing','is-refreshing');list.setAttribute('aria-busy','false');if(!list.dataset.listSig){list.dataset.listSig='';list.dataset.listKey='';list.innerHTML=errorState(isIdentityError(e)?'本机读取身份失效':'聊天记录暂时无法读取',e);list.querySelector('[data-async-retry]')?.addEventListener('click',loadArchivesHub)}}showToast(protectionMessage(e,'聊天记录读取失败'))}}
 let clientConfigPreview=null,clientConfigSequence=0,clientAccessLoadSequence=0;
 let localAIState=null;
 let weightCurrentSession=null;
@@ -851,10 +864,10 @@ function renderMemoryStatus(){
 function rawRoleLabel(role,client){const r=String(role||'').toLowerCase();if(r==='user')return '你';if(r==='system')return '系统通知';if(r==='tool')return '工具';if(r==='assistant'){const c=String(client||'').toLowerCase();return c==='hermes'?'Hermes':c==='codex'?'Codex':c.includes('chatgpt')?'ChatGPT':c==='claude'?'Claude':c?archiveSourceName(c):'AI'}return String(role||'消息')}
 function archiveTitleOnly(x){const t=String(x.display_title||x.session_title||'').trim();return t||formatTime(x.started_at)}
 function archiveDisplayName(x){const raw=String(x.client||x.source||'Local').toLowerCase(),client=raw==='hermes'?'Hermes':raw==='codex'?'Codex':raw.includes('chatgpt')?'ChatGPT':'本地';const title=String(x.display_title||x.session_title||'').trim();return title?`${client}/${title}`:`${client}/${formatTime(x.started_at)}`}
-async function openRawSessionWithState(id,node,before=null,includeAttachments=false){
+async function openRawSessionWithState(id,node,before=null,includeAttachments=false,{quiet=false}={}){
   const sequence=++archiveDetailSequence,host=$('#rawSessionDetail');abortPageRequests('archive-detail');rawSessionView=null;
   $$('[data-raw-session]').forEach(x=>x.classList.toggle('active',x.dataset.rawSession===id));
-  if(host){host.setAttribute('aria-busy','true');host.innerHTML=loadingState('正在读取：'+(node?.querySelector('b')?.textContent||'所选对话'))}
+  if(host){host.setAttribute('aria-busy','true');if(!quiet||!host.querySelector('.raw-conversation'))host.innerHTML=loadingState('正在读取：'+(node?.querySelector('b')?.textContent||'所选对话'))}
   try{await openRawSessionPage(id,node,before,includeAttachments,sequence)}catch(error){if(isRequestCancelled(error))return;
     if(sequence!==archiveDetailSequence)return;
     if(host){host.innerHTML=errorState('对话内容读取失败',error);host.querySelector('[data-async-retry]')?.addEventListener('click',()=>openRawSessionWithState(id,node,before,includeAttachments))}
@@ -862,23 +875,46 @@ async function openRawSessionWithState(id,node,before=null,includeAttachments=fa
 }
 
 const archiveListState={offset:0,limit:25,client:'all',status:'all',query:''};let archiveSearchTimer=null;
+const archiveListCache=new Map();
+const archiveListKey=()=>{const v=archiveListState;return JSON.stringify([v.client,v.status,v.query,v.offset,v.limit])};
+const archiveDefaultView=()=>{const v=archiveListState;return v.client==='all'&&v.status==='all'&&!v.query&&v.offset===0};
+function archiveCachedList(key){if(archiveListCache.has(key))return archiveListCache.get(key);if(archiveDefaultView()){try{const c=JSON.parse(localStorage.getItem(ARCHIVE_FIRST_LIST_KEY)||'null'),ws=archiveSnapWsId();if(c?.key===key&&c.data?.items&&Date.now()-Number(c.at||0)<=ARCHIVE_SNAP_MAX_AGE&&(!ws||!c.ws||c.ws===ws))return c.data}catch(e){}}return null}
+function archiveRememberList(key,data){archiveListCache.delete(key);archiveListCache.set(key,data);if(archiveListCache.size>24)archiveListCache.delete(archiveListCache.keys().next().value);
+  if(archiveDefaultView()){try{localStorage.setItem(ARCHIVE_FIRST_LIST_KEY,JSON.stringify({key,at:Date.now(),ws:archiveSnapWsId(),data:{items:(data.items||[]).map(({session_id,source_session_id,display_title,session_title,client,source,updated_at,started_at,message_count})=>({session_id,source_session_id,display_title,session_title,client,source,updated_at,started_at,message_count})),total:data.total,has_more:data.has_more}}))}catch(e){}}}
+const archiveRowSig=row=>row?[row.updated_at,row.message_count].join('|'):'',archiveSeenRows=new Map();
+/* 有缓存：立刻原样显示，顶部只走一条很细的后台更新线（不变暗、照常可点）；没有缓存但有旧列表（切到没看过的来源）：旧列表轻微变淡；什么都没有才放骨架屏。
+   新数据和正在显示的一模一样就不动 DOM；变了才平滑替换。 */
 async function loadRawSessions(){
   const selected=rawSessionView;
-  const sequence=++archiveListSequence,host=$('#rawSessionList'),previous=host?.innerHTML||'';
-  if(host){host.setAttribute('aria-busy','true');if(!previous)host.innerHTML=loadingState('正在读取聊天记录…');else host.classList.add('is-refreshing')}
+  const sequence=++archiveListSequence,host=$('#rawSessionList'),key=archiveListKey(),cached=archiveCachedList(key);
+  if(host){host.setAttribute('aria-busy','true');host.classList.remove('is-refreshing','is-syncing');
+    if(cached){renderRawSessionList(host,cached,key);host.classList.add('is-syncing')}
+    else if(host.dataset.listSig)host.classList.add('is-refreshing');
+    else host.innerHTML=loadingState('正在读取聊天记录…')}
   const params=new URLSearchParams({offset:String(archiveListState.offset),limit:String(archiveListState.limit),client:archiveListState.client,status:archiveListState.status,query:archiveListState.query,t:String(Date.now())});
   try{
     const data=await api('/api/session-archives?'+params.toString(),{ttl:0,force:true});if(sequence!==archiveListSequence||activePage!=='archives')return;
+    archiveRememberList(key,data);
+    renderRawSessionList(host,data,key);
+    /* 只有正在看的这场对话本身有新消息时才刷新右侧，并且是静默刷新（保留原内容，顶部一条细线），不再每次回到页面都重播骨架屏 */
+    const rows=data.items||[],current=selected?rows.find(row=>row.session_id===selected.id||row.source_session_id===selected.id):null,seenBefore=current?archiveSeenRows.get(current.session_id):undefined;
+    rows.forEach(row=>archiveSeenRows.set(row.session_id,archiveRowSig(row)));
+    if(current&&rawSessionView===selected&&sequence===archiveListSequence&&seenBefore!==undefined&&seenBefore!==archiveRowSig(current)){const detail=$('#rawSessionDetail'),scroll=detail?.scrollTop||0;openRawSessionWithState(current.session_id,null,selected.before??null,selected.includeAttachments||false,{quiet:true}).then(()=>{if(detail&&rawSessionView?.id===current.session_id)detail.scrollTop=scroll})}
+  }catch(error){if(isRequestCancelled(error))return;if(sequence!==archiveListSequence||error.name==='AbortError')return;if(host&&!host.dataset.listSig){host.dataset.listSig='';host.dataset.listKey='';host.innerHTML=errorState('对话列表读取失败',error);host.querySelector('[data-async-retry]')?.addEventListener('click',loadRawSessions)}else if(host){showToast('对话列表暂时没刷新成功，先显示上次的内容')}}finally{if(sequence===archiveListSequence){host?.setAttribute('aria-busy','false');host?.classList.remove('is-refreshing','is-syncing')}}
+}
+function renderRawSessionList(host,data,key){
     const rows=data.items||[],controls=`<div class="archive-list-controls"><label class="archive-query-field"><span>搜索对话</span><input id="archiveQuery" type="search" value="${esc(archiveListState.query)}" placeholder="搜索标题或会话编号"></label><label class="archive-filter-field"><span>来源</span><select id="archiveClientFilter"><option value="all">全部来源</option><option value="codex">Codex</option><option value="chatgpt">ChatGPT Web</option><option value="hermes">Hermes</option><option value="dsh">DSH</option><option value="claude">Claude</option><option value="cursor">Cursor</option><option value="workbuddy">WorkBuddy</option><option value="opencode">OpenCode</option><option value="zcode">ZCode</option><option value="doubao">豆包</option>${hiddenClientTypes.has('kimi')?'':'<option value="kimi">Kimi Work</option>'}${hiddenClientTypes.has('antigravity')?'':'<option value="antigravity">Antigravity</option>'}</select></label><label class="archive-filter-field"><span>状态</span><select id="archiveStatusFilter"><option value="all">全部状态</option><option value="complete">已保存</option><option value="attention">需处理</option></select></label><span class="archive-result-count">${data.total||0} 个会话</span></div>`;
     const items=rows.map(x=>`<button type="button" data-raw-session="${esc(x.session_id)}" title="打开 ${esc(archiveDisplayName(x))}" aria-label="打开会话 ${esc(archiveDisplayName(x))}"><b>${esc(archiveTitleOnly(x))}</b><small>${esc(archiveSourceName(x.client))} · ${esc(formatTime(x.updated_at||x.started_at))}</small><span class="archive-message-count">${Number(x.message_count||0).toLocaleString('zh-CN')} 条</span></button>`).join('')||'<div class="memory-test-empty"><span>没有找到会话</span><p>换个关键词或来源试试</p></div>';
     const start=data.total?archiveListState.offset+1:0,pages=`<div class="archive-list-pages"><button id="archivePrev" type="button" class="copy-button" ${archiveListState.offset===0?'disabled':''}>上一页</button><span>${start}–${Math.min(archiveListState.offset+archiveListState.limit,data.total||0)} / ${data.total||0}</span><button id="archiveNext" type="button" class="copy-button" ${data.has_more?'':'disabled'}>下一页</button></div>`;
-    const priorScroll=host.querySelector('.archive-session-items')?.scrollTop||0,priorFocus=host.contains(document.activeElement)?document.activeElement.id:'',priorSelection=priorFocus==='archiveQuery'?[document.activeElement.selectionStart,document.activeElement.selectionEnd]:null;
-    host.innerHTML=controls+'<div class="archive-session-items">'+items+'</div>'+pages;$('#archiveClientFilter').value=archiveListState.client;$('#archiveStatusFilter').value=archiveListState.status;host.querySelector('.archive-session-items').scrollTop=priorScroll;if(priorFocus){const focus=document.getElementById(priorFocus);focus?.focus({preventScroll:true});if(priorSelection&&focus?.type==='search'){try{focus.setSelectionRange(...priorSelection)}catch{}}}
+    const sig=controls+'<div class="archive-session-items">'+items+'</div>'+pages;
+    if(host.dataset.listSig===sig&&host.dataset.listKey===key)return false;
+    const priorScroll=host.dataset.listKey===key?host.querySelector('.archive-session-items')?.scrollTop||0:0,priorFocus=host.contains(document.activeElement)?document.activeElement.id:'',priorSelection=priorFocus==='archiveQuery'?[document.activeElement.selectionStart,document.activeElement.selectionEnd]:null;
+    host.innerHTML=sig;host.dataset.listSig=sig;host.dataset.listKey=key;$('#archiveClientFilter').value=archiveListState.client;$('#archiveStatusFilter').value=archiveListState.status;host.querySelector('.archive-session-items').scrollTop=priorScroll;if(priorFocus){const focus=document.getElementById(priorFocus);focus?.focus({preventScroll:true});if(priorSelection&&focus?.type==='search'){try{focus.setSelectionRange(...priorSelection)}catch{}}}
     $('#archiveQuery').oninput=e=>{clearTimeout(archiveSearchTimer);archiveSearchTimer=setTimeout(()=>{archiveListState.query=e.target.value.trim();archiveListState.offset=0;loadRawSessions()},250)};
     $('#archiveClientFilter').onchange=e=>{archiveListState.client=e.target.value;archiveListState.offset=0;syncArchiveChips(archiveListState.client);loadRawSessions()};$('#archiveStatusFilter').onchange=e=>{archiveListState.status=e.target.value;archiveListState.offset=0;loadRawSessions()};
     $('#archivePrev').onclick=()=>{archiveListState.offset=Math.max(0,archiveListState.offset-archiveListState.limit);loadRawSessions()};$('#archiveNext').onclick=()=>{archiveListState.offset+=archiveListState.limit;loadRawSessions()};$$('[data-raw-session]').forEach(b=>b.onclick=()=>openRawSessionWithState(b.dataset.rawSession,b));
-    if(selected&&rawSessionView===selected&&sequence===archiveListSequence){const current=rows.find(row=>row.session_id===selected.id||row.source_session_id===selected.id),id=current?.session_id||selected.id,detail=$('#rawSessionDetail'),scroll=detail?.scrollTop||0;await openRawSessionWithState(id,null,selected.before??null,selected.includeAttachments||false);if(detail&&rawSessionView?.id===id)detail.scrollTop=scroll}
-  }catch(error){if(isRequestCancelled(error))return;if(sequence!==archiveListSequence||error.name==='AbortError')return;if(host){host.innerHTML=errorState('对话列表读取失败',error);host.querySelector('[data-async-retry]')?.addEventListener('click',loadRawSessions)}throw error}finally{if(sequence===archiveListSequence){host?.setAttribute('aria-busy','false');host?.classList.remove('is-refreshing')}}
+    const view=rawSessionView;if(view)host.querySelectorAll('[data-raw-session]').forEach(x=>x.classList.toggle('active',x.dataset.rawSession===view.id||rows.find(r=>r.session_id===x.dataset.rawSession)?.source_session_id===view.id));
+    return true;
 }
 function syncArchiveChips(id){const bar=$('#archiveProgress');if(!bar)return;bar.dataset.renderSig='';bar.querySelectorAll('.arc-chip').forEach(c=>{const b=c.querySelector('[data-archive-view]'),on=b?.dataset.archiveView===id;c.classList.toggle('is-on',on);b?.setAttribute('aria-pressed',String(on))})}
 $('#refreshCodexArchive')?.addEventListener('click',loadCodexArchiveStatus);
@@ -901,8 +937,9 @@ async function loadHermesArchiveStatus(){
   try{
     const [status,page]=await Promise.all([api('/api/session-archives/status?summary=true&t='+Date.now(),{ttl:0,force:true}),api('/api/session-archives?client=hermes&limit=100&offset=0&t='+Date.now(),{ttl:0,force:true})]);
     const adapter=status.adapter||{},lastSync=Date.parse(adapter.last_live_sync||adapter.last_sync||''),fresh=Number.isFinite(lastSync)&&Date.now()-lastSync<120000&&Date.now()>=lastSync;
-    const running=status.archive_enabled&&['watching','running'].includes(adapter.status)&&adapter.worker_alive!==false&&!adapter.last_error&&fresh;
-    const state=adapter.last_error?'异常，需检查':!status.archive_enabled||adapter.status==='paused'?'已暂停':running?'正在自动归档':'等待同步或需要检查';
+    const hardError=adapter.last_error&&!window.jieduAiState?.softIssue?.(adapter.last_error);
+    const running=status.archive_enabled&&['watching','running'].includes(adapter.status)&&adapter.worker_alive!==false&&!hardError&&fresh;
+    const state=hardError?'异常，需检查':!status.archive_enabled||adapter.status==='paused'?'已暂停':running?'正在自动归档':'等待同步或需要检查';
     const history=adapter.history||{},historyLabels={running:running?'正在导入历史':'排上队了，马上开始保存',paused:'历史导入已暂停',error:'历史导入需重试',complete:adapter.pending_projection_count?'读完了 · 还在保存中':'源扫描完成'};
     const rows=page.items||[],latest=rows[0],missing=rows.reduce((sum,row)=>sum+Number(row.missing_attachment_count||0),0);
     box.innerHTML=`<div class="knowledge-base-summary"><div><span>本机采集</span><strong>${esc(state)}</strong></div><div><span>最近同步</span><strong>${adapter.last_sync?esc(formatTime(adapter.last_sync)):'尚无记录'}</strong></div><div><span>已保存会话</span><strong>${Number(page.total||0)} 个</strong></div><div><span>最近会话</span><strong>${latest?`${Number(latest.message_count||0)} 条消息 / ${Number(latest.attachment_count||0)} 个附件`:'暂无记录'}</strong></div><div><span>不可读文件引用（含正文引用）</span><strong>${page.has_more?`至少 ${missing}`:missing} 个</strong></div><div><span>最近错误</span><strong>${esc(adapter.last_error||'无')}</strong></div></div><div class="hermes-archive-actions"><button id="showHermesSessions" type="button" class="primary">查看 Hermes 会话</button><small>这里显示的是聊天自动保存的情况；AI 读知识的连接在「连接 AI」里单独管。</small></div>`;

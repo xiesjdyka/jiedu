@@ -377,6 +377,7 @@ tests/test_hermes_session_adapter.py
 tests/test_hermes_tool_bridge.py
 tests/test_hermes_worker_recovery.py
 tests/test_history_tool_audit.py
+tests/test_hotfix_1222.py
 tests/test_import_retrieval_archive.py
 tests/test_index_consistency.py
 tests/test_index_retention.py

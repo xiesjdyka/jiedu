@@ -10,6 +10,8 @@ import hashlib
 import json
 import os
 import re
+import stat as _stat
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,6 +32,33 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+_CACHE_LOCK = threading.RLock()
+_STATE_CACHE: dict[str, tuple[tuple[int, int] | None, dict]] = {}
+_RECORDS_CACHE: dict[tuple[str, bool, bool], tuple[tuple, list[dict]]] = {}
+
+
+def _file_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        if not _stat.S_ISREG(st.st_mode):
+            return None
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _invalidate_caches(path: Path | None = None) -> None:
+    with _CACHE_LOCK:
+        if path is None:
+            _STATE_CACHE.clear()
+            _RECORDS_CACHE.clear()
+        else:
+            key = str(Path(path).resolve())
+            _STATE_CACHE.pop(key, None)
+            for k in [k for k in _RECORDS_CACHE if k[0] == key]:
+                _RECORDS_CACHE.pop(k, None)
+
+
 def _read_state(path: Path = STATE_PATH) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -38,11 +67,28 @@ def _read_state(path: Path = STATE_PATH) -> dict:
         return {"records": {}}
 
 
+def _read_state_cached(path: Path = STATE_PATH) -> tuple[tuple[int, int] | None, dict]:
+    p = Path(path)
+    key = str(p.resolve())
+    sig = _file_sig(p)
+    with _CACHE_LOCK:
+        hit = _STATE_CACHE.get(key)
+        if hit is not None and hit[0] == sig:
+            return sig, hit[1]
+    data = _read_state(p)
+    with _CACHE_LOCK:
+        if len(_STATE_CACHE) > 32:
+            _STATE_CACHE.clear()
+        _STATE_CACHE[key] = (sig, data)
+    return sig, data
+
+
 def _save_state(data: dict, path: Path = STATE_PATH) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(temp, path)
+    _invalidate_caches(path)
 
 
 def _source_and_title(path: Path, text: str) -> tuple[str, str] | None:
@@ -154,7 +200,7 @@ def scan(root: Path = ARCHIVE_ROOT, state_path: Path = STATE_PATH) -> dict:
 def status(root: Path = ARCHIVE_ROOT, state_path: Path = STATE_PATH, *, rescan: bool = True) -> dict:
     if rescan:
         return scan(root, state_path)
-    data = _read_state(state_path)
+    _, data = _read_state_cached(state_path)
     rows = sorted(
         (x for x in data.get("records", {}).values() if x.get("present", True)),
         key=lambda x: str(x.get("updated_at") or ""),
@@ -192,15 +238,29 @@ def set_status(session_id: str, value: str, state_path: Path = STATE_PATH, *, sy
 
 
 def session_records(state_path: Path = STATE_PATH, *, include_conversation=True, read_fresh=False) -> list[dict]:
-    rows = []
-    for record in _read_state(state_path).get("records", {}).values():
+    p = Path(state_path)
+    state_sig, state_data = _read_state_cached(p)
+    raw_records = state_data.get("records", {})
+    present_entries: list[tuple[dict, Path, tuple[int, int] | None]] = []
+    source_sigs: list[tuple[str, tuple[int, int] | None]] = []
+    for record in raw_records.values():
         if not record.get("present", True):
             continue
-        source_path = Path(record["source_path"])
-        # A stale scan record must not make every valid archive disappear.
-        # The source registry remains untouched; a later rescan can restore it.
-        if not source_path.is_file():
-            continue
+        src = Path(record["source_path"])
+        src_sig = _file_sig(src)
+        source_sigs.append((record["source_path"], src_sig))
+        if src_sig is not None:
+            present_entries.append((record, src, src_sig))
+
+    full_sig = (state_sig, tuple(source_sigs))
+    cache_key = (str(p.resolve()), bool(include_conversation), bool(read_fresh))
+    with _CACHE_LOCK:
+        hit = _RECORDS_CACHE.get(cache_key)
+        if hit is not None and hit[0] == full_sig:
+            return [dict(row) for row in hit[1]]
+
+    rows = []
+    for record, source_path, src_sig in present_entries:
         messages = record.get("messages", [])
         text = source_path.read_text(encoding="utf-8-sig") if include_conversation and not read_fresh else ""
         source_hash = record["source_sha256"]
@@ -237,7 +297,11 @@ def session_records(state_path: Path = STATE_PATH, *, include_conversation=True,
             "completeness": "原文母档",
             "manual_archive_status": record.get("status", "未处理"),
         })
-    return rows
+    with _CACHE_LOCK:
+        if len(_RECORDS_CACHE) > 32:
+            _RECORDS_CACHE.clear()
+        _RECORDS_CACHE[cache_key] = (full_sig, rows)
+    return [dict(row) for row in rows]
 
 
 def get_session(session_id: str, state_path: Path = STATE_PATH) -> dict | None:

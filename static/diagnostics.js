@@ -46,7 +46,10 @@
     const conn=c.sub;
     const conf=cl?S().configurationLabel(cl):lg?'有旧配置':'还没有配置';
     const inst=cl?.installation_state==='present'||src?.detected?'本机已发现':cl?.installation_state==='absent'?'本机没有找到程序':'本机没有发现';
-    const issues=(src?.source_issues||[]).length;
+    /* B2-r3：真正的问题放「需要注意」，跳过旧缓存、等稳定快照这类局部提示放「小提示」，不把这个 AI 标黄 */
+    const notes=src?(S().sourceNotes?S().sourceNotes(src):{hard:[...(src.source_issues||[]),...(src.last_error?[src.last_error]:[])],soft:[]}):{hard:[],soft:[]};
+    const issues=notes.hard.filter(x=>x!==src?.last_error).length,hardError=c.state!=='ok'&&notes.hard.includes(src?.last_error);
+    const softList=[...notes.soft,...(c.state==='ok'&&notes.hard.includes(src?.last_error)?[String(src.last_error)]:[])].filter(Boolean);
     const archive=src?(LIVE[live.status]||'暂时看不出来')+(Number(live.saved_messages)>0?` · 已保存 ${Number(live.saved_messages).toLocaleString('zh-CN')} 条消息`:'')+(live.last_message_at?` · 最近一条 ${fullTime(live.last_message_at)}`:''):'这个 AI 暂时不支持自动保存聊天';
     const act=c.state==='ok'?'查看权限':c.state==='warn'?'去处理':'去连接';
     return head+rows([
@@ -57,7 +60,8 @@
       src&&['本机聊天记录',src.readable?'可以读取':src.detected?'找到了，但读不到':'没有找到'],
       src&&['聊天自动保存',esc(archive)],
       src&&['补存以前的聊天',esc(HIST[hist.status]||'暂时看不出来')],
-      (issues||src?.last_error)&&['需要注意',esc(issues?`有 ${issues} 处记录要核对，去「聊天记录」看看`:'最近一次保存出错了，点「重新检查」再试一次')]
+      (issues||hardError)&&['需要注意',esc(issues?`有 ${issues} 处记录要核对，去「聊天记录」看看`:'最近一次保存出错了，点「重新检查」再试一次')],
+      softList.length&&['小提示',esc(softList[0]+(softList.length>1?` 等 ${softList.length} 条，不影响新聊天保存`:'（不影响新聊天保存）'))]
     ])+`<div class="dd-actions"><button type="button" class="primary" data-go-access="${k}">${act}</button></div>`}
 
   function barHtml(cards){const svc=cards[0],ais=cards.slice(1),n=g=>ais.filter(x=>x.group===g).length,tone=svc.state!=='ok'||n('warn')?'warn':'ok';

@@ -32,7 +32,8 @@
     const evidence=connection(client,legacy);
     if(kind==='antigravity'||kind==='claude')return !!client&&client.configuration_current===true&&
       (evidence.state==='ok')&&(client.connection_read_verified===true||client.read_verification_current===true);
-    if(!client)return !!legacy?.configured&&legacy.public_access_unchanged!==false;
+    /* 旧连接记录只有在程序还在、配置也还在时才算连着；卸载了软件的历史记录一律不算 */
+    if(!client)return !!legacy?.configured&&legacy.public_access_unchanged!==false&&legacy.installation_state!=='absent'&&legacy.configuration_present!==false;
     return evidence.state==='ok'||(evidence.state==='idle'&&client.configuration_current===true&&client.configuration_state!=='bundle_prepared');
   }
   function recentRead(client){return client?.read_verification_current===true&&connection(client).state==='ok'}
@@ -47,14 +48,44 @@
     const direct=unifiedFrom(client);if(direct)return direct;
     const evidence=connection(client,legacy);
     if(isConnected(client,legacy,kind))return make('connected',client?(recentRead(client)&&client.last_read_at?'最近读取成功':'连接设置正常'):'现有连接可用');
+    /* 软件已经卸载、或连接已删除的旧记录：就是未连接，不因为残留的坏配置被标成需处理 */
+    if(client&&(client.installation_state==='absent'||client.status==='revoked'))return make('disconnected',client.status==='revoked'?'这个连接已删除':'这台电脑上没找到这个软件');
     if(client&&(client.status==='configuration_failed'||BROKEN_CONFIG.has(client.configuration_state)))return make('attention',evidence.hint||'连接设置出了问题，需要重新连接');
     return make('disconnected',client?.status==='revoked'?'这个连接已删除':evidence.hint);
+  }
+  /* B2-r3：本机自动保存里的「局部提示」（跳过几条读不出的旧缓存、等来源写完再读稳定快照……）不算故障，
+     只在「本机聊天自动保存」那一栏温和地提一句；真正的保存出错才让整个工具变成需处理。 */
+  const EXPLICIT_SOFT_TEXT=/等待稳定快照|原归档保留|有来源尚未核验|仅已确认可读|其余正常消息已保留|已先跳过|部分源消息需核对|来源有改写或分叉/;
+  const FATAL_HARD_TEXT=/statecorrupterror|malformed|permissionerror|traceback|数据库损坏|无法打开数据库|崩溃|已停止/i;
+  const SOFT_TEXT=/跳过|等待|稳定|快照|旧缓存|稍后|暂缓|不完整|部分|skip|wait|snapshot|stale|pending|partial/i;
+  const SOFT_LEVEL=new Set(['info','notice','hint','note','partial','skipped','waiting','pending','debug','soft']);
+  const HARD_LEVEL=new Set(['error','critical','fatal','failed','failure','hard']);
+  const HARD_TEXT=/失败|错误|出错|拒绝|无法|损坏|被锁|权限|error|fail|denied|locked|corrupt|permission/i;
+  const issueText=x=>typeof x==='string'?x:String(x?.message||x?.detail||x?.reason||x?.summary||x?.code||'');
+  function softIssue(x){
+    if(!x)return true;
+    if(typeof x==='object'){const level=String(x.severity||x.level||x.kind||'').toLowerCase();if(SOFT_LEVEL.has(level))return true;if(HARD_LEVEL.has(level))return false}
+    const text=issueText(x);
+    if(FATAL_HARD_TEXT.test(text))return false;
+    if(EXPLICIT_SOFT_TEXT.test(text))return true;
+    return SOFT_TEXT.test(text)&&!HARD_TEXT.test(text);
+  }
+  function sourceNotes(source){
+    const issues=Array.isArray(source?.source_issues)?source.source_issues:[];
+    const hard=[],soft=[];
+    issues.forEach(x=>{if(softIssue(x)){const t=issueText(x);if(t)soft.push(t)}else hard.push(x)});
+    if(source?.last_error){
+      const errIsSoft=source.issue_severity==='soft'||(source.issue_severity!=='hard'&&softIssue(source.last_error));
+      if(errIsSoft)soft.push(issueText(source.last_error));else hard.push(source.last_error);
+    }
+    return {hard,soft:soft.filter(Boolean)};
   }
   function unifiedSource(source){
     const direct=unifiedFrom(source);if(direct)return direct;
     if(!source)return make('disconnected','还没开始自动保存');
     const participating=Boolean(source.participating??source.configured??source.enabled);
-    const broken=Boolean(source.last_error||source.readable===false||source.history?.status==='error'||source.history?.status==='failed'||source.live?.status==='error');
+    /* 只有真正的错误才算需处理：保存报错（不是局部提示）、补存或实时保存明确失败；「读不到正文」单独出现时多半是在等来源写完，不算 */
+    const broken=Boolean((source.last_error&&!softIssue(source.last_error))||source.history?.status==='error'||source.history?.status==='failed'||source.live?.status==='error');
     if(participating&&!source.paused&&broken)return make('attention','保存聊天时出了点问题');
     if(participating&&!source.paused&&source.detected!==false&&source.source_detected!==false)return make('connected','正在自动保存新聊天');
     return make('disconnected',source.paused?'已暂停保存新聊天，存好的都还在':source.detected===false||source.source_detected===false?'这台电脑上没找到它':'还没开始自动保存');
@@ -72,7 +103,10 @@
   }
   function unifiedTool(client,legacy,kind=client?.client_type||legacy?.claimed_id,src){
     const source=kind?sourceOf(kind,src):null;
-    return mergeUnified(unifiedClient(client,legacy,kind),source?unifiedSource(source):null);
+    let s=source?unifiedSource(source):null;
+    /* 程序已经卸载（旧注册记录）：本机自动保存的兜底推算不能把它抬成已连接；后端明确给出的统一状态照用 */
+    if(s&&s.status==='connected'&&!unifiedFrom(source)&&(client?.installation_state==='absent'||source.detected===false||source.source_detected===false))s=null;
+    return mergeUnified(unifiedClient(client,legacy,kind),s);
   }
   /* 后端标为需处理（unified_status）的记录照常参与；同一工具有多条时优先用没撤销的那条，只剩撤销记录时也交给统一规则判断，不再直接当成"没有" */
   const pickClient=(rows,key)=>rows.find(r=>r.client_type===key&&r.status!=='revoked')||rows.find(r=>r.client_type===key&&r.unified_status)||rows.find(r=>r.client_type===key)||null;
@@ -191,5 +225,5 @@
   if(typeof document!=='undefined'&&document.addEventListener)document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
   /* 故障排查「重新检查」：服务健康 + 连接状态 + 本机来源一起拉一遍 */
   function refreshAll(){return Promise.all([checkHealth(),refresh({force:true})]).then(()=>list)}
-  window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,unifiedClient,unifiedSource,unifiedFrom,unifiedTool,mergeUnified,configurationLabel,signature,recentRead,derive,refresh,refreshAll,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k),toolState:(key,source)=>{const st=status||{},leg=(st.legacy||[]).find(r=>(r.configured||r.unified_status)&&r.claimed_id===key)||null;return unifiedTool(pickClient(st.registered||[],key),leg,key,source?{sources:[source]}:null)}};
+  window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,unifiedClient,unifiedSource,unifiedFrom,unifiedTool,mergeUnified,softIssue,sourceNotes,configurationLabel,signature,recentRead,derive,refresh,refreshAll,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k),toolState:(key,source)=>{const st=status||{},leg=(st.legacy||[]).find(r=>(r.configured||r.unified_status)&&r.claimed_id===key)||null;return unifiedTool(pickClient(st.registered||[],key),leg,key,source?{sources:[source]}:null)}};
 })();

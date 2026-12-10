@@ -61,20 +61,51 @@ let lastRaw=null;
    知识库状态一到（概览数据最多再等 300ms）就先画出大圆盘并摘掉 aria-busy，让开场脉冲立即放行；
    资料对象、最近动态、AI 状态这些次要区块随后补齐，只在数据真的变了时才重画。 */
 const settleWithin=(promise,ms)=>Promise.race([promise,new Promise(resolve=>setTimeout(()=>resolve(undefined),ms))]);
+/* B2-r3：首帧快照。每次拿到完整数据后，把首页用到的那一小部分（文件夹计数、概览、最近动态、AI 三态）存进 localStorage；
+   下次打开首页时同步读出来，第一帧就点亮完整大圆盘并放行开场脉冲，不再先画横杠「—」和「正在读取…」。
+   真实接口回来后按签名比对，数据没变就不重画，变了也只是在开场动画落定后静默替换。全新安装没有快照时才显示轻柔加载态。 */
+const SNAP_KEY='jiedu.home.snapshot.v1',SNAP_MAX_AGE=30*24*3600*1000;
+let snapAis=null,snapSaved='',snapWsId='';
+function trimRaw({kb,ov,objects,recent}){
+  const paths=new Set((recent?.items||[]).map(x=>x.path));
+  return {
+    kb:kb?{workspace_id:kb.workspace_id||null,connected:kb.connected,indexed:kb.indexed,markdown_count:kb.markdown_count,structure:(kb.structure||[]).filter(x=>x.kind==='folder').map(x=>({name:x.name,kind:x.kind,markdown_count:x.markdown_count}))}:null,
+    ov:ov?{chunk_count:ov.chunk_count,vector_query_ready:ov.vector_query_ready,vector_index_ready:ov.vector_index_ready,last_sync:ov.last_sync}:null,
+    objects:objects?{counts:{open:objects.counts?.open},items:(objects.items||[]).filter(x=>paths.has(x.logical_path)).map(x=>({logical_path:x.logical_path,entry_id:x.entry_id}))}:null,
+    recent:recent||null};
+}
+function saveSnapshot(raw){
+  try{
+    const S=window.jieduAiState,ais=S?.ready?S.list.map(({key,label,state,statusLabel,unified,hint,detected,order})=>({key,label,state,statusLabel,unified,hint,detected,order})):snapAis;
+    const ws=raw?.kb?.workspace_id||S?.status?.workspace_id||'';
+    const trimmed=trimRaw(raw),body=JSON.stringify({ws,raw:trimmed,ais:ais||null});if(body===snapSaved)return;snapSaved=body;snapWsId=ws;
+    localStorage.setItem(SNAP_KEY,JSON.stringify({v:1,at:Date.now(),ws,raw:trimmed,ais:ais||null}));
+  }catch(e){}
+}
+function readSnapshot(){
+  try{const s=JSON.parse(localStorage.getItem(SNAP_KEY)||'null');
+    if(!s||s.v!==1||!s.raw?.kb||Date.now()-Number(s.at||0)>SNAP_MAX_AGE)return null;
+    const curWs=window.jieduAiState?.status?.workspace_id||'';
+    if(curWs&&s.ws&&s.ws!==curWs)return null;
+    snapWsId=s.ws||'';if(Array.isArray(s.ais))snapAis=s.ais;return s.raw}catch(e){return null}
+}
 async function loadModel(onFirst){
   const pKb=getJSON('/api/knowledge-base'),pOv=getJSON('/api/overview'),pObjects=getJSON('/api/knowledge-objects'),
     pAi=Promise.resolve().then(()=>window.jieduAiState?.refresh()).catch(()=>null),pRecent=getJSON('/api/knowledge-base/recent?limit=4&days=56');
   const kb=await pKb;
   if(!kb)throw new Error('知识库状态读取失败');
+  if(kb.workspace_id&&snapWsId&&kb.workspace_id!==snapWsId){snapAis=null;snapWsId=kb.workspace_id;lastSig=''}
   if(onFirst){const ov=await settleWithin(pOv,300);onFirst({...buildModel({kb,ov:ov||null,objects:null,recent:null}),pending:true})}
   const [ov,objects,,recent]=await Promise.all([pOv,pObjects,pAi,pRecent]);
-  lastRaw={kb,ov,objects,recent};return buildModel(lastRaw);
+  lastRaw={kb,ov,objects,recent};saveSnapshot(lastRaw);return buildModel(lastRaw);
 }
 /* r39：AI 状态只从 client-state.js 取（与「连接 AI」页同一接口、同一判定） */
 function buildModel({kb,ov,objects,recent}){
   const idByPath=new Map((objects?.items||[]).map(x=>[x.logical_path,x.entry_id]));
   const cats=(kb?.structure||[]).filter(x=>x.kind==='folder'&&!/^[._]/.test(x.name)).map(x=>{const [label,hint]=FOLDER_NAMES[x.name]||[x.name.replace(/^\d+_/,''),'这个文件夹里的资料'];return {key:x.name,label,hint,count:Number(x.markdown_count)||0,kind:'cat'}});
-  const allAis=(window.jieduAiState?.list||[]).map(a=>({...a,label:AI_NAMES[a.key]||a.label,kind:'ai',count:null}));
+  /* AI 三态：共享状态还没读到时先用快照里的（首帧），读到以后一律以实时为准 */
+  const S=window.jieduAiState,snap=typeof snapAis!=='undefined'?snapAis:null;
+  const allAis=(S?.ready||!snap?(S?.list||[]):snap).map(a=>({...a,label:AI_NAMES[a.key]||a.label,kind:'ai',count:null}));
   /* r39：展示哪些、几个——与设置页共用 client-state.js 的同一规则 */
   const sel=window.jieduAiState?.homeSelection(allAis)||{shown:allAis,rest:[]},shown=sel.shown,rest=sel.rest;
   /* r40：「其余 N 个」不再一律算未接入——按里面的真实状态统计，外圈细弧按比例分色，状态点取最需要注意的那一种 */
@@ -205,8 +236,8 @@ function build(){
   host.innerHTML=`
     <div class="sh-ambient" aria-hidden="true"><i class="amb-grid"></i><i class="amb-glow a"></i><i class="amb-glow b"></i></div>
     <header class="sh-top">
-      <div class="sh-hello"><p class="sh-date" id="studioDate"></p><h2 id="studioGreeting"></h2><div class="sh-status" id="studioStatus"></div></div>
-      <button type="button" class="sh-search" id="studioSearchTrigger">${icon('search')}<span class="txt">搜索资料，或跳转到某个页面</span><span class="keys"><kbd>Ctrl</kbd><kbd>K</kbd></span></button>
+      <div class="sh-hello"><p class="sh-date" id="studioDate"></p><h2 id="studioGreeting"></h2></div>
+      <div class="sh-status" id="studioStatus"></div>
     </header>
     <div class="sh-console">
       <svg class="sh-links" id="studioLinks" aria-hidden="true"></svg><i class="sh-ruler" aria-hidden="true"></i>
@@ -217,8 +248,8 @@ function build(){
         <button type="button" class="studio-core" id="studioCore" aria-label="打开全部资料">
           <span class="core-plate" aria-hidden="true"></span>
           <span class="core-kicker" id="coreKicker">界渡</span>
-          <span class="core-value" id="coreValue">—</span>
-          <span class="core-unit" id="coreUnit"></span>
+          <span class="core-value is-wait" id="coreValue" aria-hidden="true"></span>
+          <span class="core-unit" id="coreUnit">正在打开知识库…</span>
           <span class="core-hint" id="coreHint"></span>
         </button>
       </div>
@@ -234,7 +265,7 @@ function build(){
       </div>
     </div>
     <div class="sh-pulse" id="studioPulse" aria-label="界渡实时脉搏">
-      <div class="pulse-live"><span class="beat" aria-hidden="true"><i></i><i></i></span><span class="pl-txt"><b id="pulseState">界渡运行中</b><small id="pulseSub">正在读取…</small></span></div>
+      <div class="pulse-live"><span class="beat" aria-hidden="true"><i></i><i></i></span><span class="pl-txt"><b id="pulseState">界渡运行中</b><small id="pulseSub">正在准备…</small></span></div>
       <div class="pulse-wave" id="pulseWave" role="img"><div class="pw-stage" id="pulseStage"><svg class="pw-svg" id="pulseSvg" viewBox="0 0 1000 60" preserveAspectRatio="none" aria-hidden="true"></svg><i class="pw-cursor" id="pulseCursor" aria-hidden="true"></i><i class="pw-dot" id="pulseDot" aria-hidden="true"></i><span class="pw-tip" id="pulseTip" aria-hidden="true"></span></div><div class="pw-axis"><span id="pulseFrom"></span><span id="pulseRead"></span><span>今天</span></div></div>
       <div class="pulse-actions">
         <button type="button" class="pusher primary" data-studio-go="import">${icon('import')}<span>导入资料</span></button>
@@ -243,6 +274,11 @@ function build(){
     </div>
     <section class="sh-legacy" id="studioLegacy" hidden></section>`;
   overview.prepend(host);
+  /* B2-r3：首页顶栏统一成一行——左边全局搜索，右边外观切换和运行状态，三者等高、同一套圆角和描边；
+     搜索按钮挂在页面顶栏里，只在首页显示（其他页面靠 Ctrl+K 打开同一个面板） */
+  const bar=$('.topbar');
+  if(bar&&!$('#studioSearchTrigger',bar)){const b=document.createElement('button');b.type='button';b.id='studioSearchTrigger';b.className='home-search';b.setAttribute('aria-keyshortcuts','Control+K');
+    b.innerHTML=`${icon('search')}<span class="txt">搜索资料，或跳转到某个页面</span><span class="keys" aria-hidden="true"><kbd>Ctrl</kbd><kbd>K</kbd></span>`;bar.insertBefore(b,$('.system-status',bar)||null)}
   const legacy=$('#studioLegacy'),next=$('#homeNextState'),onboarding=$('#homeOnboarding');if(next){next.hidden=true;legacy.append(next)}if(onboarding)legacy.append(onboarding);
   stage=$('#studioStage');
   $('#studioCore').addEventListener('click',()=>{if(focused)return activate(focused);switchTo('files')});
@@ -289,7 +325,7 @@ function tickClock(){const d=$('#studioDate');if(d)d.textContent=today();const n
   if(!quip||quip.slot!==slotOf(new Date().getHours()))pickQuip();
   const html=`<span class="sh-hi">${esc(greeting()+(name&&name!=='我'?'，'+name:''))}</span><span class="sh-quip${quip.egg?' egg':''}">${esc(quip.text)}</span>`;
   if(g.dataset.html!==html){g.dataset.html=html;g.innerHTML=html}}
-function setCore(c){$('#coreKicker').textContent=c.kicker;$('#coreValue').textContent=c.text??fmt(c.value);$('#coreValue').classList.toggle('is-text',c.text!=null);$('#coreUnit').textContent=c.unit||'';$('#coreHint').textContent=c.hint||''}
+function setCore(c){$('#coreKicker').textContent=c.kicker;const v=$('#coreValue');v.classList.remove('is-wait');v.removeAttribute('aria-hidden');v.textContent=c.text??fmt(c.value);$('#coreValue').classList.toggle('is-text',c.text!=null);$('#coreUnit').textContent=c.unit||'';$('#coreHint').textContent=c.hint||''}
 const coreDefault=()=>({kicker:'界渡',value:model.core.value,unit:model.core.unit,hint:'打开全部资料'});
 let focused=null;
 function focusNode(n,quiet=false){
@@ -344,6 +380,8 @@ function refresh(force=false){
     }catch(error){
       if(!model){
         host.setAttribute('aria-busy','false');
+        const cv=$('#coreValue');if(cv){cv.classList.remove('is-wait');cv.removeAttribute('aria-hidden');cv.textContent='—'}
+        const cu=$('#coreUnit');if(cu)cu.textContent='暂时无法读取知识库';
         $('#pulseState').textContent='首页数据暂时无法读取';
         $('#pulseSub').textContent='稍后将自动重试';
       }
@@ -580,7 +618,9 @@ document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLower
 
 /* ---------- 启动 ---------- */
 function start(){
-  build();buildModeSwitch();refresh(true);
+  build();buildModeSwitch();
+  const snap=readSnapshot();if(snap&&host){lastRaw=snap;apply(buildModel(snap),true)}
+  refresh(true);
   setInterval(()=>{if(!document.hidden&&$('#overview')?.classList.contains('active'))refresh()},20000);
   addEventListener('jiedu:ai-state',relive);addEventListener('jiedu:home-ai-show',relive);
   addEventListener('storage',e=>{if(e.key===AI_PICK_KEY)relive()});
