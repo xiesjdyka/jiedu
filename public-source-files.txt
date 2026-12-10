@@ -2,6 +2,7 @@
 .github/ISSUE_TEMPLATE/bug_report.md
 .github/workflows/ci.yml
 .gitignore
+CHANGELOG.md
 CONTRIBUTING.md
 LICENSE
 QUICK_START.md
@@ -58,6 +59,7 @@ docs/changes-1.2.22.md
 docs/changes-1.2.23.md
 docs/changes-20261024.md
 docs/dependencies.json
+docs/design-philosophy.md
 docs/development.md
 docs/device-access.md
 docs/history-tool-audit.md

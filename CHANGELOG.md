@@ -1,0 +1,130 @@
+# 界渡全历史真实演进编年史（CHANGELOG）
+
+> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.2.23`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
+>
+> 第二部分记录的是 `v1.1.0` 首次剥离私人资料开源之前的本地原型孵化期（`2026-07` – `2026-10`），如实标注来源于早期本地构建与开发提交留档，不冒充公开仓库早期提交。
+
+---
+
+## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.2.23`）
+
+### 里程碑六：三层网状记忆成型、全链路预热与无边框一体桌面端（2026-12-10）
+
+#### `v1.2.23` · `2026-12-10 22:00`（完整安装器）
+- **GitHub 核验**：[Release `1.2.23`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.23) · Commit [`a2099c7`](https://github.com/xiesjdyka/jiedu/commit/a2099c7) · 功能提交 [`ee8d43f`](https://github.com/xiesjdyka/jiedu/commit/ee8d43f) · [更新说明](docs/changes-1.2.23.md)
+- **无边框一体化桌面壳**：上线 Windows 10/11 全兼容无边框一体化标题栏，深浅双主题自动融入界面画布，支持启动页无闪烁衔接、标题栏拖拽、双击最大化/还原与托盘收起。
+- **连接与本机采集边界收敛**：将「仅本机采集、未连接 MCP（`local_only`）」在连接 AI、首页圆环与聊天记录中统一口径为「仅存聊天」，不再误标绿色已连接；删除连接时支持按需同步暂停活跃的本机采集器（含 Hermes 每源独立暂停与幂等防写脏保护）。
+- **异步体验与界面收口**：根除智能管家侧栏选中态双层重影与已归档对话弹窗排版冲突；全站异步卡片与列表补齐统一骨架屏占位、加载失败退出态与工作区隔离首帧快照；移除「整理知识」泛用文案中的 Codex 硬编码。
+
+#### `v1.2.22` · `2026-12-10 16:29`（程序热更新）
+- **GitHub 核验**：[Release `1.2.22`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.22) · Commit [`6db9217`](https://github.com/xiesjdyka/jiedu/commit/6db9217) · 功能提交 [`ab18077`](https://github.com/xiesjdyka/jiedu/commit/ab18077) · [更新说明](docs/changes-1.2.22.md)
+- **连接三态误判修复**：未安装软件且配置缺失的历史连接统一回归「未连接」；正常工作的 Claude / Antigravity MCP 连接不再被本机采集器非致命局部提示降级为「需处理」；自定义客户端按实例独立计算状态互不串台。
+- **全链路 SWR 预热与首帧瞬显**：首页概览、最近动态、来源状态与聊天记录列表升级为启动预热 + 过期先返旧快照并后台单飞刷新，显著降低启动与切页等待。
+- **检索预算参数对齐 & 顶栏重排**：统一 `/api/search`、MCP 与客户端接入检索的 `limit` / `candidate_budget` / `excerpt_budget` 静默夹紧规则；首页全局搜索、外观切换与运行状态收齐为同一行等高控件。
+
+#### `v1.2.21` · `2026-12-10 14:55`（完整安装器）
+- **GitHub 核验**：[Release `1.2.21`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.21) · Commit [`bd80182`](https://github.com/xiesjdyka/jiedu/commit/bd80182) · 功能提交 [`3a103f4`](https://github.com/xiesjdyka/jiedu/commit/3a103f4)
+- **Phase 2 轻量本体路由（Ontology）正式落地**：大幅扩展 `knowledge_entities.py`（+881 行），落地纯 Markdown 驱动的轻量本体编译器（实体类型、别名、`[[双链]]`、语义关系与主人指令最高优先级）；在 `retrieval.py` 实现实体路由扩展与 `superseded_by` 过期文档自动权威重定向置顶（`canonical_redirect`）。
+- **全链路提速、界面重塑与启动页升级**：同步优化多接口响应延迟、升级桌面原生启动页并新增 656 行 Phase 2 隔离回归测试（`tests/test_phase2_b_line.py`）。
+
+#### `v1.2.20` · `2026-12-10 09:13`（程序热更新）
+- **GitHub 核验**：[Release `1.2.20`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.20) · Commit [`9ea1e1e`](https://github.com/xiesjdyka/jiedu/commit/9ea1e1e) · 功能提交 [`9e2c87e`](https://github.com/xiesjdyka/jiedu/commit/9e2c87e) · [更新说明](docs/changes-1.2.20.md)
+- **知识百科「活体分层」与版本历史抽屉**：项目「当前状态（`live_state`）」置顶展示，历史演进记录（`evolution_log`）按需展开；支持逐行改动对比、查看原话依据及单步安全撤回。
+- **章节级局部更新引擎**：`writer_core.py` 支持章节级局部更新（突破 128 KiB 整文件重写限制）、双目标演进历史联动沉淀与同主题原位续并；放宽非关键授权变更导致的重复重整。
+- **高延迟优化与回归加固**：修复管家对话页欢迎光球遮挡历史消息的问题；降低高频轮询、全盘哈希校验与长对话分页卡顿；新增 740 行 Phase 1 专项测试（`tests/test_phase1_b_line.py`）。
+
+---
+
+### 里程碑五：Antigravity / Claude 深度接入、阅读流重构与更新事务归拢（2026-11-22 – 2026-12-07）
+
+| 版本 | 北京时间（UTC+8） | 交付形态 | GitHub 核验（Tag / Commit） | 核心改动说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`v1.2.19`** | `2026-12-07 23:19` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.19) · [`0dd32c4`](https://github.com/xiesjdyka/jiedu/commit/0dd32c4) | 修复 Claude 专属扩展真读后状态随近期验证过期丢失的问题，优化手动检查反馈并统一全站状态（[详情](docs/changes-1.2.19.md)） |
+| **`v1.2.18`** | `2026-12-05 20:27` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.18) · [`cbf7d26`](https://github.com/xiesjdyka/jiedu/commit/cbf7d26) | 修复旧档案目录改名后阻塞知识 Wiki 每日整理的问题（核验新路径续做）；修复 Windows 文件短暂占用致 Claude 扩展准备失败（[详情](docs/changes-1.2.18.md)） |
+| **`v1.2.17`** | `2026-12-04 21:18` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.17) · [`5550276`](https://github.com/xiesjdyka/jiedu/commit/5550276) | 「连接 AI → Claude」增加显式扩展包准备与下载入口，恢复交付时不覆写未校验包（[详情](docs/changes-1.2.17.md)） |
+| **`v1.2.16`** | `2026-12-02 14:43` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.16) · [`6e92a5f`](https://github.com/xiesjdyka/jiedu/commit/6e92a5f) | 首页、「连接 AI」与「故障排查」共用同一连接状态源；修复改其他设置致已验证 Antigravity 误报未连接（[详情](docs/changes-1.2.16.md)） |
+| **`v1.2.15`** | `2026-12-02 10:34` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.15) · [`fb782ff`](https://github.com/xiesjdyka/jiedu/commit/fb782ff) | 首页改为数据就绪且可见后播放启动脉冲；自定义 MCP 客户端支持未连接时轮换密钥与删除连接（[详情](docs/changes-1.2.15.md)） |
+| **`v1.2.14`** | `2026-11-25 01:16` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.14) · [`14f9cdf`](https://github.com/xiesjdyka/jiedu/commit/14f9cdf) | 将更新助手、事务记录与回退副本统一归拢至界渡受管维护目录（[详情](docs/changes-1.2.14.md)） |
+| **`v1.2.13`** | `2026-11-24 12:21` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.13) · [`568ed4a`](https://github.com/xiesjdyka/jiedu/commit/568ed4a) | 未连接客户端统一显示接入步骤与锁定权限预览；OpenCode 等断开后正确回归接入页（[详情](docs/changes-1.2.13.md)） |
+| **`v1.2.12`** | `2026-11-23 17:10` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.12) · [`65d045f`](https://github.com/xiesjdyka/jiedu/commit/65d045f) | 新增 **Antigravity MCP 引导提示词接入**与真实读取验证，详情内支持管理聊天采集范围（[详情](docs/changes-1.2.12.md)） |
+| **`v1.2.11`** | `2026-11-23 12:08` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.11) · [`481225d`](https://github.com/xiesjdyka/jiedu/commit/481225d) | 将 Antigravity 纳入「连接 AI」主列表，修复来源管理按钮重叠（[详情](docs/changes-1.2.11.md)） |
+| **`v1.2.10`** | `2026-11-23 11:27` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.10) · [`9ff54b0`](https://github.com/xiesjdyka/jiedu/commit/9ff54b0) | 首次上线 **Antigravity 本机聊天与本地图片只读归档**，无需 MCP 配对即可启用（[详情](docs/changes-1.2.10.md)） |
+| **`v1.2.9`** | `2026-11-22 15:22` | 完整安装器 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.9) · [`cdab16e`](https://github.com/xiesjdyka/jiedu/commit/cdab16e) | 聊天记录升级为全宽文档流；桌面窗口启动最大化、原生标题栏随主题切换、启用新版蓝紫图标（[详情](docs/changes-1.2.9.md)） |
+
+---
+
+### 里程碑四：47 轮全站前端重构正式合入 & 优雅排空更新（2026-11-14 – 2026-11-17）
+
+| 版本 | 北京时间（UTC+8） | 交付形态 | GitHub 核验（Tag / Commit） | 核心改动说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`v1.2.8`** | `2026-11-17 22:12` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.8) · [`f4c9fbc`](https://github.com/xiesjdyka/jiedu/commit/f4c9fbc) | **正式合入 47 轮视觉重构！** 全新「暖调晨雾 / 深色曜石」无界悬浮主副双盘首页与 56 天底部光波律动条；统一四态颜色与故障排查页；修复会话刷新页与首次原始档案扫描（[详情](docs/changes-1.2.8.md)） |
+| **`v1.2.7`** | `2026-11-14 15:19` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.7) · [`04ef38b`](https://github.com/xiesjdyka/jiedu/commit/04ef38b) | 引入**协作式优雅停机更新机制（`update_quiesce.py`）**：升级前暂停新任务、排空在途 HTTP/MCP/编码器作业后安全退出（[详情](docs/changes-1.2.7.md)） |
+
+---
+
+### 里程碑三：Windows 启动加固 & Claude Desktop 深度兼容（2026-11-01 – 2026-11-11）
+
+| 版本 | 北京时间（UTC+8） | 交付形态 | GitHub 核验（Tag / Commit） | 核心改动说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`v1.2.6`** | `2026-11-11 04:25` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.6) · [`bac9175`](https://github.com/xiesjdyka/jiedu/commit/bac9175) | 修复 Claude Desktop 中 Cowork / Code 模式的 MCP 协议回退失败（[详情](docs/changes-1.2.6.md)） |
+| **`v1.2.5`** | `2026-11-10 22:39` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.5) · [`dd07e96`](https://github.com/xiesjdyka/jiedu/commit/dd07e96) | 修复 Claude Desktop 扩展初始化超时，接入内置 Node 宿主消息通道转发 MCP stdio（[详情](docs/changes-1.2.5.md)） |
+| **`v1.2.4`** | `2026-11-10 10:31` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.4) · [`6d665a1`](https://github.com/xiesjdyka/jiedu/commit/6d665a1) | 完善 Claude Desktop 专属 MCPB 扩展清单核验与旧身份平滑刷新（[详情](docs/changes-1.2.4.md)） |
+| **`v1.2.3`** | `2026-11-02 20:45` | 完整安装器 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.3) · [`8f4d37c`](https://github.com/xiesjdyka/jiedu/commit/8f4d37c) | 修复部分 Windows 环境下因 Job 归属误判导致的独立启动被拒问题，引入进程出生时间、路径与启动令牌核验（[详情](docs/changes-1.2.3.md)） |
+| **`v1.2.2`** | `2026-11-01 21:05` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.2) · [`ec57fe4`](https://github.com/xiesjdyka/jiedu/commit/ec57fe4) | 管家改为按模型真实容量动态计算输出；修复 Claude IndexedDB 采集单条异常阻断问题；连接页区分当前、近期与历史读取（[详情](docs/changes-1.2.2.md)） |
+
+---
+
+### 里程碑二：多客户端生态扩张与普通用户工作流重塑（2026-10-24 – 2026-10-25）
+
+| 版本 | 北京时间（UTC+8） | 交付形态 | GitHub 核验（Tag / Commit） | 核心改动说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`v1.2.1`** | `2026-10-25 00:19` | 完整安装器 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.1) · [`64f4d6a`](https://github.com/xiesjdyka/jiedu/commit/64f4d6a) | 统一程序、原生外壳、安装器与签名清单编号体系至 `1.2.x`（[详情](docs/changes-1.2.1.md)） |
+| **`v1.1.10`** | `2026-10-24 23:37` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.10) · [`933e96f`](https://github.com/xiesjdyka/jiedu/commit/933e96f) | 普通用户界面首次大重排：明确拆分「聊天记录 / 整理知识 / 连接 AI / 故障排查」，大幅减少开发术语（[详情](docs/changes-1.1.10.md)） |
+| **`v1.1.9`** | `2026-10-24 18:04` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.9) · [`6e775cc`](https://github.com/xiesjdyka/jiedu/commit/6e775cc) | **大幅扩张多端只读采集矩阵**（新增 DSH、Claude、Cursor、WorkBuddy、OpenCode、ZCode 适配）；上线**按需启动、闲置 10 分钟自动退出释放资源的独立向量服务**；确立固定证据窗口容忍后续追加的稳定增量整理机制（[详情](docs/changes-20261024.md)） |
+
+---
+
+### 里程碑一：首次 MIT 正式开源与知识 Wiki 闭环（2026-10-18 – 2026-10-21）
+
+| 版本 | 北京时间（UTC+8） | 交付形态 | GitHub 核验（Tag / Commit） | 核心改动说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`v1.1.8`** | `2026-10-21 20:35` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.8) · [`3c93ecd`](https://github.com/xiesjdyka/jiedu/commit/3c93ecd) | 修复知识 Wiki 旧建议在同内容重导出时误判过期的问题，支持按逐来源快照断点续读 |
+| **`v1.1.7-m1`** | `2026-10-21 12:20` | 维护包 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.7-maintenance.1) · [`72f3596`](https://github.com/xiesjdyka/jiedu/commit/72f3596) | 补全工作区绑定的每日 Wiki 整理任务提示词与预览 |
+| **`v1.1.7`** | `2026-10-21 10:46` | 完整安装器 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.7) · [`8c96a2a`](https://github.com/xiesjdyka/jiedu/commit/8c96a2a) | 新增 Codex / Hermes 快捷接入卡，确立“必须真实只读验证才算已接通”规则 |
+| **`v1.1.6`** | `2026-10-21 09:05` | 完整安装器 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.6) · [`ab7d81e`](https://github.com/xiesjdyka/jiedu/commit/ab7d81e) | 新增更新摘要页、非开发者可读 Wiki 指引、及基于正式母档生成新会话启动提示词 |
+| **`v1.1.5`** | `2026-10-21 03:22` | 完整安装器 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.5) · [`f355865`](https://github.com/xiesjdyka/jiedu/commit/f355865) | Codex 默认补齐 JSONL + SQLite 历史并持续采集；新增本机普通 Markdown 独立 `workspace` 语义索引 |
+| **`v1.1.4`** | `2026-10-21 01:02` | 完整安装器 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.4) · [`9b75c62`](https://github.com/xiesjdyka/jiedu/commit/9b75c62) | 修复 Windows 安装版 Codex MCP 启动路径绑定与密钥轮换；在线更新支持断点续传与响应校验 |
+| **`v1.1.3`** | `2026-10-20 12:57` | 程序更新 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.3) · [`9edf659`](https://github.com/xiesjdyka/jiedu/commit/9edf659) | 修复 Windows 首次初始化工作区后受控重启未加载所选路径的问题 |
+| **`v1.1.2`** | `2026-10-19 22:10` | 完整安装器 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.2) · [`7113fe3`](https://github.com/xiesjdyka/jiedu/commit/7113fe3) | 推出 `16 MiB` 联网安装器（自动下载校验隔离 Python 3.13、`BAAI/bge-m3` 与离线 OCR）；上线管家思考切换、外部模型原图提问与只读历史核查工具 |
+| **`v1.1.1`** | `2026-10-18 23:39` | 初始维护 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.1) · [`758b461`](https://github.com/xiesjdyka/jiedu/commit/758b461) | 首次公开发布后元数据对齐与 MIT 作者署名（[`9fa29da`](https://github.com/xiesjdyka/jiedu/commit/9fa29da)） |
+| **`v1.1.0`** | `2026-10-18 20:52` | 首次开源 | [Tag](https://github.com/xiesjdyka/jiedu/releases/tag/1.1.0) · [`c06bf6c`](https://github.com/xiesjdyka/jiedu/commit/c06bf6c) | **界渡首次以 MIT 协议公开发布源码！** 剥离所有私人知识库、聊天记录与密钥，建立 `public-source-files.txt` 与纯合成数据自动化回归体系 |
+
+---
+
+## 第二部分：开源前起源与原型孵化史（2026-07 – 2026-10，本地历史留档）
+
+> 以下记录追溯自 `v1.1.0` 公开发布前的本地原型仓库与早期项目归档，用于完整呈现界渡从零长成的真实脉络：
+
+| 时间（北京时间） | 阶段 / 节点 | 当时是什么样子 & 发生了什么关键跃迁 |
+| :--- | :--- | :--- |
+| **`2026-07-19 – 07-20`** | 手工静态笔记萌芽 | 推进长期项目时首次担心长对话导致 AI 失忆，尝试用 Obsidian 建纯手工 Markdown 记忆库；很快发现裸笔记无法实时联动、换窗仍需人工投喂。 |
+| **`2026-08-09` 晚** | 爆窗导火索 & 六层骨架落盘 | 长期对话触及上下文上限报错，手工迁移仅恢复约 60% 状态。当晚立项建立 `00_系统 / 01_当前状态 / 02_项目 / 03_知识 / 90_原始档案 / 99_收件箱` 六层结构，确立《知识库规则 V1》铁律：**一级原话永不因总结删除、新旧状态严格分层**。 |
+| **`2026-08-10 11:08 – 13:33`** | **`Knowledge Bridge V1` 首个可运行原型** | 拒绝“先做纯文本搜索”的缩水方案，一步跑通 **`BAAI/bge-m3` 本地向量 + `LanceDB` + 关键词/向量/混合检索 + MCP 接口 + 第一代网页控制台**（本地原型提交 `2d71d57`、`53a4582`）。 |
+| **`2026-08-12 – 08-13`** | **多端实接 & 正式定名「界渡」** | 首次通过 MCP 让第二个独立智能体（Hermes）真机连入读取记忆；同日弃用英文代号，正式定名 **「界渡」**——寓意在“私人知识域”与“外部智能域”边界之间完成双向摆渡（本地提交 `454d44b`）。 |
+| **`2026-08-14 – 08-20`** | **治理与权限闭环成型（`Jiedu V1`）** | 打通「提炼 → 接受 → Diff 对比 → 最终确认 → Writer 落盘 → Undo 撤回」完整写入链（`9ac5150`），建立 L0 原始归档桥与细粒度 AI 协作权限层（`c1d06f8` – `f1e5546`）。 |
+| **`2026-08-29 – 08-30`** | **独立产品形态大转折** | 摆脱“绑死单个 Obsidian 库”的早期形态，确立**“选任意普通文件夹一键初始化为 `.jiedu` 自包含工作区”**的独立本地知识基础设施方向（`workspace.json` 诞生）。 |
+| **`2026-09-20 – 10-17`** | **体系收口与开源发布前验收** | 完成全历史决策复核；确立密码保护为“可选总门槛”；引入反断章取义切块与相邻窗口、AnyDoc/本地 OCR、可替换模型管家与 Tauri 桌面打包；完成 `rc.1`–`rc.6` 隔离宿主验收并清查公开源码，正式迈向 `v1.1.0` 开源。 |
+
+---
+
+## 第三部分：后续版本真实记录维护模板
+
+每次发布新版时，随代码同步更新本文件并直接提交推送至 GitHub，由 **GitHub Commit + Release Tag** 自动留下不可篡改的正规时间记录：
+
+```markdown
+#### `v1.2.xx` · `YYYY-MM-DD HH:MM`（程序热更新 / 完整安装器）
+- **GitHub 核验**：[Release `1.2.xx`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.xx) · Commit [`<short-hash>`](https://github.com/xiesjdyka/jiedu/commit/<short-hash>) · [更新说明](docs/changes-1.2.xx.md)
+- **改前是什么样子**：简要说明之前存在的痛点、旧交互或能力缺口。
+- **这次改成了什么样子**：具体落地的新能力、界面变化或性能提升。
+- **涉及核心模块与验证边界**：列出关键模块及本次实测/隔离回归覆盖范围。
+```

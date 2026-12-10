@@ -22,6 +22,11 @@
       "sha256": "39074a0fb0fd161dd908c6cdcae63457d4aac75500d775ae8aeaa9257944a2f0"
     },
     {
+      "path": "CHANGELOG.md",
+      "bytes": 20322,
+      "sha256": "509c0f4a9cc5b6f714d38449058c067f280b070165833e140e9dd1ab24f6349f"
+    },
+    {
       "path": "CONTRIBUTING.md",
       "bytes": 1064,
       "sha256": "075fecfa1110019f087b5e94fea1bc31b53b0c9f85ecc2e90ea5711276b3eeea"
@@ -38,8 +43,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 8824,
-      "sha256": "afdb569998448a9c25e161f4951abd5f4301bc1234fafcb2b41bb46c855ed344"
+      "bytes": 15022,
+      "sha256": "3a7815fe4ac06728fda87826253b92fe9d1ff39ebfdd52c0bab15ea1dc2d3de0"
     },
     {
       "path": "RELEASE_NOTES.md",
@@ -168,8 +173,8 @@
     },
     {
       "path": "docs/architecture.md",
-      "bytes": 2158,
-      "sha256": "59aefc5f2c2c856e0280ded62590cc469a4d072381c7cb0ddc44b780e8c9d74c"
+      "bytes": 13730,
+      "sha256": "0901295970d1e2fdf3bac9dae4bac7b7209b606e54d9e1f25aaba060888e5da0"
     },
     {
       "path": "docs/archive-recovery.md",
@@ -300,6 +305,11 @@
       "path": "docs/dependencies.json",
       "bytes": 216393,
       "sha256": "9335d6bc12a84b2d47d0eca86750ec7e764bd330549be57ec590c209214db06b"
+    },
+    {
+      "path": "docs/design-philosophy.md",
+      "bytes": 8927,
+      "sha256": "bc15b79f5f3c106843eb5c249f975738116a192c57f81693e4bde9c398d63296"
     },
     {
       "path": "docs/development.md",
@@ -1103,8 +1113,8 @@
     },
     {
       "path": "public-source-files.txt",
-      "bytes": 14107,
-      "sha256": "0e2391a6f52fd1c0b4ea60bd71ede3e5d656a20f7834265fbb0278d6efade362"
+      "bytes": 14146,
+      "sha256": "252be42e40c69e595b3755b29a8334497355e1b1845028a90a9641afea6226e4"
     },
     {
       "path": "pyproject.toml",
