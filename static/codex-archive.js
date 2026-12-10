@@ -93,7 +93,7 @@ async function loadCodexArchiveStatus() {
   } catch(e) {
     if(e.name!=='AbortError')box.innerHTML=`<div class="memory-test-empty"><span>Codex 归档状态暂时无法读取</span><p>${esc(e.message)}</p></div>`;
   } finally {
-    if(document.querySelector('#archives.active'))codexArchiveTimer=setTimeout(()=>{if(document.querySelector('#archives.active'))loadCodexArchiveStatus()},5000);
+    if(document.querySelector('#archives.active'))codexArchiveTimer=setTimeout(()=>{if(document.querySelector('#archives.active')&&!document.hidden)loadCodexArchiveStatus()},18000);
   }
 }
 

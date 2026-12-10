@@ -111,6 +111,8 @@ dialog::backdrop{background:#030b10b3;backdrop-filter:blur(3px)}
 #files .reader-head{padding-bottom:12px;gap:18px}
 #files .reader-head .doc-title{font-size:20px;margin:4px 0}
 #files .reader .chunk{padding:14px 0 20px}
+/* B2：主内容列在任何宽度下都能收缩（原来误放在 768px 媒体查询里，宽屏时长句把板块撑爆） */
+.knowledge-object-hub,.memory-hub,.access-hub,.archive-hub{min-width:0}
 @media(max-width:1050px){}
 @media(max-width:768px){.mobile-workspace-bar{display:flex;position:sticky;top:0;z-index:21;height:56px;align-items:center;justify-content:space-between;padding:0 18px;background:var(--bg-elev);border-bottom:1px solid var(--line-soft);font-weight:600}
 .mobile-workspace-bar button{padding:5px 12px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:8px}

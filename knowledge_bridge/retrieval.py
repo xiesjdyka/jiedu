@@ -41,6 +41,8 @@ class RetrievalService:
     def search(self,query,*,mode='hybrid',scope='formal',limit=10,source_type=None,folder=None,project=None,include_context=True,candidate_budget=80,excerpt_budget=6000):
         if mode not in MODES or scope not in SCOPES:raise ValueError('无效检索模式或范围')
         limit=max(1,min(int(limit),50));candidate_budget=max(limit,min(200,int(candidate_budget)));excerpt_budget=max(256,min(12000,int(excerpt_budget)))
+        from .knowledge_entities import KnowledgeEntities, parse_frontmatter
+        entities=KnowledgeEntities(self.context)
         vector=[];reason=None;embedding_ran=False;model_state=None;freshness=None
         if mode!='keyword':
             if scope=='inbox':reason='收件箱使用本地段落检索'
@@ -72,23 +74,103 @@ class RetrievalService:
                     else:
                         try:
                             query_vector=core.embed([query],local_only=True,lock_timeout=.1)[0];embedding_ran=True
-                            vector=(core._vector_rows(query,query_vector,candidate_budget,source_type,folder,project)
+                            vector=(core._vector_rows(query,query_vector,candidate_budget,source_type,folder,project,entities=entities)
                                     if scope=='formal' else backend.vector_rows(query_vector,candidate_budget,self.context,source_type,folder,project))
                             model_state=core.local_model_status()
                         except core.ModelBusyError:
                             model_state=core.local_model_status();reason='后台索引或其他请求占用共享向量模型，本次使用段落检索；模型等待已限制为100毫秒'
                         except Exception:
                             model_state=core.local_model_status();reason='本地向量模型加载或检索失败，已回退段落检索'
-        result=search_scope(query,scope,limit,self.context,candidate_budget=candidate_budget,excerpt_budget=excerpt_budget,folder=folder,project=project,source_type=source_type,vector_hits=vector,requested_mode=mode)
-        from .knowledge_entities import KnowledgeEntities
-        entities=KnowledgeEntities(self.context)
+        result=search_scope(query,scope,limit,self.context,candidate_budget=candidate_budget,excerpt_budget=excerpt_budget,folder=folder,project=project,source_type=source_type,vector_hits=vector,requested_mode=mode,entities=entities)
+        routing=entities.expand_routing(project=project,query=query) if scope=='formal' else {'matched_entity':None,'expanded_aliases':[],'expanded_paths':[],'one_hop_paths':[]}
         entity=(entities.resolve(name=project) if project else None) or entities.mentioned(query)
         if scope=='formal' and entity:result['entity_context']=entities.public(entity)
+        from .passage_search import file_version
+        superseded_redirects=[]
+        pinned_rows=[]
+        pinned_paths=set()
         for row in result.get('results',[]):
-            matched=entities.resolve(path=row.get('source_path'))
+            src_path=row.get('source_path')
+            matched=entities.resolve(path=src_path)
             if matched:
                 row['entity_context']=entities.public(matched)
                 row['historical_project']=row.get('project');row['project']=matched['name']
+            if scope=='formal' and src_path:
+                doc_info=entities.document_info(src_path)
+                row['page_role']=doc_info['page_role']
+                row['superseded_by']=doc_info['superseded_by']
+                row['canonical_redirect']=False
+                row['related']=doc_info['related']
+                sup=doc_info.get('superseded_by')
+                if sup and sup.get('path') and sup['path']!=src_path:
+                    target_p=sup['path']
+                    superseded_redirects.append({'from_path':src_path,'to_path':target_p,'title':sup.get('title'),'reason':sup.get('reason')})
+                    if target_p not in pinned_paths:
+                        abs_target=(self.context.root/target_p).resolve()
+                        if self.context.root.resolve() in abs_target.parents and abs_target.is_file():
+                            try:
+                                st=abs_target.stat()
+                                target_ver=file_version(st)
+                                raw_bytes=abs_target.read_bytes()
+                                raw_target=raw_bytes.decode('utf-8-sig',errors='replace')
+                                _,target_body=parse_frontmatter(raw_target)
+                                clean_body=target_body.strip()
+                                excerpt=clean_body[:1200]
+                                target_doc=entities.document_info(target_p)
+                                target_ent=entities.resolve(path=target_p)
+                                target_chunk_id=f'p1-{target_ver}-0'
+                                import hashlib as _hl
+                                target_sha=_hl.sha256(raw_bytes).hexdigest()
+                                top_score=float(row.get('score') or 1.0)+1.0
+                                pinned_rows.append({
+                                    'source_path':target_p,
+                                    'scope':'formal',
+                                    'document_title':target_doc['title'] or abs_target.stem,
+                                    'title':target_doc['title'] or abs_target.stem,
+                                    'section_title':'最新替代页摘要',
+                                    'chunk_id':target_chunk_id,
+                                    'version':target_ver,
+                                    'sha256':target_sha,
+                                    'position':{'byte_start':0,'byte_end':min(len(raw_bytes),len(excerpt.encode('utf-8'))),'line_start':1,'line_end':max(1,excerpt.count('\n')+1)},
+                                    'content':excerpt,
+                                    'excerpt':excerpt,
+                                    'excerpt_truncated':len(clean_body)>len(excerpt),
+                                    'rank':1,
+                                    'score':round(top_score,6),
+                                    'match_count':round(top_score,6),
+                                    'matched_terms':list(row.get('matched_terms') or []),
+                                    'knowledge_layer':Path(target_p).parts[0] if Path(target_p).parts else '03_知识',
+                                    'project':target_ent['name'] if target_ent else (Path(target_p).parts[1] if len(Path(target_p).parts)>1 and Path(target_p).parts[0]=='02_项目' else ''),
+                                    'source_type':'vault_document',
+                                    'document_role':target_doc.get('document_role'),
+                                    'temporal_status':'current_authoritative' if target_doc.get('page_role')=='live_state' else 'unspecified',
+                                    'verification':'source_statement',
+                                    'support':{'status':'candidate_only','answer_supported':False,'basis':'canonical_redirect_requires_source_read'},
+                                    'read':{'source_path':target_p,'chunk_id':target_chunk_id,'page_bytes':8192},
+                                    'page_role':target_doc['page_role'],
+                                    'superseded_by':target_doc['superseded_by'],
+                                    'canonical_redirect':True,
+                                    'redirected_from':src_path,
+                                    'related':target_doc['related'],
+                                    **({'entity_context':entities.public(target_ent)} if target_ent else {}),
+                                })
+                                pinned_paths.add(target_p)
+                            except OSError:
+                                pass
+        if pinned_rows:
+            existing_non_dup=[r for r in result.get('results',[]) if r.get('source_path') not in pinned_paths]
+            combined=(pinned_rows+existing_non_dup)[:limit]
+            for idx,item in enumerate(combined,1):
+                item['rank']=idx
+            result['results']=combined
+            result['returned']=len(combined)
+            result['candidate_count']=max(int(result.get('candidate_count') or 0),len(combined))
+        result['ontology_routing']={
+            'matched_entity':routing.get('matched_entity'),
+            'expanded_aliases':routing.get('expanded_aliases',[]),
+            'expanded_paths':routing.get('expanded_paths',[]),
+            'superseded_redirects':superseded_redirects,
+        }
         effective=mode if vector and result.get('vector_matched_passages') else 'keyword'
         if vector and effective=='keyword':reason='向量候选未定位到当前版本正文，已使用段落检索'
         result.update(requested_mode=mode,effective_mode=effective,vector_used=effective!='keyword',embedding_used=embedding_ran,fallback_reason=reason,

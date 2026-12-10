@@ -99,10 +99,10 @@ function setupButler(){
   tidy();const dlg=$('#butlerSettingsDialog');if(dlg)new MutationObserver(tidy).observe(dlg,{attributes:true,attributeFilter:['open']});
 }
 /* ---------- 连接 AI：按状态文字给客户端 / 聊天来源打上颜色 ---------- */
-const toneOf=t=>/需要|失效|异常|失败|错误|重新/.test(t)?'warn':/已连接|已验证|持续|正常|已启用|运行中|读取已验证|读取成功/.test(t)?'ok':'idle';
+const toneOf=t=>/需处理|需要|失效|异常|失败|错误|重新/.test(t)?'warn':/已连接|已验证|持续|正常|已启用|运行中|读取已验证|读取成功/.test(t)?'ok':'idle';
 function tagAccess(){
   $$('#access .client-identity-card').forEach(card=>{
-    const tone=$('.identity-status',card)?.textContent==='已连接'?'ok':'idle';
+    const tone=toneOf($('.identity-status',card)?.textContent||''); /* 需处理 → 警示色，已连接 → 正常色，其余（未连接）保持灰 */
     if(card.dataset.tone!==tone)card.dataset.tone=tone;
   });
   const other=$('#access .other-client-identities');if(other&&!other.dataset.studioOpen){other.dataset.studioOpen='1';other.open=true}
@@ -213,7 +213,7 @@ function folderTiles(){return $$('#fileList .file-group-title').map(t=>{const ra
 function renderFilesEmpty(e){const tiles=folderTiles();const sig=tiles.map(t=>t.raw+t.n).join('|');if(e.dataset.studio===sig)return;e.dataset.studio=sig;e.classList.add('studio-empty');
   e.innerHTML=`<div class="se-orb"><i class="se-ico se-book"></i></div><span>选一份资料开始阅读</span><p>正文、来源和保存状态会显示在这里</p>`+(tiles.length?`<div class="se-label">按目录浏览</div><div class="se-folders">${tiles.slice(0,8).map((t,i)=>`<button type="button" class="se-folder" data-i="${i}"><small>${escH(t.no)}</small><b>${escH(t.name)}</b><em>${escH(t.n)} 份</em></button>`).join('')}</div>`:'')+`<div class="se-actions"><button type="button" class="secondary" data-act="search">搜索本机资料</button><button type="button" class="primary" data-act="import">导入资料</button></div>`}
 function renderArchiveEmpty(e){const none=/没有找到会话/.test($('#archives')?.textContent||'');const sig=none?'none':'some';if(e.dataset.studio===sig)return;e.dataset.studio=sig;e.classList.add('studio-empty');
-  e.innerHTML=`<div class="se-orb"><i class="se-ico se-chat"></i></div>`+(none?`<span>还没有保存的会话</span><p>连接 AI 后，聊过的内容会自动保存到这里</p>`:`<span>选一场会话查看原文</span><p>在左侧选中会话，聊天原文和已取得的附件会显示在这里</p>`)+`<div class="se-actions"><button type="button" class="secondary" data-act="sources">管理来源</button><button type="button" class="primary" data-act="access">去连接 AI</button></div>`}
+  e.innerHTML=`<div class="se-orb"><i class="se-ico se-chat"></i></div>`+(none?`<span>还没有保存的聊天</span><p>连上 AI 后，聊过的内容会自动保存到这里</p>`:`<span>选一场对话看看原文</span><p>在左边点一场对话，聊天原文和能取到的附件会显示在这里</p>`)+`<div class="se-actions"><button type="button" class="secondary" data-act="sources">管理来源</button><button type="button" class="primary" data-act="access">去连接 AI</button></div>`}
 function setupEmpty(){const run=()=>{$$('#files .content-panel .empty').forEach(renderFilesEmpty);$$('#rawSessionDetail .empty').forEach(renderArchiveEmpty)};
   document.addEventListener('click',e=>{const f=e.target.closest('.se-folder');if(f){const t=folderTiles()[+f.dataset.i];if(t){if(t.el.closest('.file-group')?.classList.contains('folded'))t.el.click();t.el.scrollIntoView({behavior:'smooth',block:'start'});t.el.classList.remove('se-flash');void t.el.offsetWidth;t.el.classList.add('se-flash')}return}
     const a=e.target.closest('.studio-empty [data-act]');if(!a)return;const act=a.dataset.act;if(act==='search')$('#openKnowledgeSearch')?.click();else if(act==='import')$('#openKnowledgeImport')?.click();else if(act==='sources')$('#openArchiveSources')?.click();else if(act==='access')window.switchPage?.('access')});
@@ -254,7 +254,7 @@ function syncAiShow(w){if(w)aiWarn={t:Date.now(),msg:w};const warn=Date.now()-ai
   if(box.dataset.html!==html){box.innerHTML=html;box.dataset.html=html}
   box.classList.toggle('auto',!pick);$('#aiPickReset',c).hidden=!pick;
   const restN=sel.rest.length,tail=restN?`，其余 ${restN} 个合并为「其余 ${restN} 个」`:'';
-  const note=$('#aiPickNote',c),text=warn||(pick?`首页显示你选的 ${sel.shown.length} 个${tail}。`:`自动优先显示已验证、需处理和待验证的连接，共 ${sel.shown.length} 个${tail}。点标签可指定首页显示的连接。`);
+  const note=$('#aiPickNote',c),text=warn||(pick?`首页显示你选的 ${sel.shown.length} 个${tail}。`:`自动优先显示已连接和需处理的 AI，共 ${sel.shown.length} 个${tail}。点标签可指定首页显示的连接。`);
   if(note.textContent!==text)note.textContent=text;
   note.classList.toggle('warn',!!warn);}
 function syncLook(){let m='light';try{m=localStorage.getItem('jiedu.themeMode')||'light'}catch(e){}$$('#studioLook .look-tile').forEach(b=>b.setAttribute('aria-checked',String(b.dataset.mode===m)))}

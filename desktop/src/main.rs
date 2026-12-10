@@ -186,8 +186,8 @@ fn main(){
             }}
         "#,serde_json::to_string(&console_origin)?);
         let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()))
-            .title("界渡 · 私人知识工作区").inner_size(1320.,880.).min_inner_size(960.,640.)
-            .maximized(true).theme(Some(tauri::Theme::Dark)).background_color(tauri::window::Color(17,27,32,255))
+            .title("界渡").inner_size(1320.,880.).min_inner_size(960.,640.)
+            .maximized(true).theme(Some(tauri::Theme::Dark)).background_color(tauri::window::Color(12,13,16,255))
             .visible(!background).focused(!background)
             .initialization_script(theme_script)
             .initialization_script(if is_test { "document.addEventListener('DOMContentLoaded',()=>{if(location.hostname==='127.0.0.1' && document.querySelector('#brandSequence')) document.title='JIEDU_ACCEPTANCE_LOADED';});" } else { "" })

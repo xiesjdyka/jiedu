@@ -194,7 +194,7 @@ class KnowledgeWiki:
         from .wiki_daily_runs import WikiDailyRuns
         return WikiDailyRuns(self.context).status()
     @visibility_operation
-    def status(self):
+    def status(self,*,candidates=None):
         state=self.load()
         ws_key=str(self.context.root.resolve())
         job_sigs=[]
@@ -279,7 +279,7 @@ class KnowledgeWiki:
             if not observed:phase='waiting_for_ai'
         _,review=load_receipt(self.context)
         from .wiki_history import candidate_summary
-        payload={'enabled':bool(state.get('enabled')),'phase':phase,'started_at':state.get('started_at'),'last_activity_at':activity,'reason':state.get('paused_reason') or ('来源读取失败，可重新领取接续' if phase=='failed' else None),'counts':counts,'jobs':jobs,'next_round_changed_sources':len(next_round),'reused_sources':len(state.get('history_reuse',{})),'unit':'资料项','candidate_ids':sorted(candidate_ids),'candidate_summary':candidate_summary(self.context,candidate_ids),'schedule':self.schedule(),'review_receipt':review,'instructions':self.instructions(),'notice':'进度按资料项计数，不是聊天场数；本轮处理期间新增或变更留待下一轮。建议经审核和 Writer 保存后才成为知识。'}
+        payload={'enabled':bool(state.get('enabled')),'phase':phase,'started_at':state.get('started_at'),'last_activity_at':activity,'reason':state.get('paused_reason') or ('来源读取失败，可重新领取接续' if phase=='failed' else None),'counts':counts,'jobs':jobs,'next_round_changed_sources':len(next_round),'reused_sources':len(state.get('history_reuse',{})),'unit':'资料项','candidate_ids':sorted(candidate_ids),'candidate_summary':candidate_summary(self.context,candidate_ids,candidates=candidates),'schedule':self.schedule(),'review_receipt':review,'instructions':self.instructions(),'notice':'进度按资料项计数，不是聊天场数；本轮处理期间新增或变更留待下一轮。建议经审核和 Writer 保存后才成为知识。'}
         with _WIKI_CACHE_LOCK:
             if len(_STATUS_CACHE)>64:_STATUS_CACHE.clear()
             _STATUS_CACHE[ws_key]=(status_sig,now_mono,copy.deepcopy(payload))
@@ -334,10 +334,15 @@ class KnowledgeWiki:
                 source=(self.context.root/target).resolve()
                 if source.is_relative_to(self.context.raw_archive.resolve()) and source.is_file() and not any(r['path']==source.relative_to(self.context.root).as_posix() for r in sources):
                     p=source.relative_to(self.context.root).as_posix();sources.append({'source_id':'link-'+hashlib.sha256(p.encode()).hexdigest()[:24],'path':p,'quote':'','located':False})
-            unique={r['source_id']:r for r in sources};temporal=facts(text);entity=entities.resolve(path=relative)
+            unique={r['source_id']:r for r in sources};temporal=facts(text);entity=entities.resolve(path=relative);doc_info=entities.document_info(relative)
             fallback=parts[1] if len(parts)>2 else '主题知识'
-            view=entities.public(entity) if entity else {'entity_id':'path-'+hashlib.sha256(fallback.encode()).hexdigest()[:16],'name':fallback,'kind':'project' if parts[0]=='02_项目' else 'topic','status':'最近状态待核实','status_basis':'unknown','phases':[],'aliases':[]}
-            result.append({'path':relative,'title':heading[1] if heading else path.stem,'group':'日常事项' if view['kind']=='daily_item' else view['name'],'kind':'日常' if view['kind']=='daily_item' else '事项','entity':view,'entity_name':view['name'],'updated_at':datetime.fromtimestamp(path.stat().st_mtime,timezone.utc).isoformat(),'fact_date':temporal['fact_date'],'temporal_label':temporal['temporal_label'],'document_role':temporal['document_role'],'page_role':_page_role(relative,temporal['document_role']),'version_count':int(version_counts.get(relative,0)),'body_preview':temporal['body'][:4000],'body_truncated':len(temporal['body'])>4000,'sources':list(unique.values()),'source_note':None if unique else '此页尚无已登记的原始来源链接'})
+            view=entities.public(entity) if entity else {'entity_id':'path-'+hashlib.sha256(fallback.encode()).hexdigest()[:16],'name':fallback,'kind':'project' if parts[0]=='02_项目' else 'topic','status':'最近状态待核实','status_basis':'unknown','phases':[],'aliases':[],'canonical_state':doc_info.get('canonical_state'),'superseded_by':doc_info.get('superseded_by'),'supersedes':doc_info.get('supersedes',[]),'related':doc_info.get('related',[])}
+            page_related=doc_info.get('related') or view.get('related') or []
+            page_sup_by=doc_info.get('superseded_by')
+            if isinstance(page_sup_by,dict) and page_sup_by.get('path')==relative:
+                page_sup_by=None
+            page_supersedes=list(dict.fromkeys(doc_info.get('supersedes') or []))
+            result.append({'path':relative,'title':heading[1] if heading else path.stem,'group':'日常事项' if view['kind']=='daily_item' else view['name'],'kind':'日常' if view['kind']=='daily_item' else '事项','entity':view,'entity_id':view['entity_id'],'entity_name':view['name'],'updated_at':datetime.fromtimestamp(path.stat().st_mtime,timezone.utc).isoformat(),'fact_date':temporal['fact_date'],'temporal_label':temporal['temporal_label'],'document_role':temporal['document_role'],'page_role':_page_role(relative,temporal['document_role']),'version_count':int(version_counts.get(relative,0)),'superseded_by':page_sup_by,'supersedes':page_supersedes,'related':page_related,'body_preview':temporal['body'][:4000],'body_truncated':len(temporal['body'])>4000,'sources':list(unique.values()),'source_note':None if unique else '此页尚无已登记的原始来源链接'})
         ordered=sorted(result,key=lambda r:(r['fact_date'] or '',r['title']),reverse=True)
         with _WIKI_CACHE_LOCK:
             if len(_PAGES_CACHE)>64:_PAGES_CACHE.clear()

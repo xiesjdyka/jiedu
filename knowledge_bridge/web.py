@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 import os
 import subprocess
 import threading
+import time
 from functools import wraps
 from pydantic import BaseModel, Field, SecretStr, StrictInt
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -95,6 +96,158 @@ def _stop_workspace_workers(app):
         for event in (_adapter_stop,_codex_adapter_stop,_doubao_adapter_stop,
                       _dsh_adapter_stop,_claude_adapter_stop,_cursor_adapter_stop,_four_adapter_stop,_governance_stop,_evidence_stop):event.set()
 
+class _SnapshotCache:
+    """Short-TTL per-workspace snapshot cache with single-flight and generation guard."""
+    def __init__(self, default_ttl: float = 4.0):
+        self.default_ttl = default_ttl
+        self._guard = threading.Lock()
+        self._entries: dict[tuple[str, str], tuple[float, object]] = {}
+        self._flight_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._gen = 0
+
+    def _flight(self, key: tuple[str, str]) -> threading.Lock:
+        with self._guard:
+            lock = self._flight_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._flight_locks[key] = lock
+            return lock
+
+    def get_or_compute(self, scope_key: str, name: str, builder, *, ttl: float | None = None, force_refresh: bool = False):
+        import copy as _copy
+        ttl_s = self.default_ttl if ttl is None else max(0.0, float(ttl))
+        cache_key = (scope_key, name)
+        now_m = time.monotonic()
+        if not force_refresh and ttl_s > 0:
+            with self._guard:
+                hit = self._entries.get(cache_key)
+                if hit is not None and (now_m - hit[0]) < ttl_s:
+                    return _copy.deepcopy(hit[1])
+        with self._flight(cache_key):
+            now_m = time.monotonic()
+            with self._guard:
+                if not force_refresh and ttl_s > 0:
+                    hit = self._entries.get(cache_key)
+                    if hit is not None and (now_m - hit[0]) < ttl_s:
+                        return _copy.deepcopy(hit[1])
+                start_gen = self._gen
+            value = builder()
+            with self._guard:
+                if self._gen == start_gen:
+                    if len(self._entries) > 64:
+                        self._entries.clear()
+                    self._entries[cache_key] = (time.monotonic(), _copy.deepcopy(value))
+            return value
+
+    def invalidate(self, name: str | None = None):
+        with self._guard:
+            self._gen += 1
+            if name is None:
+                self._entries.clear()
+            else:
+                for k in [k for k in self._entries if k[1] == name]:
+                    self._entries.pop(k, None)
+
+
+class _WikiAsyncSnapshot:
+    """Stale-while-revalidate Wiki status snapshot with generation guard and managed threads."""
+    def __init__(self, fresh_ttl: float = 12.0, stale_ttl: float = 60.0):
+        self.fresh_ttl = fresh_ttl
+        self.stale_ttl = stale_ttl
+        self._guard = threading.Lock()
+        self._entries: dict[str, tuple[float, dict]] = {}
+        self._refreshing: set[str] = set()
+        self._flight_locks: dict[str, threading.Lock] = {}
+        self._gen = 0
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+
+    def _flight(self, ws_key: str) -> threading.Lock:
+        with self._guard:
+            lock = self._flight_locks.get(ws_key)
+            if lock is None:
+                lock = threading.Lock()
+                self._flight_locks[ws_key] = lock
+            return lock
+
+    def _compute(self, ws_key: str, builder) -> dict:
+        import copy as _copy
+        with self._flight(ws_key):
+            with self._guard:
+                start_gen = self._gen
+            value = builder()
+            with self._guard:
+                if self._gen == start_gen and not self._stop.is_set():
+                    if len(self._entries) > 16:
+                        self._entries.clear()
+                    self._entries[ws_key] = (time.monotonic(), _copy.deepcopy(value))
+            return value
+
+    def warm_async(self, ws_key: str, builder, *, workers: list | None = None):
+        if self._stop.is_set():
+            return False
+        with self._guard:
+            if ws_key in self._refreshing:
+                return False
+            self._refreshing.add(ws_key)
+        def _run():
+            try:
+                if not self._stop.is_set():
+                    self._compute(ws_key, builder)
+            except Exception:
+                pass
+            finally:
+                with self._guard:
+                    self._refreshing.discard(ws_key)
+        t = threading.Thread(target=_run, daemon=True, name="wiki-status-warmup")
+        with self._guard:
+            self._threads = [x for x in self._threads if x.is_alive()]
+            self._threads.append(t)
+        if workers is not None:
+            workers.append(t)
+        t.start()
+        return True
+
+    def get(self, ws_key: str, builder, *, force_refresh: bool = False) -> dict:
+        import copy as _copy
+        now_m = time.monotonic()
+        if not force_refresh:
+            with self._guard:
+                hit = self._entries.get(ws_key)
+            if hit is not None:
+                age = now_m - hit[0]
+                if age < self.fresh_ttl:
+                    return _copy.deepcopy(hit[1])
+                if age < self.stale_ttl:
+                    self.warm_async(ws_key, builder)
+                    return _copy.deepcopy(hit[1])
+        return self._compute(ws_key, builder)
+
+    def invalidate(self, ws_key: str | None = None):
+        with self._guard:
+            self._gen += 1
+            if ws_key is None:
+                self._entries.clear()
+            else:
+                self._entries.pop(ws_key, None)
+
+    def close(self):
+        self._stop.set()
+        with self._guard:
+            threads = list(self._threads)
+        for t in threads:
+            t.join(timeout=1.0)
+        self._stop.clear()
+
+
+_STATUS_CACHE = _SnapshotCache(default_ttl=4.0)
+_WIKI_SNAPSHOT = _WikiAsyncSnapshot(fresh_ttl=12.0, stale_ttl=60.0)
+
+
+def _invalidate_status_caches():
+    _STATUS_CACHE.invalidate()
+
+
 @asynccontextmanager
 async def lifespan(app):
     global _online_updater
@@ -145,9 +298,13 @@ async def lifespan(app):
         app.state.butler_network.on_change.append(app.state.local_butler._provider_changed)
         product_tools.add('runtime_status','读取查询时的真实运行状态','state',{},lambda args,check:app.state.local_butler.snapshot(),'formal')
         _start_workspace_workers(app)
+        if not app.state.update_test_mode:
+            ws_snap = active_workspace()
+            _WIKI_SNAPSHOT.warm_async(str(ws_snap.root.resolve()), lambda: _build_wiki_status_snapshot(ws_snap), workers=workers)
     # Isolated protection fixtures never contact the real release channel.
     if not app.state.update_test_mode:_update_service().startup_check()
     yield
+    _WIKI_SNAPSHOT.close()
     if _online_updater:_online_updater.close()
     butler=getattr(app.state,'local_butler',None)
     if getattr(app.state,'butler_models',None):app.state.butler_models.close()
@@ -220,6 +377,11 @@ async def workspace_boundary(request:Request,call_next):
         except HTTPException as exc:return JSONResponse(status_code=exc.status_code,content={'detail':exc.detail})
         except OSError:return JSONResponse(status_code=403,content={'detail':'本机 Windows 身份未通过核验'})
     response=await call_next(request)
+    if request.method in {'POST','PUT','PATCH','DELETE'} and response.status_code<400:
+        if path.startswith(('/api/protection','/api/client-access','/api/local-ai','/api/local-sources','/api/local-chat-collectors','/api/codex-archive','/api/hermes-archive','/api/knowledge-base','/api/memory/projects')):
+            _invalidate_status_caches()
+        if path.startswith(('/api/wiki','/api/memory/candidates','/api/memory/writer','/api/memory/projects','/api/protection','/api/client-access')):
+            _WIKI_SNAPSHOT.invalidate()
     if (path.startswith("/api/protection") or path.startswith("/api/client-access") or
         path.startswith("/api/local-ai") or path.startswith("/api/memory") or path.startswith('/api/wiki') or
         path.startswith("/api/session") or path.startswith("/api/original-archives") or path.startswith('/api/codex-archive') or path.startswith('/api/hermes-archive') or
@@ -1146,62 +1308,112 @@ def _cursor_configuration_detail(row):
         return {'present':present,'modified_at':modified}
     except (OverflowError,ValueError):return {'present':None,'modified_at':None}
 
-@app.get("/api/client-access/status")
-def api_client_access_status(request:Request):
-    from .client_visibility import hidden_client_types
+def _client_status_priority(row: dict) -> tuple:
+    order = {"read_verified": 4, "authenticated": 3, "pending": 2, "pairing": 2, "revoked": 1}
+    status_score = order.get(str(row.get("status") or ""), 0)
+    cfg_ok = 1 if row.get("configuration_current") is True else 0
+    ts = str(row.get("last_used_at") or row.get("verified_at") or row.get("created_at") or "")
+    return (status_score, cfg_ok, ts)
+
+
+def _cached_local_sources_raw(ws_key: str, *, force_refresh: bool = False) -> dict:
+    from .local_source_status import status as local_sources_raw
+    return _STATUS_CACHE.get_or_compute(ws_key, "local_sources_raw", local_sources_raw, ttl=4.0, force_refresh=force_refresh)
+
+
+def _enriched_clients_snapshot(request: Request, registry, permissions, ws_key: str, *, force_refresh: bool = False) -> tuple[list[dict], dict]:
     from .source_connections import SourceConnections
+    from .source_adapters import (matrix as source_adapter_matrix, for_client as source_adapter_for_client,
+                                  connection_status as source_connection_status)
+    from .client_installation import state as installation_state
+
+    def _build():
+        adapter_matrix = source_adapter_matrix()
+        registered = []
+        for row in registry.list_clients():
+            configuration_evidence = _client_configuration_evidence(row, registry)
+            configuration_current = configuration_evidence['current']
+            installation = installation_state(row.get('client_type'))
+            configuration_detail = _cursor_configuration_detail(row)
+            archive_status = SourceConnections(registry.context).status(row['internal_id'])
+            client_adapter = source_adapter_for_client(row.get("client_type"), adapter_matrix)
+            if client_adapter.get("adapter_id") == "generic_mcp_push" and archive_status.get("bound"):
+                client_adapter = source_adapter_for_client(archive_status.get("source_key"), adapter_matrix)
+            client_policies = permissions.policies(row["internal_id"])
+            client_adapter = client_adapter | {"connection": source_connection_status(row, archive_status, client_policies, client_adapter)}
+            if row.get('client_type') in {'antigravity', 'claude'}:
+                row = dict(row, connection_read_verified=configuration_current is True and
+                           _client_read_verification_current(row, client_policies, permissions, True, configuration_detail['modified_at'], recent=False))
+            entry = row | {"archive": archive_status, "policies": client_policies,
+                "read_verification_current": _client_read_verification_current(row, client_policies, permissions, configuration_current, configuration_detail['modified_at']),
+                "configuration_current": configuration_current,
+                "installation_state": installation,
+                "configuration_present": configuration_detail['present'] if row.get('client_type') == 'cursor' else configuration_evidence['present'],
+                "configuration_state": configuration_evidence['state'],
+                "ordinary_read_policy": _client_ordinary_read_policy(row['internal_id'], client_policies, permissions),
+                "source_adapter": client_adapter,
+                'session_read_scopes': permissions.session_read_scopes(row['internal_id'], _protection_manager(request).protection_session_id) if row['status'] != 'revoked' else []}
+            registered.append(entry)
+        return {"registered": registered, "adapter_matrix": adapter_matrix}
+
+    snap = _STATUS_CACHE.get_or_compute(ws_key, "enriched_clients", _build, ttl=4.0, force_refresh=force_refresh)
+    return snap["registered"], snap["adapter_matrix"]
+
+
+def _best_client_by_tool(enriched_rows: list[dict]) -> dict[str, dict]:
+    from .source_adapters import canonical_tool_id
+    best: dict[str, dict] = {}
+    for row in enriched_rows:
+        tk = canonical_tool_id(row.get("client_type") or row.get("claimed_id"))
+        prev = best.get(tk)
+        if prev is None or _client_status_priority(row) > _client_status_priority(prev):
+            best[tk] = row
+    return best
+
+
+@app.get("/api/client-access/status")
+def api_client_access_status(request:Request,refresh:int=0):
+    from .client_visibility import hidden_client_types
     from .claude_source_adapter import profile_paths as claude_profile_paths
     from .doubao_session_adapter import status as doubao_adapter_status
-    from .source_adapters import (matrix as source_adapter_matrix, for_client as source_adapter_for_client,
-                                  connection_status as source_connection_status, generator_status, legacy_client_view)
+    from .source_adapters import (generator_status, legacy_client_view,
+                                  canonical_tool_id, compute_unified_status)
     registry,permissions=_client_services(request)
-    adapter_matrix=source_adapter_matrix()
-    registered=[]
-    for row in registry.list_clients():
-        configuration_evidence=_client_configuration_evidence(row,registry)
-        configuration_current=configuration_evidence['current']
-        from .client_installation import state as installation_state
-        installation=installation_state(row.get('client_type'))
-        configuration_detail=_cursor_configuration_detail(row)
-        archive_status=SourceConnections(registry.context).status(row['internal_id'])
-        client_adapter=source_adapter_for_client(row.get("client_type"),adapter_matrix)
-        if client_adapter.get("adapter_id") == "generic_mcp_push" and archive_status.get("bound"):
-            client_adapter=source_adapter_for_client(archive_status.get("source_key"),adapter_matrix)
-        client_policies=permissions.policies(row["internal_id"])
-        client_adapter=client_adapter|{"connection":source_connection_status(row,archive_status,client_policies,client_adapter)}
-        if row.get('client_type') in {'antigravity','claude'}:
-            row=dict(row,connection_read_verified=configuration_current is True and
-                     _client_read_verification_current(row,client_policies,permissions,True,configuration_detail['modified_at'],recent=False))
-        registered.append(row|{"archive":archive_status,"policies":client_policies,
-            "read_verification_current":_client_read_verification_current(row,client_policies,permissions,configuration_current,configuration_detail['modified_at']),
-            "configuration_current":configuration_current,
-            "installation_state":installation,
-            "configuration_present":configuration_detail['present'] if row.get('client_type')=='cursor' else configuration_evidence['present'],
-            "configuration_state":configuration_evidence['state'],
-            "ordinary_read_policy":_client_ordinary_read_policy(row['internal_id'],client_policies,permissions),
-            "source_adapter":client_adapter,
-            'session_read_scopes': permissions.session_read_scopes(row['internal_id'],_protection_manager(request).protection_session_id) if row['status']!='revoked' else []})
-    legacy=[];local_collectors=[]
-    for row in client_status().get("clients",[]):
-        if row.get("id") in {item.get("claimed_id") for item in registered}:continue
-        if row.get("id")=="hermes" and row.get("session_adapter"):
-            local_collectors.append({"display_name":"Hermes","status":row["session_adapter"].get("status","已保留"),"archive_preserved":True})
-        if row.get('configured') or row.get('connected'):
-            legacy.append(legacy_client_view(row, adapter_matrix))
-    doubao_status=doubao_adapter_status()
-    if doubao_status.get('source_found'):
-        local_collectors.append({"display_name":"豆包工作版","status":doubao_status.get("status"),
-                                 "archive_preserved":True,"details":doubao_status})
-    return {"workspace_id":registry.context.workspace_id,"registered":registered,"legacy":legacy,"local_collectors":local_collectors,
-            "hidden_client_types":sorted(hidden_client_types(registry.context)),
-            "default_policies":permissions.default_policies(),
-            "adapter_matrix":adapter_matrix,"adapter_generator":generator_status(),
-            "pairing_presets":_pairing_service(request).presets(),
-            "claude_profiles":[{"id":key,"label":label} for key,(label,database,_) in claude_profile_paths().items() if database.parent.parent.is_dir()],
-            "pending_confirmations":len(permissions.pending()),
-            "confirmed_waiting_consumption":len(permissions.confirmed()),
-            "public_boundary":"公开文件权限只约束经界渡的访问，不能阻止同权限程序直接读取普通文件。",
-            "protected_default":"deny"}
+    ws_key=str(registry.context.root.resolve())
+    force=bool(refresh)
+    def _build():
+        registered,adapter_matrix=_enriched_clients_snapshot(request,registry,permissions,ws_key,force_refresh=force)
+        try:
+            local_map={canonical_tool_id(s.get('id')):s for s in (_cached_local_sources_raw(ws_key,force_refresh=force).get('sources') or [])}
+        except Exception:
+            local_map={}
+        best_by_tool=_best_client_by_tool(registered)
+        for entry in registered:
+            tool_key=canonical_tool_id(entry.get('client_type') or entry.get('claimed_id'))
+            representative=best_by_tool.get(tool_key,entry)
+            entry.update(compute_unified_status(local_source=local_map.get(tool_key),client_row=representative))
+        legacy=[];local_collectors=[]
+        for row in client_status().get("clients",[]):
+            if row.get("id") in {item.get("claimed_id") for item in registered}:continue
+            if row.get("id")=="hermes" and row.get("session_adapter"):
+                local_collectors.append({"display_name":"Hermes","status":row["session_adapter"].get("status","已保留"),"archive_preserved":True})
+            if row.get('configured') or row.get('connected'):
+                legacy.append(legacy_client_view(row, adapter_matrix))
+        doubao_status=doubao_adapter_status()
+        if doubao_status.get('source_found'):
+            local_collectors.append({"display_name":"豆包工作版","status":doubao_status.get("status"),
+                                     "archive_preserved":True,"details":doubao_status})
+        return {"workspace_id":registry.context.workspace_id,"registered":registered,"legacy":legacy,"local_collectors":local_collectors,
+                "hidden_client_types":sorted(hidden_client_types(registry.context)),
+                "default_policies":permissions.default_policies(),
+                "adapter_matrix":adapter_matrix,"adapter_generator":generator_status(),
+                "pairing_presets":_pairing_service(request).presets(),
+                "claude_profiles":[{"id":key,"label":label} for key,(label,database,_) in claude_profile_paths().items() if database.parent.parent.is_dir()],
+                "pending_confirmations":len(permissions.pending()),
+                "confirmed_waiting_consumption":len(permissions.confirmed()),
+                "public_boundary":"公开文件权限只约束经界渡的访问，不能阻止同权限程序直接读取普通文件。",
+                "protected_default":"deny"}
+    return _STATUS_CACHE.get_or_compute(ws_key,'client_access_status',_build,ttl=4.0,force_refresh=force)
 
 
 class ClientVisibilityRequest(BaseModel):
@@ -1946,11 +2158,14 @@ def api_knowledge_base_recent(limit:int=6,days:int=56):
     return {"available":True,"items":items,"daily":daily,"days":days,"start":start.isoformat(),"total":len(rows)}
 
 @app.get("/api/knowledge-base")
-def api_knowledge_base():
-    result=knowledge_base_status()
-    if result.get("configured") and not getattr(app.state,"knowledge_objects",None):
-        result.update(restart_required=True,workspace_ready=False,connected=False,connection_state="restart_required",state_label="已初始化 · 请重启加载",restart_target_path=result["vault_path"])
-    return result
+def api_knowledge_base(refresh:int=0):
+    ws_key=str(active_workspace().root.resolve()) if active_workspace().initialized else 'uninitialized'
+    def _build():
+        result=knowledge_base_status()
+        if result.get("configured") and not getattr(app.state,"knowledge_objects",None):
+            result.update(restart_required=True,workspace_ready=False,connected=False,connection_state="restart_required",state_label="已初始化 · 请重启加载",restart_target_path=result["vault_path"])
+        return result
+    return _STATUS_CACHE.get_or_compute(ws_key,'knowledge_base',_build,ttl=4.0,force_refresh=bool(refresh))
 @app.get("/api/knowledge-objects")
 def api_knowledge_objects(request:Request):
     service,_=_knowledge_object_services(request);manager=_protection_manager(request)
@@ -2178,14 +2393,23 @@ def api_original_archive_state(session_id:str,payload:OriginalArchiveStateReques
     except ValueError as e:raise HTTPException(400,str(e))
 
 @app.get('/api/local-sources/status')
-def api_local_sources_status(request:Request):
+def api_local_sources_status(request:Request,refresh:int=0):
     _owner_read(request)
     from .client_visibility import hidden_client_types
-    from .local_source_status import status
-    registry,_=_client_services(request)
-    result=status()
-    result['hidden_client_types']=sorted(hidden_client_types(registry.context))
-    return result
+    from .source_adapters import canonical_tool_id, compute_unified_status
+    registry,permissions=_client_services(request)
+    ws_key=str(registry.context.root.resolve())
+    force=bool(refresh)
+    def _build():
+        result=_cached_local_sources_raw(ws_key,force_refresh=force)
+        enriched,_=_enriched_clients_snapshot(request,registry,permissions,ws_key,force_refresh=force)
+        clients_by_tool=_best_client_by_tool(enriched)
+        for src in result.get('sources') or []:
+            tk=canonical_tool_id(src.get('id'))
+            src.update(compute_unified_status(local_source=src,client_row=clients_by_tool.get(tk)))
+        result['hidden_client_types']=sorted(hidden_client_types(registry.context))
+        return result
+    return _STATUS_CACHE.get_or_compute(ws_key,'local_sources_status',_build,ttl=4.0,force_refresh=force)
 
 
 def _local_chat_collector(source: str, profile_id: str | None = None):
@@ -2478,6 +2702,7 @@ def api_writer_version_undo(version:str,request:Request):
                     if cand.get('status')=='written' and cand.get('writer_version')==version:
                         revert_candidate_written(cid,version);update_review_state(cid)
                 except ValueError:pass
+            _WIKI_SNAPSHOT.invalidate()
             return result|({'candidate_id':cid} if cid else {})
         except FileNotFoundError as e:raise HTTPException(404,str(e))
         except PermissionError as e:raise HTTPException(403,str(e))
@@ -2675,26 +2900,41 @@ def _organization_auth_revision(client,scopes):
     revision={'client':client,'created_at':row['created_at'],'rotated_at':row['rotated_at'],'rules':permissions.policies(client)}
     return hashlib.sha256(json.dumps(revision,sort_keys=True).encode()).hexdigest()
 
-@app.get('/api/wiki/status')
-def api_wiki_status(request:Request):
-    _owner_read(request)
+def _build_wiki_status_snapshot(ws):
     from .knowledge_wiki import KnowledgeWiki
-    service=KnowledgeWiki(active_workspace());result=service.status()
-    result['connected_clients']=[{'name':r['display_name'],'id':r['internal_id']} for r in app.state.client_registry.list_clients() if r['status'] in {'authenticated','read_verified'}]
-    result['pages']=service.pages(list_candidates())
-    return result
+    from .memory_pipeline import in_workspace
+    with in_workspace(ws):
+        service=KnowledgeWiki(ws)
+        candidates=list_candidates()
+        result=service.status(candidates=candidates)
+        registry=getattr(app.state,'client_registry',None)
+        result['connected_clients']=[{'name':r['display_name'],'id':r['internal_id']} for r in (registry.list_clients() if registry else []) if r['status'] in {'authenticated','read_verified'}]
+        result['pages']=service.pages(candidates)
+        return result
+
+@app.get('/api/wiki/status')
+def api_wiki_status(request:Request,refresh:int=0):
+    _owner_read(request)
+    ws=active_workspace()
+    ws_key=str(ws.root.resolve())
+    return _WIKI_SNAPSHOT.get(ws_key,lambda:_build_wiki_status_snapshot(ws),force_refresh=bool(refresh))
 
 @app.post('/api/wiki/pause')
 def api_wiki_pause(request:Request):
     _same_origin(request);_owner(request)
     from .knowledge_wiki import KnowledgeWiki
-    return KnowledgeWiki(active_workspace()).pause()
+    res=KnowledgeWiki(active_workspace()).pause()
+    _WIKI_SNAPSHOT.invalidate()
+    return res
 
 @app.post('/api/wiki/resume')
 def api_wiki_resume(request:Request):
     _same_origin(request);_owner(request)
     from .knowledge_wiki import KnowledgeWiki
-    try:return KnowledgeWiki(active_workspace()).resume()
+    try:
+        res=KnowledgeWiki(active_workspace()).resume()
+        _WIKI_SNAPSHOT.invalidate()
+        return res
     except ValueError as exc:raise HTTPException(409,str(exc))
 
 def _wiki_saved_source(entry_path,source_id):
@@ -3058,7 +3298,7 @@ def api_candidate_writer_apply(candidate_id:str,request:CandidateWriteApplyReque
         if c['status']=='pending':
             review_candidate(candidate_id,'accept');c=candidate_source(candidate_id)
         meta=production_apply(request.preview,request.owner_confirmed,"production",validate=lambda _: _validate_candidate_evidence(c))
-        mark_candidate_written(candidate_id,meta["version"]);update_review_state(candidate_id)
+        mark_candidate_written(candidate_id,meta["version"]);update_review_state(candidate_id);_WIKI_SNAPSHOT.invalidate()
         return {"written":True,"candidate_id":candidate_id,"version":meta["version"],"target":meta["target"],"diff":meta.get("diff")}
     except CandidateAuthorizationError as e:raise HTTPException(403,e.detail())
     except PermissionError as e: raise HTTPException(403,str(e))
@@ -3072,7 +3312,7 @@ def api_candidate_writer_undo(candidate_id:str,request:CandidateWriteRequest,htt
         if c["status"]!="written" or not version: raise HTTPException(409,"候选当前不可撤销（状态："+c["status"]+"）")
         if request.writer_version is not None and request.writer_version!=version:raise HTTPException(409,"写入版本已变化，请重新核对后撤销")
         result=production_undo(version,request.owner_confirmed,"production")
-        revert_candidate_written(candidate_id,version);update_review_state(candidate_id)
+        revert_candidate_written(candidate_id,version);update_review_state(candidate_id);_WIKI_SNAPSHOT.invalidate()
         return {"undone":True,"candidate_id":candidate_id,"version":version,"target":result["target"]}
     except PermissionError as e: raise HTTPException(403,str(e))
     except ValueError as e: raise HTTPException(400,str(e))

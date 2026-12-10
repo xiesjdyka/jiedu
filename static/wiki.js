@@ -32,9 +32,57 @@ function wikiSplitPages(pages,hasRoles){
   history.sort((a,b)=>(wikiRole(a,hasRoles)==='evolution_log'?0:1)-(wikiRole(b,hasRoles)==='evolution_log'?0:1));
   return {live,main,history};
 }
+/* ---------- B2 · Phase 2：知识关联脉络与替代提示（百科、搜索结果、阅读区共用） ----------
+   related: [{name,path,relation,relation_label,basis,note}]   superseded_by: {path,title,reason}|null
+   字段缺失或为空时一律返回空字符串，界面不留空壳。 */
+const KNOWLEDGE_RELATION_LABELS={depends_on:'依赖',uses:'用到',used_by:'被用于',part_of:'属于',contains:'包含',related:'相关',related_to:'相关',successor:'后续',predecessor:'前身',renamed_from:'曾用名',tool:'工具',topic:'专题',project:'项目'};
+const knowledgeMdPath=path=>typeof path==='string'&&/\.md$/i.test(path.trim());
+/* 百科分组 key 是「kind · group」；related 里给的 group 可能只有名字，也可能是完整 key */
+function knowledgeGroupKey(group,kind){
+  const pages=typeof wikiData!=='undefined'&&wikiData?.pages||[],name=String(group||'').trim();
+  const hit=pages.find(p=>(p.group===name||`${p.kind} · ${p.group}`===name)&&(!kind||p.kind===kind))||pages.find(p=>p.group===name||`${p.kind} · ${p.group}`===name);
+  return hit?`${hit.kind} · ${hit.group}`:'';
+}
+/* 百科数据还没加载时先当作可点（点开后再核对）；已加载且找不到这个分组，就渲染成静态标签 */
+function knowledgeGroupKnown(group,kind){return !(typeof wikiData!=='undefined'&&wikiData?.pages)||!!knowledgeGroupKey(group,kind)}
+let wikiPendingGroup=null;
+function openKnowledgeGroup(group,kind){
+  wikiPendingGroup={group,kind};
+  if(wikiPageVisible()&&wikiData){wikiRenderSignature='';renderKnowledgeWiki(wikiData);window.scrollTo({top:0,behavior:'smooth'})}
+  else switchPage('wiki');
+}
+function knowledgeRelatedHtml(related,title='相关项目与工具'){
+  const list=(Array.isArray(related)?related:[]).filter(r=>r&&(r.name||r.path||r.group));
+  if(!list.length)return '';
+  const chip=r=>{const label=r.relation_label||KNOWLEDGE_RELATION_LABELS[r.relation]||'';const tip=[r.note,r.basis].filter(Boolean).join(' · ');
+    const name=r.name||String(r.path).split(/[\\/]/).pop().replace(/\.md$/i,'');
+    const inner=`${label?`<em>${esc(label)}</em>`:''}<b>${esc(name)}</b>`;
+    /* B2-r2：只有明确的 .md 页面才去打开原文；没有单独页面但带 group 的，点进百科对应分组；两者都没有就是温和的静态标签 */
+    const group=!knowledgeMdPath(r.path)&&typeof r.group==='string'&&r.group.trim()&&knowledgeGroupKnown(r.group,r.kind)?r.group.trim():'';
+    return knowledgeMdPath(r.path)?`<button type="button" class="kn-related-chip" data-kn-open="${esc(r.path)}"${tip?` title="${esc(tip)}"`:''}>${inner}<span class="kn-arrow" aria-hidden="true">↗</span></button>`:
+      group?`<button type="button" class="kn-related-chip" data-kn-group="${esc(group)}"${r.kind?` data-kn-kind="${esc(r.kind)}"`:''} title="${esc(tip?tip+' · ':'')}还没有单独的页面，到百科里看这个分组">${inner}<span class="kn-arrow" aria-hidden="true">→</span></button>`:
+      `<span class="kn-related-chip is-static"${tip?` title="${esc(tip)}"`:''}>${inner}</span>`};
+  return `<nav class="kn-related" aria-label="${esc(title)}"><span class="kn-related-title">${esc(title)}</span><div class="kn-related-list">${list.map(chip).join('')}</div></nav>`;
+}
+function knowledgeSupersededHtml(sup){
+  if(!sup||typeof sup!=='object'||!(sup.path||sup.title))return '';
+  return `<div class="kn-superseded" role="note"><span class="kn-superseded-icon" aria-hidden="true">↻</span><div class="kn-superseded-text"><strong>这条内容已有更新版本</strong><p>${sup.reason?esc(sup.reason):'下面是以前的记录，保留着方便回看。'}${sup.title?`<span class="kn-superseded-title">新版本：${esc(sup.title)}</span>`:''}</p></div>${sup.path?`<button type="button" class="kn-superseded-go" data-kn-open="${esc(sup.path)}">看新版本 <span aria-hidden="true">→</span></button>`:''}</div>`;
+}
+function bindKnowledgeLinks(root){root?.querySelectorAll('[data-kn-open],[data-kn-group]').forEach(b=>{if(b.dataset.knBound)return;b.dataset.knBound='1';b.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();
+  if(b.dataset.knGroup){b.closest('dialog[open]')?.close();openKnowledgeGroup(b.dataset.knGroup,b.dataset.knKind||'');return}
+  openRetrievedSource(b.dataset.knOpen,null,null,[],{kind:'knowledge'})})})}
+/* 阅读区顶部：从调用方传入的字段，或已加载的百科数据里找这一页的替代 / 关联信息 */
+function knowledgeReaderNotice(path,options={}){
+  const page=(typeof wikiData!=='undefined'&&wikiData?.pages||[]).find(p=>p.path===path);
+  const sup=options.superseded_by!==undefined?options.superseded_by:page?.superseded_by,related=options.related!==undefined?options.related:page?.related;
+  const html=knowledgeSupersededHtml(sup)+knowledgeRelatedHtml(related);
+  return html?`<div class="kn-reader-notice">${html}</div>`:'';
+}
 const wikiPlain=text=>String(text||'').replace(/^[#>*\-\s]+/gm,'').replace(/\s+/g,' ').trim();
 
 function renderKnowledgeWiki(d){
+  if(wikiPendingGroup&&d){const {group,kind}=wikiPendingGroup;wikiPendingGroup=null;const key=knowledgeGroupKey(group,kind);
+    if(key)wikiViewGroup=key;else if(typeof showToast==='function')showToast('百科里暂时还没有「'+group+'」这个分组。')}
   const signature=JSON.stringify([d,wikiViewGroup]);if(signature===wikiRenderSignature&&$('#wikiHub').dataset.loaded==='true'&&$('#wikiHub').querySelector('button'))return;wikiRenderSignature=signature;
   const host=$('#wikiHub'),connected=(d.connected_clients||[]).length>0;
   const started=!!(d.started_at||d.enabled||(d.jobs||[]).length),counts=d.counts||{},done=(counts.processed||0)+(counts.skipped||0),total=Object.values(counts).reduce((a,b)=>a+b,0),schedule=d.schedule||{},suggestions=d.candidate_summary||{};
@@ -61,8 +109,8 @@ function renderKnowledgeWiki(d){
     host.innerHTML=`<div class="wiki-statusbar"><span><i aria-hidden="true"></i>${esc(labels[d.phase]||'整理中')}${total?' · 已看过 '+done+'/'+total+' 份资料':''}</span><span>${esc(daily)}</span>${d.next_round_changed_sources?`<span>${d.next_round_changed_sources} 份改动留到下一轮</span>`:''}<button id="wikiRefresh" class="wiki-text-button" type="button">刷新</button>${d.enabled?'<button id="wikiPause" class="wiki-text-button" type="button">暂停百科整理</button>':''}${suggestions.pending?`<button id="wikiReview" class="wiki-text-button" type="button">本轮有 ${suggestions.pending} 条等你确认</button>`:''}${suggestions.saved?`<span>本轮已保存 ${suggestions.saved} 条</span>`:''}${suggestions.unavailable?'<span>建议数量稍后刷新</span>':''}</div>${recovery}<div id="wikiCollection"></div>${details}<p id="wikiActionFeedback" role="status"></p>`;
     const collection=$('#wikiCollection');
     const versionButton=p=>p.version_count===0?'':`<button class="wiki-version-button" data-wiki-versions="${esc(p.path)}" data-wiki-title="${esc(p.title)}" type="button"><span aria-hidden="true">⟲</span>版本历史${Number(p.version_count)>0?` · ${Number(p.version_count)}`:''}</button>`;
-    const pageRow=(p,variant='')=>`<article class="wiki-entry${variant?' is-'+variant:''}">${variant==='live'?'<span class="wiki-live-badge"><i aria-hidden="true"></i>当前状态 · 以这页为准</span>':''}<h3>${esc(p.title)}</h3><small>${esc(p.temporal_label||'记录时间待确认')}</small><div class="wiki-entry-body">${renderSafeMarkdown(p.body_preview||'')}</div><div class="wiki-entry-actions"><button class="wiki-document" data-wiki-path="${esc(p.path)}" type="button">${p.body_truncated?'读全文':'打开这一页'}</button>${versionButton(p)}</div>${p.sources?.length?`<details data-wiki-detail="${esc(p.path)}"><summary>看原话 · ${p.sources.length} 处</summary>${p.sources.map(s=>`<div class="wiki-citation"><blockquote>${esc(s.quote||'这条旧记录没存原话')}</blockquote><button class="wiki-source-link" data-wiki-entry="${esc(p.path)}" data-wiki-source="${esc(s.source_id||'')}" data-wiki-fallback="${esc(s.path)}" type="button">查看原话和前后文</button></div>`).join('')}</details>`:'<small>还没有关联的聊天原文</small>'}</article>`;
-    const entityHeader=e=>e?`<section class="wiki-entity-summary"><strong>${esc(e.status||'最近状态待确认')}</strong><p>${e.status_basis==='owner_confirmed'?'你在 '+esc(e.confirmed_at)+' 确认过':'这是从过去的资料里整理出来的，最新进展以你确认为准。'}</p>${e.relationship_note?`<p>${esc(e.relationship_note)}</p>`:''}${e.phases?.length?`<details><summary>以前的名字和阶段</summary>${e.phases.map(p=>`<p>${esc(p.name||p.label||p.title||p.path||'')} · ${esc(p.description||p.note||'')}</p>`).join('')}</details>`:''}</section>`:'';
+    const pageRow=(p,variant='')=>`<article class="wiki-entry${variant?' is-'+variant:''}">${variant==='live'?'<span class="wiki-live-badge"><i aria-hidden="true"></i>当前状态 · 以这页为准</span>':''}${knowledgeSupersededHtml(p.superseded_by)}<h3>${esc(p.title)}</h3><small>${esc(p.temporal_label||'记录时间待确认')}</small><div class="wiki-entry-body md-body">${renderSafeMarkdown(p.body_preview||'')}</div>${knowledgeRelatedHtml(p.related)}<div class="wiki-entry-actions"><button class="wiki-document" data-wiki-path="${esc(p.path)}" type="button">${p.body_truncated?'读全文':'打开这一页'}</button>${versionButton(p)}</div>${p.sources?.length?`<details data-wiki-detail="${esc(p.path)}"><summary>看原话 · ${p.sources.length} 处</summary>${p.sources.map(s=>`<div class="wiki-citation"><blockquote>${esc(s.quote||'这条旧记录没存原话')}</blockquote><button class="wiki-source-link" data-wiki-entry="${esc(p.path)}" data-wiki-source="${esc(s.source_id||'')}" data-wiki-fallback="${esc(s.path)}" type="button">查看原话和前后文</button></div>`).join('')}</details>`:'<small>还没有关联的聊天原文</small>'}</article>`;
+    const entityHeader=e=>e?`<section class="wiki-entity-summary">${knowledgeSupersededHtml(e.superseded_by)}<strong>${esc(e.status||'最近状态待确认')}</strong><p>${e.status_basis==='owner_confirmed'?'你在 '+esc(e.confirmed_at)+' 确认过':'这是从过去的资料里整理出来的，最新进展以你确认为准。'}</p>${e.relationship_note?`<p>${esc(e.relationship_note)}</p>`:''}${knowledgeRelatedHtml(e.related,'这个项目关联的')}${e.phases?.length?`<details><summary>以前的名字和阶段</summary>${e.phases.map(p=>`<p>${esc(p.name||p.label||p.title||p.path||'')} · ${esc(p.description||p.note||'')}</p>`).join('')}</details>`:''}</section>`:'';
     if(wikiViewGroup){
       const pages=groups.get(wikiViewGroup),daily=pages[0].group==='日常事项',split=wikiSplitPages(pages,hasRoles);
       const rows=(list,variant)=>list.map(p=>(daily?`<h3 class="wiki-daily-name">${esc(p.entity_name||p.title)}</h3>`:'')+pageRow(p,variant)).join('');
@@ -79,23 +127,24 @@ function renderKnowledgeWiki(d){
     host.querySelectorAll('[data-wiki-source]').forEach(b=>b.onclick=()=>openWikiEvidence(b.dataset.wikiEntry,b.dataset.wikiSource,b.dataset.wikiFallback));
     host.querySelectorAll('[data-wiki-path]').forEach(b=>b.onclick=()=>openRetrievedSource(b.dataset.wikiPath));
     host.querySelectorAll('[data-wiki-versions]').forEach(b=>b.onclick=()=>openWikiVersions(b.dataset.wikiVersions,b.dataset.wikiTitle));
+    bindKnowledgeLinks(host);
   }
   host.dataset.loaded='true';host.querySelectorAll('details[data-wiki-detail]').forEach(n=>{n.open=openDetails.has(n.dataset.wikiDetail)});
-  $('#wikiConnect')?.addEventListener('click',()=>switchPage('access'));$('#wikiReview')?.addEventListener('click',()=>switchPage('memory'));$('#wikiRefresh')?.addEventListener('click',event=>{const b=event.currentTarget;b.disabled=true;b.textContent='正在刷新…';wikiRenderSignature='';loadKnowledgeWiki().finally(()=>{if(b.isConnected){b.disabled=false;b.textContent='刷新'}})});
+  $('#wikiConnect')?.addEventListener('click',()=>switchPage('access'));$('#wikiReview')?.addEventListener('click',()=>switchPage('memory'));$('#wikiRefresh')?.addEventListener('click',event=>{const b=event.currentTarget;b.disabled=true;b.textContent='正在刷新…';wikiRenderSignature='';loadKnowledgeWiki(true).finally(()=>{if(b.isConnected){b.disabled=false;b.textContent='刷新'}})});
   $('#wikiCopy')?.addEventListener('click',async()=>{try{if(!await copyText(manualRecovery?schedule.recovery.instructions:d.instructions))throw Error('copy failed');$('#wikiActionFeedback').textContent=manualRecovery?'已复制，发给原来那个 AI 就能接着整理。':started?'已复制，发给 AI 就能继续。':'已复制，发给已连接的 AI 就能开始。'}catch(e){$('#wikiActionFeedback').textContent='没复制成功，再试一次。'}});
-  $('#wikiPause')?.addEventListener('click',async event=>{const b=event.currentTarget;b.disabled=true;b.textContent='正在暂停…';try{await apiPost('/api/wiki/pause',{});await loadKnowledgeWiki()}catch(e){$('#wikiActionFeedback').textContent='暂停没成功，刷新后再试一次。';if(b.isConnected){b.disabled=false;b.textContent='暂停百科整理'}}});
-  $('#wikiResume')?.addEventListener('click',async event=>{const b=event.currentTarget;b.disabled=true;b.textContent='正在恢复…';try{await apiPost('/api/wiki/resume',{});await loadKnowledgeWiki()}catch(e){$('#wikiActionFeedback').textContent='恢复没成功，刷新后再试一次。';if(b.isConnected){b.disabled=false;b.textContent='恢复百科整理'}}});
+  $('#wikiPause')?.addEventListener('click',async event=>{const b=event.currentTarget;b.disabled=true;b.textContent='正在暂停…';try{await apiPost('/api/wiki/pause',{});await loadKnowledgeWiki(true)}catch(e){$('#wikiActionFeedback').textContent='暂停没成功，刷新后再试一次。';if(b.isConnected){b.disabled=false;b.textContent='暂停百科整理'}}});
+  $('#wikiResume')?.addEventListener('click',async event=>{const b=event.currentTarget;b.disabled=true;b.textContent='正在恢复…';try{await apiPost('/api/wiki/resume',{});await loadKnowledgeWiki(true)}catch(e){$('#wikiActionFeedback').textContent='恢复没成功，刷新后再试一次。';if(b.isConnected){b.disabled=false;b.textContent='恢复百科整理'}}});
   if(focused)document.getElementById(focused)?.focus({preventScroll:true});
   if(Math.abs(window.scrollY-scrollKeep)>2)window.scrollTo(0,scrollKeep);
 }
 function wikiPageVisible(){return activePage==='wiki'||activePage==='memory'&&$('#organizeWikiRecords')?.open&&$('#wikiHub')?.closest('#organizeWikiRecords')}
 /* 轮询避让：窗口在后台、弹窗/抽屉开着、或用户刚点过鼠标/正在选文字时，推迟这次刷新，避免重绘吞掉点击 */
 function wikiShouldDeferPoll(){return document.hidden||!!document.querySelector('dialog[open]')||(window.jieduUserBusy?.($('#wikiHub'))??false)}
-async function loadKnowledgeWiki(){
+async function loadKnowledgeWiki(forceRefresh=false){
   clearTimeout(wikiRefreshTimer);const sequence=++wikiRequestSequence,navigation=pageNavigationSequence,host=$('#wikiHub');
   if(!host.dataset.loaded)host.innerHTML='<p class="wiki-loading" role="status">正在加载…</p>';
-  try{const raw=await api('/api/wiki/status',{ttl:0,force:true,scope:'wiki'});if(sequence!==wikiRequestSequence||navigation!==pageNavigationSequence||!wikiPageVisible())return;const d=await wikiCompatibilityStatus(raw);if(sequence!==wikiRequestSequence||navigation!==pageNavigationSequence||!wikiPageVisible())return;wikiData=d;renderKnowledgeWiki(d);wikiRefreshTimer=setTimeout(function poll(){if(!wikiPageVisible())return;if(wikiShouldDeferPoll()){wikiRefreshTimer=setTimeout(poll,document.hidden?30000:4000);return}loadKnowledgeWiki()},15000)}
-  catch(e){if(sequence!==wikiRequestSequence||navigation!==pageNavigationSequence||!wikiPageVisible()||e.name==='AbortError')return;wikiRenderSignature='';host.innerHTML=`<section class="wiki-welcome" role="alert"><h2>${e.status===404?'知识百科要等后台更新':'暂时连不上知识百科'}</h2><p>${e.status===404?'后台更新到新版后，刷新这一页就能用。':'请确认界渡正在运行，然后重试。已有的知识都还在。'}</p><button id="wikiRetry" class="secondary" type="button">重试</button></section>`;$('#wikiRetry').onclick=loadKnowledgeWiki}
+  try{const raw=await api(forceRefresh?'/api/wiki/status?refresh=1':'/api/wiki/status',{ttl:0,force:true,scope:'wiki'});if(sequence!==wikiRequestSequence||navigation!==pageNavigationSequence||!wikiPageVisible())return;const d=await wikiCompatibilityStatus(raw);if(sequence!==wikiRequestSequence||navigation!==pageNavigationSequence||!wikiPageVisible())return;wikiData=d;renderKnowledgeWiki(d);wikiRefreshTimer=setTimeout(function poll(){if(!wikiPageVisible())return;if(wikiShouldDeferPoll()){wikiRefreshTimer=setTimeout(poll,document.hidden?30000:4000);return}loadKnowledgeWiki(false)},15000)}
+  catch(e){if(sequence!==wikiRequestSequence||navigation!==pageNavigationSequence||!wikiPageVisible()||e.name==='AbortError')return;wikiRenderSignature='';host.innerHTML=`<section class="wiki-welcome" role="alert"><h2>${e.status===404?'知识百科要等后台更新':'暂时连不上知识百科'}</h2><p>${e.status===404?'后台更新到新版后，刷新这一页就能用。':'请确认界渡正在运行，然后重试。已有的知识都还在。'}</p><button id="wikiRetry" class="secondary" type="button">重试</button></section>`;$('#wikiRetry').onclick=()=>loadKnowledgeWiki(true)}
 }
 if(!window.__wikiVisibilityBound){window.__wikiVisibilityBound=true;document.addEventListener('visibilitychange',()=>{if(!document.hidden&&wikiPageVisible()&&wikiData){clearTimeout(wikiRefreshTimer);wikiRefreshTimer=setTimeout(loadKnowledgeWiki,400)}})}
 

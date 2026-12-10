@@ -134,16 +134,27 @@ def _window_context(row,source_passages,remaining):
     return {'kind':'section_window','sections':sections,'window':{'before':1,'after':1},
             'omitted':{'passages_outside_window':max(0,len(source_passages)-len(window)),'characters_due_to_budget':truncated}},used
 
-def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budget=6000,folder=None,project=None,source_type=None,vector_hits=(),requested_mode='keyword'):
+def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budget=6000,folder=None,project=None,source_type=None,vector_hits=(),requested_mode='keyword',entities=None):
     started=time.perf_counter();query=query.strip()
     if not query or len(query)>500:raise ValueError('查询须为 1–500 个字符')
     if folder:
         folder=folder.replace('\\','/').strip('/')
         if any(p in {'','..','.'} for p in folder.split('/')) or ':' in folder:raise ValueError('目录筛选必须是工作区内相对目录')
     if project and any(c in project for c in '/\\'):raise ValueError('项目筛选只接受项目名')
-    from .knowledge_entities import KnowledgeEntities
-    entities=KnowledgeEntities(context);project_entity=entities.resolve(name=project) if project and scope=='formal' else None
-    qt=terms(query);documents=[];skipped=Counter();bytes_read=0;file_count=0;rows=[];source_passages={}
+    if entities is None:
+        from .knowledge_entities import KnowledgeEntities
+        entities=KnowledgeEntities(context)
+    routing=entities.expand_routing(project=project,query=query) if scope=='formal' else {'matched_entity':None,'expanded_aliases':[],'expanded_paths':[],'one_hop_paths':[]}
+    project_entity=entities.resolve(name=project) if project and scope=='formal' else None
+    base_qt=terms(query)
+    alias_qt=[]
+    if scope=='formal' and routing.get('expanded_aliases'):
+        for alias in routing['expanded_aliases']:
+            for t in terms(alias):
+                if t not in base_qt and t not in alias_qt:alias_qt.append(t)
+    qt=list(dict.fromkeys(base_qt+alias_qt))
+    one_hop_paths=list(routing.get('one_hop_paths') or []) if scope=='formal' else []
+    documents=[];skipped=Counter();bytes_read=0;file_count=0;rows=[];source_passages={}
     for path in files:
         try:
             relative=path.resolve().relative_to(context.root.resolve()).as_posix()
@@ -156,8 +167,11 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
             elif first not in ({'00_系统','01_当前状态','02_项目','03_知识'} if scope=='formal' else {'90_原始档案'} if scope=='evidence' else {'99_收件箱'}):continue
             if folder and not relative.startswith(folder+'/'):continue
             if project and scope=='formal':
-                prefixes=project_entity['paths'] if project_entity else ['02_项目/'+project]
-                if not any(relative.startswith(prefix.rstrip('/')+'/') for prefix in prefixes):continue
+                if project_entity:
+                    prefixes=list(dict.fromkeys([*routing.get('expanded_paths',[]),*routing.get('one_hop_paths',[]),'02_项目/'+project_entity['name'],'02_项目/'+project]))
+                else:
+                    prefixes=['02_项目/'+project]
+                if not any(relative==prefix or relative.startswith(prefix.rstrip('/')+'/') for prefix in prefixes):continue
             if file_count>=MAX_FILES or bytes_read>=MAX_SCAN_BYTES or time.perf_counter()-started>3:
                 skipped['scan_budget']+=1;break
             stat=path.stat();version=file_version(stat)
@@ -195,13 +209,24 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
                 doc_rows.append({**p,'role':p.get('message_role'),'source_path':relative,'document_title':path.stem,'title':path.stem,'scope':scope,'project':meta.get('project') or (Path(relative).parts[1] if relative.startswith('02_项目/') else None),'source_type':kind,'version':version,'source_version':vector_hit.get('source_version') or digest,'session_id':vector_hit.get('session_id'),'sha256':digest,'chunk_id':f'p1-{version}-{byte_start}','position':{'byte_start':byte_start,'byte_end':byte_end,'line_start':p['line_start'],'line_end':p['line_end']},'document_date':meta.get('updated') or meta.get('date'),'section_dates':dates,'document_role':role or None,'validity':{k:meta.get(k) for k in ('valid_from','valid_until','superseded_by','supersedes','source_version') if meta.get(k)},'temporal_status':temporal,'source':{k:v for k,v in meta.items() if k.startswith('source_')},'verification':'ocr_unverified' if kind=='derived_document' and ('OCR' in text[:begin+1500] or 'ocr' in text[:begin+1500]) else 'unconfirmed_inbox' if scope=='inbox' else 'raw_evidence' if scope in {'evidence','workspace'} else 'source_statement','_present':present,'_folded':folded,'_vector_rank':vector_rank})
             documents.append(doc_terms);rows.extend(doc_rows)
         except (OSError,ValueError,UnicodeError):skipped['unreadable_or_encoding']+=1
-    df=Counter(t for r in rows for t in set(r['_present']));n=max(1,len(rows));project_names={r['project'] for r in rows if r.get('project')};named=[p for p in project_names if p in query]
-    project_only=bool(named) and not any(not any(term in project for project in named) for term in qt)
+    df=Counter(t for r in rows for t in set(r['_present']));n=max(1,len(rows));project_names={r['project'] for r in rows if r.get('project')}
+    named=[p for p in project_names if p in query]
+    expanded_aliases=list(routing.get('expanded_aliases') or []) if scope=='formal' else []
+    if scope=='formal' and routing.get('matched_entity'):
+        mname=routing['matched_entity'].get('name')
+        if mname and mname in project_names and mname not in named:
+            named.append(mname)
+    named_tokens=list(dict.fromkeys([*named,*expanded_aliases]))
+    project_only=bool(named) and not any(not any(term in name for name in named_tokens) for term in base_qt)
     historic=bool(re.search(r'以前|当时|旧方案|历史方案|历史决定|最初|早期|20\d{2}-\d{2}-\d{2}',query))
     current_intent=bool(re.search('现在|目前|最新|当前',query)) and not historic
-    rows=[r for r in rows if (not named or not r.get('project') or r['project'] in named)
+    alias_set=set(alias_qt)
+    def _in_one_hop(rel_path:str)->bool:
+        return bool(one_hop_paths and any(rel_path==p or rel_path.startswith(p.rstrip('/')+'/') for p in one_hop_paths))
+    rows=[r for r in rows if (not named or not r.get('project') or r['project'] in named or _in_one_hop(r['source_path']))
           and (r['_vector_rank'] or (project_only and r.get('project') in named) or
-               any(t in r['_folded'] and not any(t in p for p in named) for t in r['_present']))]
+               _in_one_hop(r['source_path']) or
+               any(t in r['_folded'] and (t in alias_set or not any(t in p for p in named)) for t in r['_present']))]
     for r in rows:
         matched=r['_present'];body=r['_folded'];section=r['section_title'].casefold()
         score=sum((math.log(1+(n-df[t]+.5)/(df[t]+.5)))*(1+math.log(1+min(body.count(t),3)) if t in body else .45)*(len(t)**.7) for t in matched)

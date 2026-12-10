@@ -326,6 +326,9 @@ def status():
             'last_error':error,'history_coverage':current.get('history_coverage')})
     all_sources = [codex_source, hermes_source, dsh_source, claude_source, cursor_source,
                    *four_sources, doubao_source]
+    from .source_adapters import compute_unified_status
+    for src in all_sources:
+        src.update(compute_unified_status(local_source=src))
     return {'sources': all_sources,
             'detected_source_ids': [x['id'] for x in all_sources
                                     if x['detected'] and x['readable']],

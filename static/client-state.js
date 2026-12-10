@@ -1,6 +1,6 @@
 /* 界渡 · AI 客户端连接状态的唯一来源（第 39 轮）
  * 首页双盘、设置页胶囊标签、「连接 AI」页客户端卡片都从这里取状态，判定规则只写这一份。
- * 数据：/api/client-access/status（「连接 AI」页同一个接口）+ /api/local-sources/status（只用来区分「本机已发现」）。
+ * 数据：/api/client-access/status（「连接 AI」页同一个接口）+ /api/local-sources/status（本机已发现 + 自动保存聊天状态，和 MCP 连接合成每个工具的综合三态）。
  * 任何地方读到这两个接口（「连接 AI」页 5 秒轮询、首页刷新、这里自己的轮询），都会在同一刻广播 jiedu:ai-state，
  * 订阅方立即重绘，所以两边不会出现一边新一边旧。 */
 (function(){
@@ -36,16 +36,56 @@
     return evidence.state==='ok'||(evidence.state==='idle'&&client.configuration_current===true&&client.configuration_state!=='bundle_prepared');
   }
   function recentRead(client){return client?.read_verification_current===true&&connection(client).state==='ok'}
+  /* B2：全站连接 / 来源状态统一成三态——已连接 / 未连接 / 需处理。
+     后端返回 unified_status / unified_label / unified_hint 时直接用；旧后台没有这些字段时按同样的三态兜底：
+     正常连上 → 已连接；没接上（包括暂停、本机没找到）→ 未连接；只有真出错（配置损坏、保存出错）才算需处理。 */
+  const UNIFIED={connected:{state:'ok',label:'已连接'},disconnected:{state:'off',label:'未连接'},attention:{state:'warn',label:'需处理'}};
+  function unifiedFrom(item){const u=item&&UNIFIED[item.unified_status];return u?{status:item.unified_status,state:u.state,label:item.unified_label||u.label,hint:item.unified_hint||''}:null}
+  const make=(status,hint)=>({status,state:UNIFIED[status].state,label:UNIFIED[status].label,hint:hint||''});
+  const BROKEN_CONFIG=new Set(['invalid','unreadable']);
+  function unifiedClient(client,legacy,kind=client?.client_type){
+    const direct=unifiedFrom(client);if(direct)return direct;
+    const evidence=connection(client,legacy);
+    if(isConnected(client,legacy,kind))return make('connected',client?(recentRead(client)&&client.last_read_at?'最近读取成功':'连接设置正常'):'现有连接可用');
+    if(client&&(client.status==='configuration_failed'||BROKEN_CONFIG.has(client.configuration_state)))return make('attention',evidence.hint||'连接设置出了问题，需要重新连接');
+    return make('disconnected',client?.status==='revoked'?'这个连接已删除':evidence.hint);
+  }
+  function unifiedSource(source){
+    const direct=unifiedFrom(source);if(direct)return direct;
+    if(!source)return make('disconnected','还没开始自动保存');
+    const participating=Boolean(source.participating??source.configured??source.enabled);
+    const broken=Boolean(source.last_error||source.readable===false||source.history?.status==='error'||source.history?.status==='failed'||source.live?.status==='error');
+    if(participating&&!source.paused&&broken)return make('attention','保存聊天时出了点问题');
+    if(participating&&!source.paused&&source.detected!==false&&source.source_detected!==false)return make('connected','正在自动保存新聊天');
+    return make('disconnected',source.paused?'已暂停保存新聊天，存好的都还在':source.detected===false||source.source_detected===false?'这台电脑上没找到它':'还没开始自动保存');
+  }
+  /* B2-r2：同一个工具在首页、聊天记录、连接 AI、故障排查四处只用这一份综合状态——
+     MCP 连接（unifiedClient）和本机聊天自动保存（unifiedSource）合在一起看：任一边需处理 → 需处理；
+     任一边已接通 → 已连接（没配 MCP、只开了自动保存聊天也算）；两边都没接上 → 未连接。 */
+  function sourceOf(key,src){return ((src||sources)?.sources||[]).find(x=>(x.id||x.source_id)===key)||null}
+  function mergeUnified(c,s){
+    if(c.status==='attention')return c;
+    if(s?.status==='attention')return s;
+    if(c.status==='connected')return c;
+    if(s?.status==='connected')return {...s,hint:s.hint||'正在自动保存新聊天'};
+    return c;
+  }
+  function unifiedTool(client,legacy,kind=client?.client_type||legacy?.claimed_id,src){
+    const source=kind?sourceOf(kind,src):null;
+    return mergeUnified(unifiedClient(client,legacy,kind),source?unifiedSource(source):null);
+  }
+  /* 后端标为需处理（unified_status）的记录照常参与；同一工具有多条时优先用没撤销的那条，只剩撤销记录时也交给统一规则判断，不再直接当成"没有" */
+  const pickClient=(rows,key)=>rows.find(r=>r.client_type===key&&r.status!=='revoked')||rows.find(r=>r.client_type===key&&r.unified_status)||rows.find(r=>r.client_type===key)||null;
   function derive(status,sources){
     const hidden=new Set(status?.hidden_client_types||[]);
-    const reg=(status?.registered||[]).filter(r=>r.status!=='revoked');
-    const legacy=(status?.legacy||[]).filter(r=>r.configured);
+    const reg=status?.registered||[];
+    const legacy=(status?.legacy||[]).filter(r=>r.configured||r.unified_status);
     const src=new Map((sources?.sources||[]).map(x=>[x.id||x.source_id,x]));
     return ORDER.filter(k=>!hidden.has(k)).map((key,i)=>{
-      const client=reg.find(r=>r.client_type===key),leg=legacy.find(r=>r.claimed_id===key),found=!!src.get(key)?.detected;
-      const evidence=connection(client,leg,{detected:found}),connected=isConnected(client,leg,key);
-      return {key,label:NAMES[key],state:connected?'ok':'off',statusLabel:connected?'已连接':'未连接',
-        hint:connected?(client?'当前连接配置已核验':'现有连接已配置'):evidence.hint,detected:found||!!client||!!leg,order:i};
+      const client=pickClient(reg,key),leg=legacy.find(r=>r.claimed_id===key),found=!!src.get(key)?.detected;
+      const evidence=connection(client,leg,{detected:found}),u=unifiedTool(client,leg,key,sources);
+      return {key,label:NAMES[key],state:u.state,statusLabel:u.label,unified:u.status,
+        hint:u.hint||evidence.hint,detected:found||!!client||!!leg,order:i};
     });
   }
   /* 首页外部智能域展示规则（首页与设置页共用）：上限 3–8 / 全部（默认 5）；可指定具体客户端，未指定=自动 */
@@ -125,11 +165,13 @@
      不会让 inflight 永远卡住、状态从此停更。 */
   const T=ms=>({cache:'no-store',signal:AbortSignal.timeout(ms)});
   function checkHealth(){return fetch('/api/health?t='+Date.now(),T(8000)).then(r=>r.ok?r.json():null).catch(()=>null)}
-  function refresh(){
-    if(inflight)return inflight;
-    const t=Date.now();
+  /* force：用户手动「重新检查」或刚改过开关时传 true，请求带 refresh=1 绕过后端短缓存；已有自动请求在路上时，等它回来再补一次强制请求 */
+  function refresh(options={}){
+    const force=options===true||options?.force===true;
+    if(inflight)return force?inflight.then(()=>refresh({force:true})):inflight;
+    const q='?t='+Date.now()+(force?'&refresh=1':'');
     /* 请求完成时，上面的 fetch 包装已采用最新状态。 */
-    inflight=Promise.allSettled([fetch('/api/client-access/status?t='+t,T(10000)),fetch('/api/local-sources/status?t='+t,T(10000))])
+    inflight=Promise.allSettled([fetch('/api/client-access/status'+q,T(10000)),fetch('/api/local-sources/status'+q,T(10000))])
       .then(()=>list).finally(()=>{inflight=null});
     return inflight;
   }
@@ -144,10 +186,10 @@
     const active=typeof document!=='undefined'?document.activeElement:null;if(active&&active.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=range]),textarea,select,[contenteditable="true"]')&&(!scope||scope.contains(active)))return true;
     return false;
   };
-  /* 首页 / 设置页可见时每 4 秒核对一次；「连接 AI」页可见时由它自己的 5 秒轮询带动（同一个接口，经上面的 fetch 广播） */
-  setInterval(()=>{if((typeof document!=='undefined'&&document.hidden)||nowMs()-lastInputAt<700)return;const a=typeof document!=='undefined'?document.querySelector?.('.page.active')?.id:null;if(a==='overview'||a==='protection'||a==='troubleshooting')refresh()},4000);
+  /* B2：首页 / 设置 / 故障排查可见时 18 秒核对一次（原 4 秒）；窗口回到前台立即核对；「连接 AI」页由它自己的轮询带动（同一个接口，经上面的 fetch 广播） */
+  setInterval(()=>{if((typeof document!=='undefined'&&document.hidden)||nowMs()-lastInputAt<700)return;const a=typeof document!=='undefined'?document.querySelector?.('.page.active')?.id:null;if(a==='overview'||a==='protection'||a==='troubleshooting')refresh()},18000);
   if(typeof document!=='undefined'&&document.addEventListener)document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
   /* 故障排查「重新检查」：服务健康 + 连接状态 + 本机来源一起拉一遍 */
-  function refreshAll(){return Promise.all([checkHealth(),refresh()]).then(()=>list)}
-  window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,configurationLabel,signature,recentRead,derive,refresh,refreshAll,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k)};
+  function refreshAll(){return Promise.all([checkHealth(),refresh({force:true})]).then(()=>list)}
+  window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,unifiedClient,unifiedSource,unifiedFrom,unifiedTool,mergeUnified,configurationLabel,signature,recentRead,derive,refresh,refreshAll,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k),toolState:(key,source)=>{const st=status||{},leg=(st.legacy||[]).find(r=>(r.configured||r.unified_status)&&r.claimed_id===key)||null;return unifiedTool(pickClient(st.registered||[],key),leg,key,source?{sources:[source]}:null)}};
 })();

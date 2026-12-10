@@ -122,10 +122,18 @@
     }catch{recordGuide?.remove();host.innerHTML='<h2>交给 Codex 整理</h2><p role="status">当前工作区的整理指令暂时无法核对。</p><button id="retryWikiGuide" type="button" class="copy-button">重新读取</button>';$('#retryWikiGuide').onclick=()=>{host.remove();attachWikiGuide()}}
   }
 
-  function setup(){attachMother();attachWikiGuide();attachStartup();
+  /* B2：整理指令要读 /api/wiki/status（较重），不再在启动时偷跑；第一次切到「整理知识」或「知识百科」时才加载 */
+  function attachWikiGuideWhenNeeded(){
+    const pages=['memory','wiki'].map(id=>document.getElementById(id)).filter(Boolean);
+    const isActive=()=>pages.some(p=>p.classList.contains('active'));
+    if(isActive()){attachWikiGuide();return}
+    const watcher=new MutationObserver(()=>{if(isActive()){watcher.disconnect();attachWikiGuide()}});
+    pages.forEach(p=>watcher.observe(p,{attributes:true,attributeFilter:['class']}));
+  }
+  function setup(){attachMother();attachWikiGuideWhenNeeded();attachStartup();
     const base=$('#knowledgeBaseStatus');if(base)new MutationObserver(()=>attachStartup()).observe(base,{childList:true,subtree:true});
     document.querySelector('[data-page="memory"]')?.addEventListener('click',()=>setTimeout(()=>refreshGate(true),0));
-    setInterval(()=>refreshGate(),5000);
+    setInterval(()=>{if(!document.hidden)refreshGate()},15000);
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup,{once:true});else setup();
 })();

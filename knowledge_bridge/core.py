@@ -125,10 +125,22 @@ def parse_markdown(path: Path):
             if len(m.group(1)) == 1 and title == path.stem: title=current
         else: buf.append(line)
     flush(); layer, project=layer_project(source); rows=[]; idx=0; message_chunk_indices={}
+    doc_role=""; doc_entity_id=""; doc_superseded_by=""
+    try:
+        from .knowledge_entities import parse_frontmatter, normalize_page_role, safe_formal_path
+        fm,_=parse_frontmatter(raw)
+        raw_role=fm.get("document_role") or fm.get("文档角色")
+        doc_role=normalize_page_role(source,str(raw_role) if isinstance(raw_role,str) else None)
+        eid=fm.get("entity_id") or fm.get("实体ID")
+        doc_entity_id=str(eid).strip() if isinstance(eid,str) and eid.strip() else ""
+        sup=safe_formal_path(fm.get("superseded_by") or fm.get("被取代"))
+        doc_superseded_by=sup or ""
+    except Exception:
+        pass
     for section, body, message_ctx in sections:
         for piece in split_long(redact(body), CFG["max_chunk_chars"], CFG["overlap_chars"]):
             if not piece: continue
-            metadata={"source_type":"vault_document","raw_source":"","standardized_file":"","message_id":"","role":"","image_refs":[],"message_order":-1,"chunk_index_in_message":-1}
+            metadata={"source_type":"vault_document","raw_source":"","standardized_file":"","message_id":"","role":"","image_refs":[],"message_order":-1,"chunk_index_in_message":-1,"document_role":doc_role,"entity_id":doc_entity_id,"superseded_by":doc_superseded_by}
             row_project=project
             if chat:
                 row_project=chat["project"]
@@ -350,6 +362,16 @@ def _fts(t):
 def _source_version(files):
     compact={path:{'hash':item.get('hash'),'chunks':item.get('chunks')} for path,item in sorted(files.items())}
     return hashlib.sha256(json.dumps(compact,ensure_ascii=False,separators=(',',':')).encode('utf-8')).hexdigest()
+def _project_rows_for_table(t, rows: list[dict]) -> list[dict]:
+    try:
+        allowed = set(t.schema.names)
+        if allowed:
+            return [{k: v for k, v in r.items() if k in allowed} for r in rows]
+    except Exception:
+        pass
+    return rows
+
+
 def _sync_locked(paths=None,operation='incremental'):
     if not active_workspace().initialized:
         return {"status":"workspace_required","error":"workspace_not_initialized","message":"尚未选择或初始化工作区","added_or_modified":0,"deleted":0,"unchanged":0,"embedded_chunks":0,"changed_paths":[]}
@@ -376,7 +398,7 @@ def _sync_locked(paths=None,operation='incremental'):
                 if t is None:
                     table_name=_active_descriptor().get("table") or "chunks"
                     t=db().create_table(table_name,data=rows);_fts(t)
-                else: t.add(rows)
+                else: t.add(_project_rows_for_table(t,rows))
                 added_rows.extend(rows)
             s["files"][source]={"hash":h,"mtime":p.stat().st_mtime,"chunks":len(rows)}
         if t and (changed or deleted):
@@ -452,7 +474,10 @@ def _format(rows, method):
     out=[]
     for i,r in enumerate(rows):
         dist=r.get("_distance"); score=r.get("_relevance_score", r.get("_score", (1/(1+dist) if dist is not None else None)))
-        out.append({k:r.get(k) for k in ("source_path","document_title","section_title","chunk_id","content","knowledge_layer","project","source_type","raw_source","standardized_file","message_id","role","image_refs","message_order","chunk_index_in_message")} | {"search_method":method,"rank":i+1,"score":float(score) if score is not None else None})
+        base={k:r.get(k) for k in ("source_path","document_title","section_title","chunk_id","content","knowledge_layer","project","source_type","raw_source","standardized_file","message_id","role","image_refs","message_order","chunk_index_in_message")}
+        for opt in ("document_role","entity_id","superseded_by"):
+            if opt in r and r.get(opt) is not None:base[opt]=r.get(opt)
+        out.append(base | {"search_method":method,"rank":i+1,"score":float(score) if score is not None else None})
     return out
 
 _LEXICAL_STOP={"什么","为什么","怎么","哪些","时候","以前","后来","当时","开始","主要","方向","明确","一个","这个","那个","可以","需要","如何","是否","我的","我以","了吗","方向做"}
@@ -472,10 +497,50 @@ def _lexical_terms(query):
         terms.extend(("新对话","聊天窗口","长期协作","记住","上下文","迁移","协作档案","带走"))
     return list(dict.fromkeys(terms))
 
-def _matches_filters(row,source_type=None,folder=None,project=None):
+def _expand_project_filter(project:str|None,entities=None):
+    if not project: return None, None
+    try:
+        if entities is None:
+            from .knowledge_entities import KnowledgeEntities
+            entities=KnowledgeEntities(active_workspace())
+        routing=entities.expand_routing(project=project)
+        if routing.get("matched_entity"):
+            names={n.casefold() for n in routing.get("expanded_aliases",[])}
+            names.add(project.casefold())
+            paths=list(dict.fromkeys([*routing.get("expanded_paths",[]), *routing.get("one_hop_paths",[])]))
+            return names, paths
+    except Exception:
+        pass
+    return {project.casefold()}, None
+
+def _expand_query_terms(query:str,project:str|None=None,entities=None):
+    base=_lexical_terms(query)
+    try:
+        if entities is None:
+            from .knowledge_entities import KnowledgeEntities
+            entities=KnowledgeEntities(active_workspace())
+        routing=entities.expand_routing(project=project,query=query)
+        extra=[]
+        for alias in routing.get("expanded_aliases") or []:
+            for t in _lexical_terms(alias):
+                if t not in base and t not in extra:extra.append(t)
+        if extra:return list(dict.fromkeys(base+extra))
+    except Exception:
+        pass
+    return base
+
+def _matches_filters(row,source_type=None,folder=None,project=None,expanded_names=None,expanded_paths=None):
     if source_type and row.get("source_type") != source_type: return False
-    if folder and not row.get("source_path","").startswith(folder.strip("/")+"/"): return False
-    if project and row.get("project") != project: return False
+    src=row.get("source_path","")
+    if folder and not src.startswith(folder.strip("/")+"/"): return False
+    if project:
+        row_proj=str(row.get("project") or "")
+        if expanded_names or expanded_paths:
+            name_hit=bool(expanded_names and row_proj.casefold() in expanded_names)
+            path_hit=bool(expanded_paths and any(src==p or src.startswith(p.rstrip("/")+"/") for p in expanded_paths))
+            if not (name_hit or path_hit): return False
+        elif row_proj.casefold() != project.casefold():
+            return False
     return True
 
 def _historical_intent(query): return any(x in query for x in ("以前","过去","当时","后来","什么时候","开始","曾经","聊天","对话","记得","长期认识"))
@@ -502,8 +567,9 @@ def _quality(row,query):
         factor*=1+min(.5,evidence*.055)
     return factor
 
-def _keyword_rows(query,limit,source_type=None,folder=None,project=None):
-    rows=[r for r in all_rows() if _matches_filters(r,source_type,folder,project)]
+def _keyword_rows(query,limit,source_type=None,folder=None,project=None,*,entities=None):
+    expanded_names,expanded_paths=_expand_project_filter(project,entities=entities)
+    rows=[r for r in all_rows() if _matches_filters(r,source_type,folder,project,expanded_names,expanded_paths)]
     # Three formal mother documents are deliberately outside the vector table.
     # Make all four formal Core sources retrievable as exact, read-only evidence
     # without creating vectors or treating the compiled Core as a fifth source.
@@ -514,7 +580,7 @@ def _keyword_rows(query,limit,source_type=None,folder=None,project=None):
             if folder and not source.startswith(folder.rstrip("/")+"/"): continue
             text=path.read_text("utf-8-sig")
             rows.append({"chunk_id":"formal-core-"+hashlib.sha256(source.encode()).hexdigest()[:12],"source_path":source,"document_title":path.stem,"section_title":"正式母档全文","content":text,"knowledge_layer":"00_系统","project":"","source_type":"formal_core","raw_source":"","standardized_file":"","message_id":"","role":"","image_refs":"[]","message_order":-1,"chunk_index_in_message":0})
-    terms=_lexical_terms(query)
+    terms=_expand_query_terms(query,project=project,entities=entities)
     if not terms: return []
     folded=[r.get("content","").casefold() for r in rows]
     dfs={term:sum(term in text for text in folded) for term in terms}
@@ -546,11 +612,12 @@ def _diversify(rows,limit):
         if len(selected)>=limit: break
     return selected
 
-def _vector_rows(query,query_vector,limit,source_type=None,folder=None,project=None):
+def _vector_rows(query,query_vector,limit,source_type=None,folder=None,project=None,*,entities=None):
     t=table(); candidates=rows_from_arrow(t.search(query_vector).limit(max(100,limit*20)).to_arrow()); ranked=[]
-    terms=_lexical_terms(query)
+    expanded_names,expanded_paths=_expand_project_filter(project,entities=entities)
+    terms=_expand_query_terms(query,project=project,entities=entities)
     for r in candidates:
-        if not _matches_filters(r,source_type,folder,project): continue
+        if not _matches_filters(r,source_type,folder,project,expanded_names,expanded_paths): continue
         semantic=1/(1+float(r.get("_distance",1)))
         overlap=sum(len(term) for term in terms if term in r.get("content","").casefold())
         item=dict(r); item["_score"]=(semantic+.006*overlap)*_quality(r,query); ranked.append(item)
@@ -560,8 +627,12 @@ def _vector_rows(query,query_vector,limit,source_type=None,folder=None,project=N
 def search_detailed(query,limit=10,source_type=None,folder=None,project=None,include_context=True):
     t=table()
     if not t or not query.strip(): return {"query":query,"results":[],"observability":{"keyword_candidates":0,"vector_candidates":0,"context_candidates":0,"hybrid_candidates":0,"deduplicated_candidates":0,"returned":0,"requested_limit":limit}}
+    from .knowledge_entities import KnowledgeEntities
+    entities=KnowledgeEntities(active_workspace())
+    expanded_names,expanded_paths=_expand_project_filter(project,entities=entities)
     candidate_limit=max(50,limit*5); query_vector=embed([query])[0]
-    keyword=search(query,"keyword",candidate_limit,source_type,folder,project); vector=_vector_rows(query,query_vector,candidate_limit,source_type,folder,project)
+    keyword=_format(_keyword_rows(query,candidate_limit,source_type,folder,project,entities=entities),"keyword")
+    vector=_vector_rows(query,query_vector,candidate_limit,source_type,folder,project,entities=entities)
     context=[]
     if include_context and (source_type in (None,"raw_chat")):
         from .context_retrieval import context_search
@@ -578,7 +649,7 @@ def search_detailed(query,limit=10,source_type=None,folder=None,project=None,inc
     for window in context:
         for position,message_id in enumerate(window["member_message_ids"]):
             row=rows_by_message.get(message_id)
-            if not row or not _matches_filters(row,source_type,folder,project): continue
+            if not row or not _matches_filters(row,source_type,folder,project,expanded_names,expanded_paths): continue
             key=_result_key(row); item=merged.setdefault(key,dict(row)|{"search_method":"hybrid","rank":0,"score":None,"_fusion":0.0,"retrieval_channels":[]})
             center_distance=abs(position-(len(window["member_message_ids"])-1)/2); item["_fusion"]+=.92/(20+window["rank"])/(1+.08*center_distance)
             item["retrieval_channels"].append("context"); item.setdefault("context_window_ids",[]).append(window["window_id"])

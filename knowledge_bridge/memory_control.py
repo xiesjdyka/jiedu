@@ -154,43 +154,113 @@ def _frontmatter(text:str):
     return result
 
 
+def _active_vault_root()->Path:
+    from .workspace import active_workspace
+    ws=active_workspace()
+    return (ws.root if ws.initialized else VAULT).resolve()
+
+
+def _resolve_entity_state_path(vault:Path,project:str,entity:dict)->Path|None:
+    """Resolve only a real live project state page under `02_项目/`."""
+    projects_root=(vault/"02_项目").resolve()
+    candidates=[]
+    canonical=entity.get("canonical_state")
+    if isinstance(canonical,str) and canonical.startswith("02_项目/"):
+        candidates.append(vault/canonical)
+    name=str(entity.get("name") or project)
+    candidates.append(vault/"02_项目"/name/"当前状态.md")
+    if project!=name:
+        candidates.append(vault/"02_项目"/project/"当前状态.md")
+    for p in entity.get("paths") or []:
+        if not isinstance(p,str) or not p.startswith("02_项目/"):
+            continue
+        candidate=vault/p
+        if candidate.is_dir():
+            candidates.append(candidate/"当前状态.md")
+        elif candidate.is_file() and candidate.name=="当前状态.md":
+            candidates.append(candidate)
+    for path in candidates:
+        try:
+            rp=path.resolve()
+            if projects_root in rp.parents and rp.is_file() and rp.suffix.lower()==".md":
+                return rp
+        except OSError:
+            continue
+    return None
+
+
 def project_detail(project:str):
     from .knowledge_entities import KnowledgeEntities
     from .workspace import active_workspace
-    entity=KnowledgeEntities(active_workspace()).detail(project)
-    if entity:return entity
-    folder=(PROJECT_ROOT/project).resolve()
-    if folder.parent!=PROJECT_ROOT.resolve() or not folder.exists(): raise ValueError("项目不存在")
+    ws=active_workspace()
+    vault=_active_vault_root()
+    entities=KnowledgeEntities(ws)
+    entity=entities.detail(project)
+    if entity:
+        state_path=_resolve_entity_state_path(vault,project,entity)
+        if state_path and state_path.is_file():
+            overview_path=state_path.parent/"项目总览.md"
+            overview_text=overview_path.read_text("utf-8-sig") if overview_path.exists() else (entity.get("overview") or "")
+            state_text=state_path.read_text("utf-8-sig")
+            fm=_frontmatter(state_text)
+            owner_confirmed=entity.get("status_basis")=="owner_confirmed"
+            status=entity["status"] if owner_confirmed else fm.get("status",_field(state_text,"状态"))
+            summary=entity["summary"] if owner_confirmed else fm.get("summary",_field(state_text,"当前状态"))
+            return {
+                **entity,
+                "project":entity.get("name") or project,
+                "status":status,
+                "summary":summary,
+                "overview":overview_text,
+                "current_state":state_text,
+                "implemented":_field(state_text,"当前已实现"),
+                "unfinished":_field(state_text,"当前未完成"),
+                "blocked":_field(state_text,"当前阻塞"),
+                "next_step":_field(state_text,"下一步"),
+                "updated_at":fm.get("updated") or datetime.fromtimestamp(state_path.stat().st_mtime,timezone.utc).isoformat(),
+                "source":state_path.relative_to(vault).as_posix(),
+                "overview_source":overview_path.relative_to(vault).as_posix() if overview_path.exists() else entity.get("overview_source"),
+                "entity_projection":False,
+            }
+        return entity
+    projects_root=(vault/"02_项目").resolve()
+    folder=(projects_root/project).resolve()
+    if folder.parent!=projects_root or not folder.exists(): raise ValueError("项目不存在")
     overview_path=folder/"项目总览.md"; state_path=folder/"当前状态.md"
-    overview_text=overview_path.read_text("utf-8") if overview_path.exists() else ""
-    state_text=state_path.read_text("utf-8") if state_path.exists() else ""
+    overview_text=overview_path.read_text("utf-8-sig") if overview_path.exists() else ""
+    state_text=state_path.read_text("utf-8-sig") if state_path.exists() else ""
     fm=_frontmatter(state_text); status=fm.get("status",_field(state_text,"状态")); summary=fm.get("summary",_field(state_text,"当前状态"))
     return {"project":project,"status":status,"summary":summary,"overview":overview_text,"current_state":state_text,
       "implemented":_field(state_text,"当前已实现"),"unfinished":_field(state_text,"当前未完成"),"blocked":_field(state_text,"当前阻塞"),"next_step":_field(state_text,"下一步"),
       "updated_at":fm.get("updated") or (datetime.fromtimestamp(state_path.stat().st_mtime,timezone.utc).isoformat() if state_path.exists() else None),
-      "source":state_path.relative_to(VAULT).as_posix(),"overview_source":overview_path.relative_to(VAULT).as_posix()}
+      "source":state_path.relative_to(vault).as_posix(),"overview_source":overview_path.relative_to(vault).as_posix()}
 
 
 def preview_project_update(project:str,new_text:str):
     detail=project_detail(project)
     if detail.get('entity_projection'):raise ValueError('这是统一事项的元数据视图；请通过原知识页的审核写入修改历史正文，不覆盖事项映射')
-    path=VAULT/detail["source"]
-    old=path.read_text("utf-8"); new_text=new_text.replace("\r\n","\n").rstrip()+"\n"
+    vault=_active_vault_root()
+    projects_root=(vault/"02_项目").resolve()
+    path=(vault/detail["source"]).resolve()
+    if projects_root not in path.parents or not path.is_file():
+        raise ValueError('仅允许编辑 02_项目/ 下的项目状态页')
+    old=path.read_text("utf-8-sig"); new_text=new_text.replace("\r\n","\n").rstrip()+"\n"
     token=hashlib.sha256((project+old+new_text+now()).encode()).hexdigest()[:24]
     diff="\n".join(difflib.unified_diff(old.splitlines(),new_text.splitlines(),fromfile="当前版本",tofile="拟保存版本",lineterm=""))
-    _pending_diffs[token]={"project":project,"path":path,"old_hash":hashlib.sha256(old.encode()).hexdigest(),"new_text":new_text}
+    _pending_diffs[token]={"project":project,"path":path,"vault":vault,"old_hash":hashlib.sha256(old.encode()).hexdigest(),"new_text":new_text}
     return {"token":token,"changed":old!=new_text,"diff":diff}
 
 
 def confirm_project_update(token:str):
     item=_pending_diffs.pop(token,None)
     if not item: raise ValueError("Diff确认已失效，请重新预览")
-    current=item["path"].read_text("utf-8")
+    current=item["path"].read_text("utf-8-sig")
     if hashlib.sha256(current.encode()).hexdigest()!=item["old_hash"]: raise ValueError("文件已发生变化，请重新预览")
     BACKUPS.mkdir(parents=True,exist_ok=True); stamp=datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     backup=BACKUPS/f"{item['project']}-{stamp}-当前状态.md"; shutil.copy2(item["path"],backup)
     item["path"].write_text(item["new_text"],"utf-8")
-    return {"saved":True,"backup":str(backup),"source":item["path"].relative_to(VAULT).as_posix()}
+    vault=item.get("vault") or _active_vault_root()
+    return {"saved":True,"backup":str(backup),"source":item["path"].relative_to(vault).as_posix()}
 
 
 def raw_message(message_id:str,session_id:str|None=None):

@@ -47,19 +47,27 @@ const AI_PICK_KEY='jiedu.home.aiPick';
 try{localStorage.removeItem('jiedu.home.aiShow')}catch(e){}
 function moreNode(rest){const mix={ok:0,warn:0,un:0};rest.forEach(r=>{mix[r.state==='ok'?'ok':r.state==='warn'?'warn':'un']++});
   const tone=mix.warn?'warn':mix.ok?'ok':rest.some(r=>r.state==='idle')?'idle':'off';
-  const parts=[mix.ok&&`${mix.ok} 已连接`,mix.warn&&`${mix.warn} 需重连`,mix.un&&`${mix.un} 未连接`].filter(Boolean);
+  const parts=[mix.ok&&`${mix.ok} 已连接`,mix.warn&&`${mix.warn} 需处理`,mix.un&&`${mix.un} 未连接`].filter(Boolean);
   const group=k=>rest.filter(r=>(r.state==='ok'?'ok':r.state==='warn'?'warn':'un')===k).map(r=>r.label).join('、');
-  const hint=[mix.ok&&`已连接：${group('ok')}`,mix.warn&&`需重连：${group('warn')}`,mix.un&&`未连接：${group('un')}`].filter(Boolean).join('；');
+  const hint=[mix.ok&&`已连接：${group('ok')}`,mix.warn&&`需处理：${group('warn')}`,mix.un&&`未连接：${group('un')}`].filter(Boolean).join('；');
   return {key:'__more',label:`其余 ${rest.length} 个`,hint,state:'more',tone,mix,sub:mix.ok||mix.warn?parts.join(' · '):'都还没连接',kind:'ai',count:null,more:true}}
-const aiStateText=s=>s==='ok'?'已连接':'未连接';
+const aiStateText=s=>s==='ok'?'已连接':s==='warn'?'需处理':'未连接';
 
 /* ---------- 数据 ---------- */
 const getJSON=url=>fetch(url+(url.includes('?')?'&':'?')+'t='+Date.now(),{cache:'no-store',signal:AbortSignal.timeout(15000)}).then(r=>r.ok?r.json():null).catch(()=>null);
 let model=null,lastSig='';
 let lastRaw=null;
-async function loadModel(){
-  const [kb,ov,objects,,recent]=await Promise.all([getJSON('/api/knowledge-base'),getJSON('/api/overview'),getJSON('/api/knowledge-objects'),window.jieduAiState?.refresh(),getJSON('/api/knowledge-base/recent?limit=4&days=56')]);
+/* B2：渐进加载。6 个接口同时发出，但不再死等全部返回——
+   知识库状态一到（概览数据最多再等 300ms）就先画出大圆盘并摘掉 aria-busy，让开场脉冲立即放行；
+   资料对象、最近动态、AI 状态这些次要区块随后补齐，只在数据真的变了时才重画。 */
+const settleWithin=(promise,ms)=>Promise.race([promise,new Promise(resolve=>setTimeout(()=>resolve(undefined),ms))]);
+async function loadModel(onFirst){
+  const pKb=getJSON('/api/knowledge-base'),pOv=getJSON('/api/overview'),pObjects=getJSON('/api/knowledge-objects'),
+    pAi=Promise.resolve().then(()=>window.jieduAiState?.refresh()).catch(()=>null),pRecent=getJSON('/api/knowledge-base/recent?limit=4&days=56');
+  const kb=await pKb;
   if(!kb)throw new Error('知识库状态读取失败');
+  if(onFirst){const ov=await settleWithin(pOv,300);onFirst({...buildModel({kb,ov:ov||null,objects:null,recent:null}),pending:true})}
+  const [ov,objects,,recent]=await Promise.all([pOv,pObjects,pAi,pRecent]);
   lastRaw={kb,ov,objects,recent};return buildModel(lastRaw);
 }
 /* r39：AI 状态只从 client-state.js 取（与「连接 AI」页同一接口、同一判定） */
@@ -297,7 +305,7 @@ function focusNode(n,quiet=false){
   if(g&&!quiet&&!reduceMotion.matches){g.classList.remove('pulse');void g.getBoundingClientRect();g.classList.add('pulse');
     clearTimeout(focusNode.t);focusNode.t=setTimeout(()=>{core.classList.remove('ripple');void core.offsetWidth;core.classList.add('ripple')},520)}
   if(n.kind==='cat')setCore({kicker:n.label,value:n.count,unit:n.hint,hint:'点一下打开'});
-  else if(n.more)setCore({kicker:n.label,text:n.tone==='warn'?'有需重连':n.tone==='ok'?'含已连接':'未连接',unit:n.sub==='都还没连接'?n.hint:n.sub,hint:'点一下去「连接 AI」'});
+  else if(n.more)setCore({kicker:n.label,text:n.tone==='warn'?'有需处理':n.tone==='ok'?'含已连接':'未连接',unit:n.sub==='都还没连接'?n.hint:n.sub,hint:'点一下去「连接 AI」'});
   else setCore({kicker:n.label,text:n.statusLabel,unit:n.hint,hint:n.state==='ok'?'点一下查看权限':'点一下查看连接'});
 }
 function render(){
@@ -320,7 +328,8 @@ function render(){
 function sigOf(m){return JSON.stringify([m.recent,m.core,m.cats,m.ais,m.next.map(n=>n.text),m.metrics.map(x=>[x.k,x.v,x.u,x.text,x.tip,x.warn]),m.connected])}
 let applyDeferTimer=0;
 /* 数据没变不重画；变了但用户正在点圆盘/按钮时，推迟 700ms 再画，避免重建 innerHTML 吞掉点击 */
-function apply(m,force){const sig=sigOf(m);model=m;if(sig===lastSig&&!force)return;clearTimeout(applyDeferTimer);if(!force&&lastSig&&window.jieduUserBusy?.(host)){applyDeferTimer=setTimeout(()=>apply(model),700);return}lastSig=sig;render()}
+/* 开场脉冲播放期间（.boot 约 3.3 秒）不重画表盘，等它落定再补上最新数据 */
+function apply(m,force){const sig=sigOf(m)+(m.pending?'~':'');model=m;if(sig===lastSig&&!force)return;clearTimeout(applyDeferTimer);if(lastSig&&(host?.classList.contains('boot')||(!force&&window.jieduUserBusy?.(host)))){applyDeferTimer=setTimeout(()=>apply(model),host?.classList.contains('boot')?600:700);return}lastSig=sig;render()}
 /* 状态一变（任何页面读到新状态、切换模拟、改首页设置）就用已缓存的资料数据立即重算，不等下一轮轮询 */
 function relive(){if(lastRaw&&host)apply(buildModel(lastRaw))}
 /* r46：刷新串行化——同一时刻只跑一轮；期间再有刷新请求就记下来，等这一轮结束后再补跑一次最新的。
@@ -331,7 +340,7 @@ function refresh(force=false){
   refreshForce=refreshForce||force;
   if(refreshing){refreshQueued=true;return refreshing}
   refreshing=(async()=>{try{do{refreshQueued=false;const f=refreshForce;refreshForce=false;try{
-      const m=await loadModel();apply(m,f)
+      const m=await loadModel(model?null:first=>apply(first,true));apply(m,f)
     }catch(error){
       if(!model){
         host.setAttribute('aria-busy','false');
@@ -381,7 +390,7 @@ function setSub(k,t,m,tint){$('#subKicker').textContent=k;const parts=String(t).
 function renderSub(){
   $('#subHub').innerHTML=subDial();renderSubRecent();requestAnimationFrame(drawLinks);
   const r=model.recent,sn=$('#subSnippet');
-  if(!r){setSub('知识动态','—','重启一次预览服务后显示');sn.textContent='';return}
+  if(!r){if(model.pending){setSub('知识动态','…','正在读取最近的资料');sn.textContent='';return}setSub('知识动态','—','重启一次预览服务后显示');sn.textContent='';return}
   if(!r.items.length){setSub('知识动态','还很安静','还没有新收录的资料');sn.textContent='';return}
   subIndex=Math.min(subIndex,r.items.length-1);subFocus(subIndex,false,true);
 }
@@ -448,7 +457,7 @@ function renderPulse(){
   const latest=r?.items?.[0]?.modified_at||model.lastSync;
   $('#pulseState').textContent=model.connected?'界渡运行中':'等待连接知识库';
   $('#pulseSub').textContent=latest?`最近入库 ${shortDate(latest)}`:'资料只存在这台电脑';
-  if(!r){pulseDays=[];const w=waveSvg(Array(56).fill(0),true);svg.innerHTML=w.svg;pulseRest();$('#pulseFrom').textContent='';read.textContent='重启一次预览服务后，这里会跟着你每天的资料律动';read.dataset.base=read.textContent;return}
+  if(!r){pulseDays=[];const w=waveSvg(Array(56).fill(0),true);svg.innerHTML=w.svg;pulseRest();$('#pulseFrom').textContent='';read.textContent=model.pending?'正在读取最近的资料…':'重启一次预览服务后，这里会跟着你每天的资料律动';read.dataset.base=read.textContent;return}
   const daily=r.daily||[],start=new Date(r.start+'T00:00:00');
   pulseDays=daily.map((v,i)=>{const d=new Date(start);d.setDate(d.getDate()+i);return {v,t:`${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日`,s:`${String(d.getMonth()+1).padStart(2,'0')}月${String(d.getDate()).padStart(2,'0')}日`,i}});
   const w=waveSvg(daily,false);svg.innerHTML=w.svg;pulseRest();

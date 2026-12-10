@@ -1,1 +1,62 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>界渡</title><link rel="icon" type="image/png" href="logo.png"><style>body{background:#111b20;color:#d4e3e4;font:16px system-ui;display:grid;place-content:center;min-height:90vh}h1{font-weight:500;letter-spacing:.08em;display:flex;align-items:center;gap:12px}.brand-logo{display:block;width:40px;height:40px;object-fit:contain;flex:none}p{color:#9cbbbf}small{color:#789198;margin-top:24px}</style><h1><img class="brand-logo" src="logo.png" width="40" height="40" alt="" aria-hidden="true">界渡</h1><p>正在连接你的知识工作区…</p><small>关闭窗口会收起到右下角托盘，后台同步继续。</small></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>界渡</title>
+<link rel="icon" type="image/png" href="logo.png">
+<style>
+  /* 桌面壳首帧：与壳背景和深色主界面同为深炭黑 #0c0d10，切换时零闪烁 */
+  html,body{margin:0;height:100%;background:#0c0d10}
+  body{
+    display:grid;place-items:center;overflow:hidden;
+    color:#e9eaee;-webkit-font-smoothing:antialiased;
+    font:15px/1.6 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;
+    user-select:none;-webkit-user-select:none;cursor:default;
+  }
+  /* 极淡的中心雾光，只给画面一点纵深，不做渐变大色块 */
+  body::before{
+    content:"";position:fixed;inset:0;pointer-events:none;
+    background:radial-gradient(42vmax 34vmax at 50% 44%,rgba(150,160,190,.07),transparent 70%);
+  }
+  .stage{position:relative;display:grid;justify-items:center;gap:22px;padding:24px;animation:in .7s cubic-bezier(.2,.7,.2,1) both}
+  .mark{position:relative;width:76px;height:76px;display:grid;place-items:center}
+  .mark img{position:relative;z-index:1;width:46px;height:46px;object-fit:contain;filter:drop-shadow(0 4px 18px rgba(0,0,0,.45))}
+  /* 呼吸光晕：两层，一层柔光一层细环，节奏放慢到 3.2s */
+  .mark::before,.mark::after{content:"";position:absolute;inset:0;border-radius:50%}
+  .mark::before{background:radial-gradient(circle,rgba(176,186,214,.20),rgba(176,186,214,0) 68%);animation:breathe 3.2s ease-in-out infinite}
+  .mark::after{border:1px solid rgba(220,224,236,.12);animation:ring 3.2s ease-in-out infinite}
+  h1{margin:0;font-size:22px;font-weight:600;letter-spacing:.32em;text-indent:.32em;color:#f2f3f6}
+  .status{margin:-8px 0 0;font-size:14px;color:#9a9ca6;letter-spacing:.02em;min-height:1.6em}
+  /* 细进度条：不假装百分比，只是一段缓慢游走的光 */
+  .bar{position:relative;width:168px;height:2px;border-radius:2px;background:rgba(255,255,255,.07);overflow:hidden}
+  .bar::after{content:"";position:absolute;top:0;bottom:0;left:-40%;width:40%;border-radius:2px;background:linear-gradient(90deg,transparent,rgba(214,219,234,.75),transparent);animation:sweep 1.9s cubic-bezier(.45,.05,.35,1) infinite}
+  .hint{position:fixed;left:0;right:0;bottom:28px;margin:0;text-align:center;font-size:12px;color:#5f626c;letter-spacing:.02em;animation:fade 1s .8s both}
+  @keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  @keyframes fade{from{opacity:0}to{opacity:1}}
+  @keyframes breathe{0%,100%{transform:scale(.92);opacity:.55}50%{transform:scale(1.18);opacity:1}}
+  @keyframes ring{0%,100%{transform:scale(1);opacity:.35}50%{transform:scale(1.32);opacity:0}}
+  @keyframes sweep{to{left:100%}}
+  @media (prefers-reduced-motion:reduce){
+    .stage,.hint{animation:none}
+    .mark::before{animation:none;opacity:.7}
+    .mark::after{animation:none;opacity:.3}
+    .bar::after{animation:none;left:30%;opacity:.6}
+  }
+</style>
+</head>
+<body>
+  <main class="stage" role="status" aria-live="polite">
+    <div class="mark" aria-hidden="true"><img src="logo.png" width="46" height="46" alt=""></div>
+    <h1>界渡</h1>
+    <p class="status" id="status">正在打开你的知识库…</p>
+    <div class="bar" aria-hidden="true"></div>
+  </main>
+  <p class="hint">关掉窗口后界渡会留在右下角托盘，聊天照常保存。</p>
+  <script>
+    // 等得久一点时换一句安抚的话；页面被主界面替换后自然结束，不依赖任何外部资源
+    (function(){var s=document.getElementById('status');var lines=['正在打开你的知识库…','快好了，正在准备搜索和连接…','第一次打开会稍慢一些，请稍等…'];var i=0;setInterval(function(){if(i<lines.length-1){i++;s.textContent=lines[i]}},4500)})();
+  </script>
+</body>
+</html>

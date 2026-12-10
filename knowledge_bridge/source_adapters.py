@@ -27,7 +27,7 @@ def _capabilities(**values: str) -> dict[str, str]:
 
 def _codex_probe() -> dict:
     from .codex_source_adapter import CodexSourceAdapter
-    status = CodexSourceAdapter().status()
+    status = CodexSourceAdapter(status_only=True).status()
     enabled = bool(status.get("enabled"))
     policy = status.get('archive_policy')
     found = int(status.get("discovered_session_count") or 0)
@@ -521,4 +521,103 @@ def generator_status() -> dict:
         "requirements": ["公开且稳定的消息格式", "会话与消息身份", "双方最终正文事件",
                          "附件关联证据", "隔离验证与重启去重测试"],
         "model_dependency": "需要生成器或人工开发；当前运行服务不安装、不假装具备此能力。",
+    }
+
+
+_TOOL_ALIASES = {
+    "chatgpt": "codex",
+    "codex": "codex",
+    "claude": "claude",
+    "claude_desktop": "claude",
+    "cursor": "cursor",
+    "dsh": "dsh",
+    "hermes": "hermes",
+    "antigravity": "antigravity",
+    "workbuddy": "workbuddy",
+    "opencode": "opencode",
+    "zcode": "zcode",
+    "kimi": "kimi",
+    "doubao": "doubao",
+}
+
+
+def canonical_tool_id(value: str | None) -> str:
+    key = str(value or "").strip().casefold()
+    return _TOOL_ALIASES.get(key, key)
+
+
+def _format_cn_timestamp(value: str | None) -> str | None:
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
+        return f"{dt.year}年{dt.month}月{dt.day}日 {dt.hour:02d}:{dt.minute:02d}"
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def compute_unified_status(*, local_source: dict | None = None, client_row: dict | None = None) -> dict:
+    """Single source of truth for three-state connection status across pages."""
+    local_participating = False
+    local_paused = False
+    local_connected = False
+    local_error = False
+    local_last_sync = None
+
+    if isinstance(local_source, dict):
+        local_participating = bool(local_source.get("participating") or local_source.get("configured"))
+        local_paused = bool(local_source.get("paused"))
+        history_status = (local_source.get("history") or {}).get("status")
+        live_status = (local_source.get("live") or {}).get("status")
+        local_last_sync = (local_source.get("live") or {}).get("last_message_at")
+        has_err = bool(local_source.get("last_error"))
+        local_connected = local_participating and not local_paused
+        local_error = local_connected and (has_err or history_status == "error" or live_status == "stopped")
+
+    mcp_revoked = False
+    mcp_connected = False
+    mcp_error = False
+    mcp_last = None
+
+    if isinstance(client_row, dict):
+        status = str(client_row.get("status") or "")
+        mcp_revoked = status == "revoked"
+        cfg_current = client_row.get("configuration_current")
+        cfg_present = client_row.get("configuration_present")
+        read_verified = bool(
+            client_row.get("connection_read_verified")
+            if "connection_read_verified" in client_row
+            else client_row.get("read_verification_current")
+        )
+        mcp_last = (
+            client_row.get("last_used_at")
+            or client_row.get("verified_at")
+            or (client_row.get("archive") or {}).get("last_archived_at")
+        )
+        if mcp_revoked:
+            mcp_error = True
+        elif status in {"authenticated", "read_verified"}:
+            if cfg_present is True and cfg_current is False and not read_verified:
+                mcp_error = True
+            else:
+                mcp_connected = True
+
+    if local_error or mcp_error:
+        hint = "连接凭证已撤销，请重新授权" if mcp_revoked and not local_error else "连接或保存有异常，点击查看"
+        return {
+            "unified_status": "attention",
+            "unified_label": "需处理",
+            "unified_hint": hint,
+        }
+    if local_connected or mcp_connected:
+        ts = _format_cn_timestamp(local_last_sync or mcp_last)
+        return {
+            "unified_status": "connected",
+            "unified_label": "已连接",
+            "unified_hint": f"已同步 · {ts}" if ts else "已连接，正常可用",
+        }
+    return {
+        "unified_status": "disconnected",
+        "unified_label": "未连接",
+        "unified_hint": "已暂停同步，可随时恢复" if local_paused else "尚未连接",
     }

@@ -14,8 +14,10 @@ def candidate_states(context):
         return _candidate_snapshot(events)
     except (OSError,ValueError,KeyError,TypeError):return {}
 
-def candidate_summary(context,ids):
-    rows=candidate_states(context);ids=set(ids)
+def candidate_summary(context,ids,candidates=None):
+    rows=({row['candidate_id']:row for row in candidates if isinstance(row,dict) and row.get('candidate_id')}
+          if candidates is not None else candidate_states(context))
+    ids=set(ids)
     replaced={cid for row in rows.values() if row.get('status')=='written' for cid in row.get('supersedes',[]) if isinstance(cid,str)}
     counts={'pending':0,'saved':0,'rejected':0,'superseded':0,'unknown':0}
     for cid in ids:

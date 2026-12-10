@@ -1,7 +1,66 @@
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const compactText=(value,limit=50)=>{const text=String(value??'').replace(/\s+/g,' ').trim();return text.length>limit?text.slice(0,limit)+'…':text};
-function renderSafeMarkdown(value){const lines=String(value||'').replace(/\r\n/g,'\n').split('\n'),out=[];let list=[];const flush=()=>{if(list.length){out.push('<ul>'+list.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>');list=[]}};for(const raw of lines){const line=raw.trim();if(!line){flush();continue}const heading=line.match(/^(#{1,4})\s+(.+)$/);if(heading){flush();const level=Math.min(4,heading[1].length+2);out.push(`<h${level}>${esc(heading[2])}</h${level}>`);continue}const bullet=line.match(/^[-*]\s+(.+)$/);if(bullet){list.push(bullet[1]);continue}flush();out.push('<p>'+esc(line)+'</p>')}flush();return out.join('')}
+/* B2：轻量、安全的 Markdown 渲染（聊天正文、知识百科、搜索结果共用）。
+   先把行内代码取出来，再整体转义，然后只在转义后的文字上加格式——原文里的任何 HTML 都只会按文字显示。
+   支持：标题、加粗/斜体/删除线、行内代码、可横向滚动的代码块、有序/无序（含嵌套、任务勾选）列表、引用、分割线、简单表格、http(s) 链接。 */
+function renderInlineMarkdown(text){
+  /* 占位符用 \u0000 包住序号；链接文字里可能已经含行内代码的占位符，所以还原时要把嵌套的一并换回，原文里的 \u0000 先剔掉 */
+  const slots=[],keep=html=>'\u0000'+(slots.push(html)-1)+'\u0000',restore=v=>v.replace(/\u0000(\d+)\u0000/g,(_,index)=>slots[Number(index)]??'');
+  const emph=v=>v.replace(/\*\*([^*\n]+?)\*\*/g,'<strong>$1</strong>').replace(/(^|[^\w])__([^_\n]+?)__(?!\w)/g,'$1<strong>$2</strong>')
+    .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g,'$1<em>$2</em>').replace(/~~([^~\n]+?)~~/g,'<del>$1</del>');
+  let s=String(text??'').replace(/\u0000/g,'').replace(/`([^`\n]+)`/g,(_,code)=>keep('<code>'+esc(code)+'</code>'));
+  s=esc(s);
+  s=s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\u0000]+)\)/g,(_,label,url)=>keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${restore(emph(label))}</a>`));
+  return restore(emph(s));
+}
+const MD_LIST=/^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$/,MD_FENCE=/^\s{0,3}(`{3,}|~{3,})(.*)$/,MD_HR=/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/,MD_HEADING=/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/,MD_QUOTE=/^\s{0,3}>/;
+const MD_TABLE_RULE=/^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+function mdStartsBlock(line){return MD_FENCE.test(line)||MD_HR.test(line)||MD_HEADING.test(line)||MD_QUOTE.test(line)||MD_LIST.test(line)}
+function mdInlineLines(text){return String(text).split('\n').map(renderInlineMarkdown).join('<br>')}
+function mdList(lines,start){
+  const first=lines[start].match(MD_LIST),indent=first[1].length,ordered=/\d/.test(first[2]),from=ordered?parseInt(first[2],10):1,items=[];let i=start;
+  while(i<lines.length){
+    const m=lines[i].match(MD_LIST);
+    if(!m){
+      if(lines[i].trim()&&/^\s+\S/.test(lines[i])&&items.length&&!MD_FENCE.test(lines[i])){items[items.length-1].text+='\n'+lines[i].trim();i++;continue}
+      if(!lines[i].trim()&&i+1<lines.length&&(lines[i+1].match(MD_LIST)?.[1].length??-1)>=indent){i++;continue}
+      break;
+    }
+    const level=m[1].length;
+    if(level<indent)break;
+    if(level>indent){const [html,next]=mdList(lines,i);if(items.length)items[items.length-1].sub+=html;else items.push({text:'',sub:html});i=next;continue}
+    if(/\d/.test(m[2])!==ordered)break;
+    items.push({text:m[3],sub:''});i++;
+  }
+  const tag=ordered?'ol':'ul';
+  const item=it=>{const task=it.text.match(/^\[([ xX])\]\s+([\s\S]*)$/);return task?`<li class="md-task"><input type="checkbox" disabled${task[1].trim()?' checked':''}> ${mdInlineLines(task[2])}${it.sub}</li>`:`<li>${mdInlineLines(it.text)}${it.sub}</li>`};
+  return [`<${tag}${ordered&&from!==1?` start="${from}"`:''}>${items.map(item).join('')}</${tag}>`,i];
+}
+function renderRichMarkdown(value,{headingOffset=0}={}){
+  const lines=String(value??'').replace(/\r\n?/g,'\n').split('\n'),out=[];let i=0;
+  while(i<lines.length){
+    const line=lines[i];
+    const fence=line.match(MD_FENCE);
+    if(fence){const mark=fence[1],lang=fence[2].trim().split(/\s+/)[0]||'',body=[];i++;while(i<lines.length&&!lines[i].trim().startsWith(mark)){body.push(lines[i]);i++}i++;
+      out.push(`<pre class="md-code"${lang?` data-lang="${esc(lang)}"`:''}><code>${esc(body.join('\n'))}</code></pre>`);continue}
+    if(!line.trim()){i++;continue}
+    if(MD_HR.test(line)){out.push('<hr>');i++;continue}
+    const heading=line.match(MD_HEADING);
+    if(heading){const level=Math.min(6,heading[1].length+headingOffset);out.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);i++;continue}
+    if(MD_QUOTE.test(line)){const quote=[];while(i<lines.length&&lines[i].trim()&&MD_QUOTE.test(lines[i])){quote.push(lines[i].replace(/^\s{0,3}>\s?/,''));i++}out.push(`<blockquote>${renderRichMarkdown(quote.join('\n'),{headingOffset})}</blockquote>`);continue}
+    if(line.includes('|')&&i+1<lines.length&&MD_TABLE_RULE.test(lines[i+1])&&lines[i+1].includes('-')){
+      const cells=row=>row.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(cell=>cell.trim());
+      const head=cells(line),rows=[];i+=2;while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')){rows.push(cells(lines[i]));i++}
+      out.push(`<div class="md-table"><table><thead><tr>${head.map(c=>`<th>${renderInlineMarkdown(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>`<td>${renderInlineMarkdown(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);continue}
+    if(MD_LIST.test(line)){const [html,next]=mdList(lines,i);out.push(html);i=next;continue}
+    const para=[];
+    while(i<lines.length&&lines[i].trim()&&(para.length===0||!mdStartsBlock(lines[i]))){para.push(lines[i].trim());i++}
+    out.push('<p>'+para.map(renderInlineMarkdown).join('<br>')+'</p>');
+  }
+  return out.join('');
+}
+function renderSafeMarkdown(value){return renderRichMarkdown(value,{headingOffset:2})}
 const productLabel=s=>String(s??'')==='Knowledge Bridge'?'界渡':String(s??'');
 const PREF_KEY='knowledgeBridge.ui.preferences.v1';
 const defaultPrefs={username:'我',backgroundImage:null,avatar:null,theme:'graphite'};
@@ -310,7 +369,8 @@ function renderProtection(){
 }
 function resetExpiredView(){const labels={reader:'从左侧选择资料查看正文。',fileList:'正在重新读取资料…',results:'输入关键词搜索资料。',rawSessionDetail:'选择一段对话查看档案。',knowledgeObjectDialogBody:'请重新打开资料。'};for(const [id,label] of Object.entries(labels)){const node=$('#'+id);if(node?.textContent==='访问会话已结束，请重新确认身份')node.textContent=label}}
 function clearProtectedView(){knowledgeReadSequence++;invalidateGet();copyRegistry.clear();knowledgeObjectState=null;knowledgeObjectPreview=null;knowledgeObjectJob=null;memoryDocs=null;memoryCandidates=[];rawSessionView=null;for(const page of [...pageControllers.keys()])if(!['protection-session','health'].includes(page))abortPageRequests(page);for(const id of ['reader','fileList','results','rawSessionDetail','knowledgeObjectDialogBody']){const node=$('#'+id);if(node)node.textContent='访问会话已结束，请重新确认身份';}$('#knowledgeObjectDialog')?.close();}
-setInterval(()=>{if(!document.hidden&&!protectionBusy)loadProtectionStatus({quiet:true})},5000);
+/* B2：保护状态 20 秒核对一次就够；窗口回到前台、或 apiPost 发现令牌过期时会立即刷新 */
+setInterval(()=>{if(!document.hidden&&!protectionBusy)loadProtectionStatus({quiet:true})},20000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!protectionBusy)loadProtectionStatus({quiet:true})});
 async function loadProtectionStatus({quiet=false}={}){if(quiet&&protectionBusy)return;if(!quiet){$('#protectionPanel').setAttribute('aria-busy','true')}try{const previous=protectionStatus,data=await readProtectionSession();if(quiet&&protectionBusy)return;protectionStatus=data;protectionCsrf=data.csrf_token||'';protectionCsrfAt=Date.now();if(previous&&!previous.browser_session_active&&data.browser_session_active)resetExpiredView();if(activePage==='access'&&previous?.owner_session_active!==data.owner_session_active)renderClientAccess();if(previous?.browser_session_active&&!data.browser_session_active)clearProtectedView();if(quiet&&protectionRecoveryKey){return}if(quiet&&previous?.storage_enabled===data.storage_enabled&&previous?.access_mode===data.access_mode&&previous?.device_enrolled===data.device_enrolled&&previous?.state===data.state&&previous?.owner_session_active===data.owner_session_active&&previous?.auto_lock_seconds===data.auto_lock_seconds&&previous?.recovery_acknowledgement_status===data.recovery_acknowledgement_status&&previous?.device_error===data.device_error&&JSON.stringify(previous?.exit_recovery)===JSON.stringify(data.exit_recovery)){const remaining=$('#autoLockRemaining');if(remaining)remaining.textContent=protectionAutoLockText(data.auto_lock_remaining_seconds);return}renderProtection()}catch(error){if(isRequestCancelled(error))return;if(isRequestCancelled(error))return;if(isIdentityError(error)&&protectionStatus?.browser_session_active){clearProtectedView();protectionStatus={...protectionStatus,browser_session_active:false,owner_session_active:false};}if(!quiet){$('#protectionState').textContent='无法读取';$('#protectionPanel').innerHTML=protectionShell(`<div class="protection-step"><h3>暂时无法读取保护状态</h3><p>${esc(protectionMessage(error,'请稍后重试'))}</p><button id="retryProtection" class="secondary">重新读取</button></div>`);$('#retryProtection').onclick=()=>loadProtectionStatus()}}}
 window.addEventListener('beforeunload',event=>{if(protectionRecoveryKey){event.preventDefault();event.returnValue='备用钥匙只显示这一次，请确认已经存好。'}});
@@ -479,18 +539,20 @@ async function doSearch(){
   try{
     const query=new URLSearchParams({q,mode:m,scope,limit:String(limit),excerpt_budget:'6000'});if(folder)query.set('folder',folder);
     const response=await api('/api/search?'+query.toString(),{force:true});if(seq!==knowledgeReadSequence)return;const data=response.results||[];copyRegistry.clear();
-    const methodNames={keyword:'段落匹配',vector:'语义匹配',hybrid:'混合匹配'},effective=response.effective_mode||m;
-    setQueryPanelState('diagnostic',`${data.length} 个候选出处 · ${methodNames[effective]}`);
+    const methodNames={keyword:'按字词搜',vector:'按意思搜',hybrid:'智能搜索'},effective=response.effective_mode||m;
+    setQueryPanelState('diagnostic',`找到 ${data.length} 处出处 · ${methodNames[effective]||'搜索'}`);
     const telemetry=$('#searchTelemetry');telemetry.hidden=false;
     telemetry.innerHTML=`<p>${response.scan?.complete===false?'本次只搜索了部分资料，可缩小目录后继续查找。':response.fallback_reason?esc(response.fallback_reason):'打开来源，核对完整上下文。'}</p><details><summary>搜索范围与处理详情</summary><p>${esc(response.notice||'检索用于定位出处。')}</p><p>请求：${esc(methodNames[m])} · 实际：${esc(methodNames[effective])} · ${esc(response.fallback_reason||'按所选方式完成')} · 已扫描 ${response.scan?.files||0} 个文件 · 展示 ${response.budgets?.returned_characters||0} 字符 · ${response.elapsed_ms||0} ms</p><p>向量模型：${esc(response.retrieval_backend?.model?.state||'未使用')} · 索引：${response.retrieval_backend?.index_freshness?.fresh===false?'待同步':response.retrieval_backend?.vector_index_available?'可用':'本范围未建立'}</p></details>`;
     $('#results').innerHTML=data.length?data.map((r,i)=>{
-      const bodyCopy=copyId(r.content+(r.excerpt_truncated?'\n[这段没显示完，点开出处继续看]':'')),position=r.position||{},status=r.verification==='ocr_unverified'?'OCR 待核对':r.scope==='workspace'?'全部资料 · 还没确认的也在内':r.scope==='inbox'?'收件箱 · 未确认':r.scope==='evidence'?'原始证据':'已确认的知识来源',display=searchResultPresentation(r);
-      return `<article class="result"><div class="result-rank">${String(i+1).padStart(2,'0')}</div><div class="result-main"><div class="result-head"><h2 class="result-title">${esc(display.title)} <span class="result-section">/ ${esc(display.section)}</span></h2></div><p class="result-meta">${esc(status)} · 第 ${position.line_start||'?'}–${position.line_end||'?'} 行${r.temporal_status==='historical_explicit'?' · 明确标记为历史内容':''}${r.document_date?' · 文档标注 '+esc(r.document_date):''}</p><p class="result-body">${esc(display.content)}${r.excerpt_truncated?'…（没显示完，可以展开）':''}</p><div class="result-actions"><button class="copy-button" data-copy-id="${bodyCopy}">复制片段</button><button class="copy-button" data-search-hit="${i}">展开命中与后文</button><button class="copy-button" data-search-start="${i}">从来源开头阅读</button></div><details><summary>来源与版本</summary><p>${esc(r.source_path)}</p><small>${esc(r.version||'版本未知')}</small></details></div></article>`;
+      const bodyCopy=copyId(r.content+(r.excerpt_truncated?'\n[这段没显示完，点开出处继续看]':'')),position=r.position||{},status=r.verification==='ocr_unverified'?'OCR 待核对':r.scope==='workspace'?'全部资料 · 还没确认的也在内':r.scope==='inbox'?'待你确认':r.scope==='evidence'?'聊天原文':'已确认的知识',display=searchResultPresentation(r);
+      return `<article class="result"><div class="result-rank">${String(i+1).padStart(2,'0')}</div><div class="result-main"><div class="result-head"><h2 class="result-title">${esc(display.title)} <span class="result-section">/ ${esc(display.section)}</span></h2>${r.canonical_redirect===true?'<span class="kn-badge-latest" title="你搜到的是旧记录，这里先给你看它的最新版本">最新状态</span>':''}</div>${typeof knowledgeSupersededHtml==='function'?knowledgeSupersededHtml(r.superseded_by):''}<p class="result-meta">${esc(status)} · 第 ${position.line_start||'?'}–${position.line_end||'?'} 行${r.temporal_status==='historical_explicit'?' · 明确标记为历史内容':''}${r.document_date?' · 文档标注 '+esc(r.document_date):''}</p><p class="result-body">${esc(display.content)}${r.excerpt_truncated?'…（没显示完，可以展开）':''}</p>${typeof knowledgeRelatedHtml==='function'?knowledgeRelatedHtml(r.related):''}<div class="result-actions"><button class="copy-button" data-copy-id="${bodyCopy}">复制这段</button><button class="copy-button" data-search-hit="${i}">展开命中与后文</button><button class="copy-button" data-search-start="${i}">从来源开头阅读</button></div><details><summary>来源与版本</summary><p>${esc(r.source_path)}</p><small>${esc(r.version||'版本未知')}</small></details></div></article>`;
     }).join('')+(response.results_truncated&&limit<50?'<div class="show-more-row"><button id="showMoreResults" class="copy-button">显示更多出处</button></div>':''):'<div class="empty compact"><span>本次范围未找到有支持的匹配</span><p>换个关键词、项目名试试，或者缩小文件夹范围；想查聊天里的原话，把范围换成「聊天原文」。</p></div>';
-    $$('[data-search-hit]').forEach(b=>b.onclick=()=>{const r=data[Number(b.dataset.searchHit)];openRetrievedSource(r.source_path,r.chunk_id)});
-    $$('[data-search-start]').forEach(b=>b.onclick=()=>openRetrievedSource(data[Number(b.dataset.searchStart)].source_path));
+    const readerExtras=r=>({superseded_by:r.superseded_by??null,related:r.related??null});
+    $$('[data-search-hit]').forEach(b=>b.onclick=()=>{const r=data[Number(b.dataset.searchHit)];openRetrievedSource(r.source_path,searchHitChunk(r),null,[],readerExtras(r))});
+    $$('[data-search-start]').forEach(b=>b.onclick=()=>{const r=data[Number(b.dataset.searchStart)];openRetrievedSource(r.source_path,null,null,[],readerExtras(r))});
+    if(typeof bindKnowledgeLinks==='function')bindKnowledgeLinks($('#results'));
     $('#showMoreResults')?.addEventListener('click',()=>{$('#resultLimit').value=limit===10?'20':'50';doSearch()});
-  }catch(error){if(isRequestCancelled(error))return;setQueryPanelState('diagnostic','检索未完成');$('#results').innerHTML=`<div class="empty compact"><span>查询失败</span><p>${esc(error.message)}</p></div>`}finally{$('#search').classList.remove('searching');setQueryBusy(false)}
+  }catch(error){if(isRequestCancelled(error))return;setQueryPanelState('diagnostic','没搜成功');$('#results').innerHTML=`<div class="empty compact"><span>这次没搜成功</span><p>请确认界渡正在运行，再试一次。</p><details><summary>查看详情</summary><p>${esc(error.message)}</p></details></div>`}finally{$('#search').classList.remove('searching');setQueryBusy(false)}
 }
 function sourceReadingNotice(d){const progress=d.next_cursor?'正在查看原文的一部分，可继续阅读。':Number(d.offset)>0?'已读到末尾；本次显示末尾部分，前文可返回继续查看。':'已读到末尾。';const special=String(d.notice||'').replace('这里只显示了命中的一段，需要的话可以从头读全文。','').trim();return progress+(d.read_started_at_hit?' 本次从引用位置开始，可点“从头阅读前文”查看前面的内容。':'')+(special?' '+special:'')}
 let sourceReaderCleanup=null;
@@ -504,12 +566,15 @@ function sourceParagraphMarkup(d){
     return `<p class="source-paragraph" tabindex="-1">${esc(text)}</p>`;
   }).join('');
 }
+/* 「展开命中与后文」：置顶的最新状态页（canonical_redirect）或不是标准段落 ID（p1- 开头）的命中，直接打开整页，避免拿无效 ID 去请求而 404 */
+function searchHitChunk(r){const id=typeof r?.chunk_id==='string'?r.chunk_id:'';return r?.canonical_redirect===true||!id.startsWith('p1-')?null:id}
 async function openRetrievedSource(path,chunkId=null,cursor=null,history=[],options={}){
   const knowledgePage=options.kind==='knowledge';
   sourceReaderCleanup?.();const seq=++knowledgeReadSequence,dialog=$('#knowledgeObjectDialog');
   $('#knowledgeObjectDialogKicker').textContent=knowledgePage?'已保存的知识页 · 当前版本':'可追溯来源';$('#knowledgeObjectDialogTitle').textContent=path.split('/').pop();$('#knowledgeObjectDialogError').textContent='';
   const primary=$('#knowledgeObjectDialogPrimary');primary.hidden=false;primary.disabled=false;primary.textContent='关闭';primary.onclick=()=>dialog.close();
   $('#knowledgeObjectDialogBody').innerHTML=`<p id="sourceReadNotice" class="knowledge-source-safety">正在读取来源…</p><div class="source-reader-nav"><button type="button" id="sourcePrevious" class="copy-button">上一段</button><button type="button" id="sourceNextParagraph" class="copy-button">下一段</button>${chunkId||cursor?'<button type="button" id="sourceBeginning" class="copy-button">查看完整会话开头</button>':''}</div><div id="sourceReadingPages"></div><div id="sourceReaderSentinel"><button type="button" id="sourceContinue" class="copy-button">继续阅读</button><p id="sourceReaderProgress" role="status"></p></div><details><summary>来源详情</summary><p>${esc(path)}</p><p>正文按需加载，只保留邻近阅读窗口；原始档案不变。</p><div id="sourceGeneratedMetadata"></div></details>`;
+  {const notice=typeof knowledgeReaderNotice==='function'?knowledgeReaderNotice(path,options):'';if(notice){$('#knowledgeObjectDialogBody').insertAdjacentHTML('afterbegin',notice);bindKnowledgeLinks($('#knowledgeObjectDialogBody'))}}
   if(!dialog.open)dialog.showModal();let next=cursor,busy=false,ended=false,autoBudget=2,index=0,previousCursors=[...history].slice(-64),loaded=[];
   const pages=$('#sourceReadingPages'),sentinel=$('#sourceReaderSentinel');
   async function load(){
@@ -619,19 +684,35 @@ function archiveProgressCard(name,source){
   const parts=source?.detected===false?'':history.by_source?.length?history.by_source.map(row=>archiveProgressLine(row,row.source==='jsonl'?'会话日志':row.source?.startsWith('sqlite')?'SQLite 历史':'历史来源')).join(''):archiveProgressLine(history,'历史补齐');
   return `<article class="archive-progress-card"><div class="archive-progress-head"><h3>${name}</h3><span>${esc(label[history.status]||history.status||'状态待核对')}</span></div>${!source?.detected?'<p>本机尚未发现该来源。</p>':!source.readable?'<p>已发现来源，但暂不可读。</p>':''}${parts}${parts?'<p>这是已经检查过的比例，不一定都存成功了。</p>':''}${source?.review_events?`<p role="status">仍有 ${Number(source.review_events)} 份内容没认出来，暂时没存下来。</p>`:''}${source?.last_error?`<p role="status">最近错误：${esc(compactText(source.last_error,100))}</p>`:''}<p>新消息监听：${esc(label[live.status]||live.status||'状态待核对')}${live.last_message_at?` · 最近消息 ${esc(formatTime(live.last_message_at))}`:''}${live.saved_messages!=null?` · 已保存 ${Number(live.saved_messages)||0} 条`:''}</p></article>`;
 }
-async function openVisibleConversations(source){
-  let dialog=document.querySelector('#visibleConversationDialog');
-  if(!dialog){dialog=document.createElement('dialog');dialog.id='visibleConversationDialog';dialog.className='wide-dialog';document.body.append(dialog)}
-  dialog.innerHTML='<h2>对话原文</h2><p>正在读取已保存消息与独立进度原文…</p>';
-  dialog.showModal();
-  const listing=await api(`/api/local-chat-collectors/${source}/conversations?t=${Date.now()}`,{ttl:0,force:true});
-  dialog.innerHTML=`<div class="dialog-head"><h2>${({cursor:'Cursor',dsh:'DSH',antigravity:'Antigravity',workbuddy:'WorkBuddy',opencode:'OpenCode',zcode:'ZCode',kimi:'Kimi Work'}[source]||source)} 对话原文</h2><button type="button" class="icon-button" data-close-visible aria-label="关闭">×</button></div><p>${esc(listing.note)}${listing.has_more_sessions?" · 只显示最近 100 场会话。":""}${listing.progress_scan_truncated?" · 进度原文已达到本次读取上限，显示数量并非全部。":""}</p><div class="original-archive-list">${(listing.sessions||[]).map(row=>`<button type="button" class="copy-button" data-visible-session="${esc(row.session_id)}">${esc(row.title||row.session_id)} · 标准消息 ${Number(row.saved_messages)||0} 条 · 进度原文 ${Number(row.visible_progress)||0} 条${row.progress_has_more?"（还有未显示记录）":""}</button>`).join('')||'<p>尚无已保存的会话。</p>'}</div><div id="visibleConversationBody"></div>`;
-  dialog.querySelector('[data-close-visible]').onclick=()=>dialog.close();
-  dialog.querySelectorAll('[data-visible-session]').forEach(button=>button.onclick=async()=>{
-    const body=dialog.querySelector('#visibleConversationBody');body.textContent='正在读取…';
-    try{const detail=await api(`/api/local-chat-collectors/${source}/conversations/${encodeURIComponent(button.dataset.visibleSession)}?t=${Date.now()}`,{ttl:0,force:true});
-      body.innerHTML=`<h3>${esc(detail.title||'会话原文')}</h3><p>标准消息 ${Number(detail.saved_messages)||0} 条 · 进度原文 ${Number(detail.visible_progress)||0} 条${detail.progress_has_more?" · 还有未显示记录":""}</p>${(detail.messages||[]).map(x=>`<article class="archive-progress-card"><b>${x.role==='user'?'用户':x.role==='assistant'?'助手最终答复':'助手进度原文'}</b><small> ${esc(formatTime(x.timestamp))}</small><pre class="selectable">${esc(x.text||'')}</pre></article>`).join('')}`;
-    }catch(error){body.textContent=protectionMessage(error,'原文读取失败')}});
+/* B2：聊天记录页的来源显示名与「过程记录」。
+   Cursor、DSH 等 7 个来源除了标准问答，还另存了 AI 干活时的过程记录（以前叫「进度原文」）。
+   以前点这些来源会先弹一个拦路弹窗；现在点任何来源都直接筛选会话列表，过程记录收进对话右上角，点开才读。 */
+const ARCHIVE_SOURCE_NAMES={codex:'Codex',chatgpt:'ChatGPT Web',hermes:'Hermes',dsh:'DSH',claude:'Claude',cursor:'Cursor',workbuddy:'WorkBuddy',opencode:'OpenCode',zcode:'ZCode',doubao:'豆包',kimi:'Kimi Work',antigravity:'Antigravity'};
+const archiveSourceName=id=>ARCHIVE_SOURCE_NAMES[id]||id||'未知来源';
+const PROGRESS_SOURCES=new Set(['cursor','dsh','antigravity','workbuddy','opencode','zcode','kimi']);
+function sessionStepsPanel(session){
+  if(!PROGRESS_SOURCES.has(session.client))return '';
+  const sourceSession=session.source_session_id||session.session_id||'';
+  return `<details class="raw-progress" data-progress-source="${esc(session.client)}" data-progress-session="${esc(sourceSession)}"><summary>过程记录</summary><div class="raw-progress-body"></div></details>`;
+}
+/* 过程记录是个小浮层：点外面或按 Esc 收起 */
+document.addEventListener('click',event=>{const open=document.querySelector('#archives .raw-progress[open]');if(open&&!open.contains(event.target))open.open=false});
+document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;const open=document.querySelector('#archives .raw-progress[open]');if(open){open.open=false;open.querySelector('summary')?.focus()}});
+async function loadSessionStepsPanel(panel){
+  if(panel.dataset.loaded)return;panel.dataset.loaded='1';
+  const body=panel.querySelector('.raw-progress-body'),source=panel.dataset.progressSource,session=panel.dataset.progressSession;
+  body.innerHTML='<p class="raw-progress-note" role="status"><i class="raw-progress-spin" aria-hidden="true"></i>正在读取过程记录…</p>';
+  try{
+    const detail=await api(`/api/local-chat-collectors/${encodeURIComponent(source)}/conversations/${encodeURIComponent(session)}?t=${Date.now()}`,{ttl:0,force:true,scope:'archive-detail'});
+    if(!panel.isConnected)return;
+    const steps=(detail.messages||[]).filter(x=>!['user','assistant'].includes(String(x.role||'').toLowerCase()));
+    body.innerHTML=steps.length?`<p class="raw-progress-note">AI 回答之前的思路和操作过程，共 ${steps.length} 条${detail.progress_has_more?'（只显示了一部分）':''}。只供回看，不会存成线索。</p>${steps.map(x=>`<article class="raw-progress-step"><small>${esc(formatTime(x.timestamp))}</small><div class="md-body">${renderRichMarkdown(x.text||'')}</div></article>`).join('')}`:'<p class="raw-progress-note">这场对话没有额外的过程记录。</p>';
+  }catch(error){
+    if(isRequestCancelled(error)){delete panel.dataset.loaded;return}
+    delete panel.dataset.loaded;
+    body.innerHTML=`<p class="raw-progress-note">${error?.status===404?'这场对话没有单独保存过程记录。':'暂时读不到过程记录。'}</p>${error?.status===404?'':'<button type="button" class="copy-button" data-progress-retry>重试</button>'}`;
+    body.querySelector('[data-progress-retry]')?.addEventListener('click',()=>loadSessionStepsPanel(panel));
+  }
 }
 async function openCursorCollection(){
   const [status,found]=await Promise.all([
@@ -646,38 +727,48 @@ async function openCursorCollection(){
   dialog.querySelector('[data-close]').onclick=()=>dialog.close();
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});document.body.append(dialog);dialog.showModal();
 }
-async function loadArchiveProgress(){
+/* 来源条两端：还有内容可滚时才显示渐隐边，滚到头就收起 */
+function syncChipEdges(el){const max=el.scrollWidth-el.clientWidth;el.classList.toggle('fade-start',el.scrollLeft>4);el.classList.toggle('fade-end',max-el.scrollLeft>4)}
+addEventListener('resize',()=>{const chips=document.querySelector('#archives .arc-chips');if(chips)syncChipEdges(chips)},{passive:true});
+async function loadArchiveProgress(options={}){
   const host=$('#archiveProgress');if(!host)return;clearTimeout(archiveProgressTimer);
-  if(document.hidden&&host.dataset.renderSig){if(activePage==='archives')archiveProgressTimer=setTimeout(loadArchiveProgress,15000);return}
+  if(document.hidden&&host.dataset.renderSig){if(activePage==='archives')archiveProgressTimer=setTimeout(loadArchiveProgress,60000);return}
   try{
-    const status=await api('/api/local-sources/status?t='+Date.now(),{ttl:0,force:true});
+    /* 手动刷新带 refresh=1，绕过后端短缓存；顺带让共享连接状态也强制核对一次，四个页面同时更新 */
+    const manual=options?.manual===true;if(manual)window.jieduAiState?.refresh({force:true});else if(window.jieduAiState&&!window.jieduAiState.ready)window.jieduAiState.refresh();
+    const status=await api('/api/local-sources/status?t='+Date.now()+(manual?'&refresh=1':''),{ttl:0,force:true});
     if(activePage!=='archives')return;
     hiddenClientTypes=new Set(status.hidden_client_types||[]);
-    const names={codex:'Codex',hermes:'Hermes',cursor:'Cursor',dsh:'DSH',claude:'Claude',workbuddy:'WorkBuddy',opencode:'OpenCode',zcode:'ZCode',doubao:'豆包',kimi:'Kimi Work',antigravity:'Antigravity'};
+    const names=ARCHIVE_SOURCE_NAMES;
     const order=['codex','hermes','cursor','dsh','claude','workbuddy','opencode','zcode','doubao','kimi','antigravity'];
     const rows=order.map(id=>status.sources?.find(source=>source.id===id)).filter(source=>source&&!hiddenClientTypes.has(source.id));
     const saved=source=>source.history?.by_source?.length?source.history.by_source.reduce((sum,row)=>sum+(Number(row.archived)||0),0):Math.max(Number(source.history?.archived)||0,Number(source.live?.saved_messages)||0);
     const participating=source=>Boolean(source.participating??source.configured);
     const visible=rows.filter(source=>participating(source)||saved(source)>0);
-    const needsAttention=source=>Boolean(source.last_error||source.detected===false||source.readable===false||['error','completed_with_issues','completed_with_review'].includes(source.history?.status)||source.live?.status==='error');
-    const label=source=>!participating(source)?saved(source)>0?'已保存 · 等待接入':'等待接入':source.paused?'已暂停':source.detected===false?'来源暂不可用':needsAttention(source)?'需要检查':source.live?.status==='watching'?'持续保存':'等待检查';
-    const nextStep=source=>!participating(source)?'已有记录可查看。如需保存新聊天，请到“连接 AI”检查来源。':source.paused?'已暂停保存新聊天；已有记录仍可查看。':source.detected===false?'本机暂未找到该来源。已有记录仍可查看，请到“连接 AI”检查。':needsAttention(source)?'部分记录需要核对；新聊天是否持续保存尚未确认，请查看故障排查。':source.live?.status==='watching'?'新聊天正在持续保存。':source.history?.status==='running'?'历史记录正在补齐；新聊天保存状态仍待检查。':'连接已记录，仍需实际检查才能确认新聊天持续保存。';
-    const tone=source=>!participating(source)?'idle':source.paused?'idle':needsAttention(source)||source.detected===false?'warn':source.live?.status==='watching'?'ok':'wait';
-    const listable=id=>!['cursor','dsh','antigravity','workbuddy','opencode','zcode','kimi'].includes(id);
+    /* B2：来源状态只说三态——已连接 / 未连接 / 需处理（优先用后端 unified_* 字段，旧后台按同样规则兜底） */
+    /* B2-r2：与首页、连接 AI、故障排查同一份综合状态（MCP 连接 + 本机自动保存） */
+    const unified=source=>window.jieduAiState?.toolState?window.jieduAiState.toolState(source.id,source):{state:participating(source)&&!source.paused?'ok':'off',label:participating(source)&&!source.paused?'已连接':'未连接',hint:''};
+    const tone=source=>({ok:'ok',warn:'warn'})[unified(source).state]||'idle';
+    const chipNote=source=>{const u=unified(source);return u.state==='ok'&&source.live?.last_message_at?'最近 '+formatTime(source.live.last_message_at):u.hint};
     const total=visible.reduce((sum,source)=>sum+saved(source),0);
-    const chip=source=>`<div class="arc-chip ${tone(source)} ${archiveListState.client===source.id?'is-on':''}" title="${esc(nextStep(source))}"><button type="button" class="arc-chip-main" data-archive-view="${esc(source.id)}"><i class="arc-dot"></i><b>${esc(names[source.id]||source.id)}</b><span>${saved(source).toLocaleString('zh-CN')}</span><small>${esc(label(source))}${source.live?.last_message_at?' · '+esc(formatTime(source.live.last_message_at)):''}</small></button>${needsAttention(source)||!listable(source.id)?`<button type="button" class="arc-chip-fix" data-archive-manage="${esc(source.id)}">${['codex','hermes'].includes(source.id)?'排查':'管理'}</button>`:''}</div>`;
-    const html=`<div class="arc-sources"><div class="arc-chips"><div class="arc-chip all ${archiveListState.client==='all'?'is-on':''}"><button type="button" class="arc-chip-main" data-archive-view="all"><b>全部来源</b><span>${total.toLocaleString('zh-CN')}</span><small>条已保存消息</small></button></div>${visible.map(chip).join('')||'<p class="arc-none">还没有保存过聊天</p>'}</div><div class="arc-tools"><button id="refreshArchiveProgress" type="button" class="copy-button arc-icon" title="刷新 · 状态更新于 ${esc(formatTime(status.generated_at))}" aria-label="刷新"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button><button type="button" id="openArchiveSources" class="copy-button">管理来源</button></div></div>`;
+    const chip=source=>{const u=unified(source);return `<div class="arc-chip ${tone(source)} ${archiveListState.client===source.id?'is-on':''}" title="${esc(u.label+(u.hint?' · '+u.hint:''))}"><button type="button" class="arc-chip-main" data-archive-view="${esc(source.id)}" aria-pressed="${archiveListState.client===source.id}"><i class="arc-dot"></i><b>${esc(names[source.id]||source.id)}</b><span>${saved(source).toLocaleString('zh-CN')}</span><small>${esc(u.label)}${chipNote(source)?' · '+esc(chipNote(source)):''}</small></button>${u.state==='warn'?`<button type="button" class="arc-chip-fix" data-archive-manage="${esc(source.id)}">去处理</button>`:''}</div>`};
+    const html=`<div class="arc-sources"><div class="arc-chips"><div class="arc-chip all ${archiveListState.client==='all'?'is-on':''}"><button type="button" class="arc-chip-main" data-archive-view="all" aria-pressed="${archiveListState.client==='all'}"><b>全部来源</b><span>${total.toLocaleString('zh-CN')}</span><small>条已保存消息</small></button></div>${visible.map(chip).join('')||'<p class="arc-none">还没有保存过聊天</p>'}</div><div class="arc-tools"><button id="refreshArchiveProgress" type="button" class="copy-button arc-icon" title="刷新 · 状态更新于 ${esc(formatTime(status.generated_at))}" aria-label="刷新"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button><button type="button" id="openArchiveSources" class="copy-button">管理来源</button></div></div>`;
     /* 数据没变就不重建：只更新刷新按钮上的时间；用户正在点按时也先不重绘，下一轮再说，避免吞点击 */
     const renderSig=html.replace(/title="刷新 · 状态更新于 [^"]*"/,'');const refreshTitle='刷新 · 状态更新于 '+formatTime(status.generated_at);
     if(host.dataset.renderSig===renderSig&&host.querySelector('#refreshArchiveProgress')){host.querySelector('#refreshArchiveProgress').title=refreshTitle;return}
     if(host.dataset.renderSig&&window.jieduUserBusy?.(host))return;
+    const keepScroll=host.querySelector('.arc-chips')?.scrollLeft||0;
     host.dataset.renderSig=renderSig;host.innerHTML=html;
-    host.querySelector('#refreshArchiveProgress').onclick=event=>{const b=event.currentTarget;b.disabled=true;b.setAttribute('aria-busy','true');host.dataset.renderSig='';loadArchiveProgress().then(()=>showToast('聊天保存状态已刷新')).finally(()=>{if(b.isConnected){b.disabled=false;b.removeAttribute('aria-busy')}})};
+    const chips=host.querySelector('.arc-chips');if(chips){chips.scrollLeft=keepScroll;syncChipEdges(chips);chips.addEventListener('scroll',()=>syncChipEdges(chips),{passive:true});
+      /* 鼠标滚轮竖着滚时也能横向浏览来源条 */
+      chips.addEventListener('wheel',event=>{if(Math.abs(event.deltaY)>Math.abs(event.deltaX)&&chips.scrollWidth>chips.clientWidth){chips.scrollLeft+=event.deltaY;event.preventDefault()}},{passive:false})}
+    host.querySelector('#refreshArchiveProgress').onclick=event=>{const b=event.currentTarget;b.disabled=true;b.setAttribute('aria-busy','true');host.dataset.renderSig='';loadArchiveProgress({manual:true}).then(()=>showToast('聊天保存状态已刷新')).finally(()=>{if(b.isConnected){b.disabled=false;b.removeAttribute('aria-busy')}})};
     host.querySelector('#openArchiveSources').onclick=()=>switchPage('access');
     host.querySelectorAll('[data-archive-view]').forEach(button=>button.onclick=()=>{
-      const id=button.dataset.archiveView;
-      if(['cursor','dsh','antigravity','workbuddy','opencode','zcode','kimi'].includes(id)){openVisibleConversations(id).catch(error=>showToast(protectionMessage(error,'原文读取失败')));return}
-      archiveListState.client=id;archiveListState.offset=0;host.querySelectorAll('.arc-chip').forEach(c=>c.classList.toggle('is-on',c.querySelector('[data-archive-view]')?.dataset.archiveView===id));loadRawSessions();
+      const id=button.dataset.archiveView;if(archiveListState.client===id&&!$('#rawSessionList')?.classList.contains('is-refreshing'))return;
+      archiveListState.client=id;archiveListState.offset=0;host.dataset.renderSig='';
+      host.querySelectorAll('.arc-chip').forEach(c=>{const on=c.querySelector('[data-archive-view]')?.dataset.archiveView===id;c.classList.toggle('is-on',on);c.querySelector('[data-archive-view]')?.setAttribute('aria-pressed',String(on))});
+      button.closest('.arc-chip')?.scrollIntoView({behavior:'smooth',block:'nearest',inline:'nearest'});loadRawSessions();
     });
     host.querySelectorAll('[data-archive-manage]').forEach(button=>button.onclick=()=>{
       const id=button.dataset.archiveManage;
@@ -685,8 +776,8 @@ async function loadArchiveProgress(){
         switchPage('troubleshooting');window.jieduDiag?.select(id);
       }else{switchPage('access');setTimeout(()=>document.getElementById('local-chat-'+id)?.scrollIntoView({behavior:'smooth',block:'center'}),0)}
     });
-  }catch(error){if(!isRequestCancelled(error)){host.dataset.renderSig='';host.innerHTML='<h2>已保存的聊天</h2><p role="status">来源状态暂时无法读取。</p><button id="refreshArchiveProgress" type="button" class="copy-button">重试</button>';host.querySelector('#refreshArchiveProgress')?.addEventListener('click',loadArchiveProgress)}}
-  finally{clearTimeout(archiveProgressTimer);if(activePage==='archives')archiveProgressTimer=setTimeout(loadArchiveProgress,document.hidden?15000:5000)}
+  }catch(error){if(!isRequestCancelled(error)){host.dataset.renderSig='';host.innerHTML='<div class="arc-sources arc-error"><p role="status">暂时读不到聊天来源的情况，已保存的聊天不受影响。</p><button id="refreshArchiveProgress" type="button" class="copy-button">重试</button></div>';host.querySelector('#refreshArchiveProgress')?.addEventListener('click',()=>loadArchiveProgress({manual:true}))}}
+  finally{clearTimeout(archiveProgressTimer);if(activePage==='archives')archiveProgressTimer=setTimeout(loadArchiveProgress,document.hidden?60000:18000)}
 }
 async function loadArchivesHub(){const list=$('#rawSessionList');if(list&&!list.children.length)list.innerHTML=loadingState('正在读取聊天记录…');try{const visibility=await api('/api/client-access/visibility?t='+Date.now(),{ttl:0,force:true});hiddenClientTypes=new Set(visibility.hidden_client_types||[]);await Promise.all([loadRawSessions(),loadArchiveProgress()])}catch(e){if(isRequestCancelled(e))return;if(e.name==='AbortError')return;if(list){list.innerHTML=errorState(isIdentityError(e)?'本机读取身份失效':'聊天记录暂时无法读取',e);list.querySelector('[data-async-retry]')?.addEventListener('click',loadArchivesHub)}showToast(protectionMessage(e,'聊天记录读取失败'))}}
 let clientConfigPreview=null,clientConfigSequence=0,clientAccessLoadSequence=0;
@@ -757,7 +848,7 @@ function renderMemoryStatus(){
   const m=memoryStatus.metrics,metrics=[['原始消息',m.message_count??'暂无数据'],['记忆切片',m.chunk_count??'暂无数据'],['向量索引',m.vector_count??'暂无数据'],['正式项目',m.project_count??'暂无数据'],['启动记忆字符',m.bootstrap_characters??'暂无数据'],['字数额度（估算）',m.bootstrap_estimated_tokens??'暂无数据']];
   $('#memoryMetrics').innerHTML=metrics.map(x=>`<div><span>${x[0]}</span><strong>${x[1]}</strong></div>`).join('');$('#pendingMemoryCount').textContent=memoryStatus.pending_memory.count;
 }
-function rawRoleLabel(role,client){const r=String(role||'').toLowerCase();if(r==='user')return '你';if(r==='system')return '系统通知';if(r==='tool')return '工具';if(r==='assistant'){const c=String(client||'').toLowerCase();return c==='hermes'?'Hermes':c==='codex'?'Codex':c.includes('chatgpt')?'ChatGPT':c==='claude'?'Claude':c?client:'AI'}return String(role||'消息')}
+function rawRoleLabel(role,client){const r=String(role||'').toLowerCase();if(r==='user')return '你';if(r==='system')return '系统通知';if(r==='tool')return '工具';if(r==='assistant'){const c=String(client||'').toLowerCase();return c==='hermes'?'Hermes':c==='codex'?'Codex':c.includes('chatgpt')?'ChatGPT':c==='claude'?'Claude':c?archiveSourceName(c):'AI'}return String(role||'消息')}
 function archiveTitleOnly(x){const t=String(x.display_title||x.session_title||'').trim();return t||formatTime(x.started_at)}
 function archiveDisplayName(x){const raw=String(x.client||x.source||'Local').toLowerCase(),client=raw==='hermes'?'Hermes':raw==='codex'?'Codex':raw.includes('chatgpt')?'ChatGPT':'本地';const title=String(x.display_title||x.session_title||'').trim();return title?`${client}/${title}`:`${client}/${formatTime(x.started_at)}`}
 async function openRawSessionWithState(id,node,before=null,includeAttachments=false){
@@ -774,22 +865,30 @@ const archiveListState={offset:0,limit:25,client:'all',status:'all',query:''};le
 async function loadRawSessions(){
   const selected=rawSessionView;
   const sequence=++archiveListSequence,host=$('#rawSessionList'),previous=host?.innerHTML||'';
-  if(host){host.setAttribute('aria-busy','true');if(!previous)host.innerHTML=loadingState('正在读取聊天记录…')}
+  if(host){host.setAttribute('aria-busy','true');if(!previous)host.innerHTML=loadingState('正在读取聊天记录…');else host.classList.add('is-refreshing')}
   const params=new URLSearchParams({offset:String(archiveListState.offset),limit:String(archiveListState.limit),client:archiveListState.client,status:archiveListState.status,query:archiveListState.query,t:String(Date.now())});
   try{
     const data=await api('/api/session-archives?'+params.toString(),{ttl:0,force:true});if(sequence!==archiveListSequence||activePage!=='archives')return;
-    const rows=data.items||[],controls=`<div class="archive-list-controls"><label class="archive-query-field"><span>搜索对话</span><input id="archiveQuery" type="search" value="${esc(archiveListState.query)}" placeholder="搜索标题或会话编号"></label><label class="archive-filter-field"><span>来源</span><select id="archiveClientFilter"><option value="all">全部来源</option><option value="codex">Codex</option><option value="chatgpt">ChatGPT Web</option><option value="hermes">Hermes</option><option value="dsh">DSH</option><option value="claude">Claude</option><option value="cursor">Cursor</option><option value="workbuddy">WorkBuddy</option><option value="opencode">OpenCode</option><option value="zcode">ZCode</option>${hiddenClientTypes.has('kimi')?'':'<option value="kimi">Kimi Work</option>'}${hiddenClientTypes.has('antigravity')?'':'<option value="antigravity">Antigravity</option>'}</select></label><label class="archive-filter-field"><span>状态</span><select id="archiveStatusFilter"><option value="all">全部状态</option><option value="complete">已归档</option><option value="attention">需要关注</option></select></label><span class="archive-result-count">${data.total||0} 个会话</span></div>`;
-    const items=rows.map(x=>`<button type="button" data-raw-session="${esc(x.session_id)}" title="打开 ${esc(archiveDisplayName(x))}" aria-label="打开会话 ${esc(archiveDisplayName(x))}"><b>${esc(archiveTitleOnly(x))}</b><small>${esc(x.client==='codex'?'Codex':x.client==='chatgpt'?'ChatGPT Web':x.client==='hermes'?'Hermes':x.client==='dsh'?'DSH':x.client||'未知来源')} · ${esc(formatTime(x.updated_at||x.started_at))}</small><span class="archive-message-count">${Number(x.message_count||0).toLocaleString('zh-CN')} 条</span></button>`).join('')||'<div class="memory-test-empty"><span>没有找到会话</span><p>换个关键词或来源试试</p></div>';
+    const rows=data.items||[],controls=`<div class="archive-list-controls"><label class="archive-query-field"><span>搜索对话</span><input id="archiveQuery" type="search" value="${esc(archiveListState.query)}" placeholder="搜索标题或会话编号"></label><label class="archive-filter-field"><span>来源</span><select id="archiveClientFilter"><option value="all">全部来源</option><option value="codex">Codex</option><option value="chatgpt">ChatGPT Web</option><option value="hermes">Hermes</option><option value="dsh">DSH</option><option value="claude">Claude</option><option value="cursor">Cursor</option><option value="workbuddy">WorkBuddy</option><option value="opencode">OpenCode</option><option value="zcode">ZCode</option><option value="doubao">豆包</option>${hiddenClientTypes.has('kimi')?'':'<option value="kimi">Kimi Work</option>'}${hiddenClientTypes.has('antigravity')?'':'<option value="antigravity">Antigravity</option>'}</select></label><label class="archive-filter-field"><span>状态</span><select id="archiveStatusFilter"><option value="all">全部状态</option><option value="complete">已保存</option><option value="attention">需处理</option></select></label><span class="archive-result-count">${data.total||0} 个会话</span></div>`;
+    const items=rows.map(x=>`<button type="button" data-raw-session="${esc(x.session_id)}" title="打开 ${esc(archiveDisplayName(x))}" aria-label="打开会话 ${esc(archiveDisplayName(x))}"><b>${esc(archiveTitleOnly(x))}</b><small>${esc(archiveSourceName(x.client))} · ${esc(formatTime(x.updated_at||x.started_at))}</small><span class="archive-message-count">${Number(x.message_count||0).toLocaleString('zh-CN')} 条</span></button>`).join('')||'<div class="memory-test-empty"><span>没有找到会话</span><p>换个关键词或来源试试</p></div>';
     const start=data.total?archiveListState.offset+1:0,pages=`<div class="archive-list-pages"><button id="archivePrev" type="button" class="copy-button" ${archiveListState.offset===0?'disabled':''}>上一页</button><span>${start}–${Math.min(archiveListState.offset+archiveListState.limit,data.total||0)} / ${data.total||0}</span><button id="archiveNext" type="button" class="copy-button" ${data.has_more?'':'disabled'}>下一页</button></div>`;
     const priorScroll=host.querySelector('.archive-session-items')?.scrollTop||0,priorFocus=host.contains(document.activeElement)?document.activeElement.id:'',priorSelection=priorFocus==='archiveQuery'?[document.activeElement.selectionStart,document.activeElement.selectionEnd]:null;
     host.innerHTML=controls+'<div class="archive-session-items">'+items+'</div>'+pages;$('#archiveClientFilter').value=archiveListState.client;$('#archiveStatusFilter').value=archiveListState.status;host.querySelector('.archive-session-items').scrollTop=priorScroll;if(priorFocus){const focus=document.getElementById(priorFocus);focus?.focus({preventScroll:true});if(priorSelection&&focus?.type==='search'){try{focus.setSelectionRange(...priorSelection)}catch{}}}
     $('#archiveQuery').oninput=e=>{clearTimeout(archiveSearchTimer);archiveSearchTimer=setTimeout(()=>{archiveListState.query=e.target.value.trim();archiveListState.offset=0;loadRawSessions()},250)};
-    $('#archiveClientFilter').onchange=e=>{archiveListState.client=e.target.value;archiveListState.offset=0;loadRawSessions()};$('#archiveStatusFilter').onchange=e=>{archiveListState.status=e.target.value;archiveListState.offset=0;loadRawSessions()};
+    $('#archiveClientFilter').onchange=e=>{archiveListState.client=e.target.value;archiveListState.offset=0;syncArchiveChips(archiveListState.client);loadRawSessions()};$('#archiveStatusFilter').onchange=e=>{archiveListState.status=e.target.value;archiveListState.offset=0;loadRawSessions()};
     $('#archivePrev').onclick=()=>{archiveListState.offset=Math.max(0,archiveListState.offset-archiveListState.limit);loadRawSessions()};$('#archiveNext').onclick=()=>{archiveListState.offset+=archiveListState.limit;loadRawSessions()};$$('[data-raw-session]').forEach(b=>b.onclick=()=>openRawSessionWithState(b.dataset.rawSession,b));
     if(selected&&rawSessionView===selected&&sequence===archiveListSequence){const current=rows.find(row=>row.session_id===selected.id||row.source_session_id===selected.id),id=current?.session_id||selected.id,detail=$('#rawSessionDetail'),scroll=detail?.scrollTop||0;await openRawSessionWithState(id,null,selected.before??null,selected.includeAttachments||false);if(detail&&rawSessionView?.id===id)detail.scrollTop=scroll}
-  }catch(error){if(isRequestCancelled(error))return;if(sequence!==archiveListSequence||error.name==='AbortError')return;if(host){host.innerHTML=errorState('对话列表读取失败',error);host.querySelector('[data-async-retry]')?.addEventListener('click',loadRawSessions)}throw error}finally{if(sequence===archiveListSequence)host?.setAttribute('aria-busy','false')}
+  }catch(error){if(isRequestCancelled(error))return;if(sequence!==archiveListSequence||error.name==='AbortError')return;if(host){host.innerHTML=errorState('对话列表读取失败',error);host.querySelector('[data-async-retry]')?.addEventListener('click',loadRawSessions)}throw error}finally{if(sequence===archiveListSequence){host?.setAttribute('aria-busy','false');host?.classList.remove('is-refreshing')}}
 }
+function syncArchiveChips(id){const bar=$('#archiveProgress');if(!bar)return;bar.dataset.renderSig='';bar.querySelectorAll('.arc-chip').forEach(c=>{const b=c.querySelector('[data-archive-view]'),on=b?.dataset.archiveView===id;c.classList.toggle('is-on',on);b?.setAttribute('aria-pressed',String(on))})}
 $('#refreshCodexArchive')?.addEventListener('click',loadCodexArchiveStatus);
+/* B2：聊天记录页的状态轮询放缓到 18 秒；窗口回到前台时立即补一次 */
+document.addEventListener('visibilitychange',()=>{if(document.hidden||activePage!=='archives')return;loadArchiveProgress();if(typeof loadCodexArchiveStatus==='function'){clearTimeout(codexArchiveTimer);loadCodexArchiveStatus()}});
+/* B2-r2：共享连接状态一变（任何页面触发的核对），当前停留的聊天记录页 / 连接 AI 页立刻跟着重绘，四页状态不会一新一旧 */
+window.addEventListener('jiedu:ai-state',()=>{
+  if(activePage==='archives'){const host=$('#archiveProgress');if(host?.dataset.renderSig&&!window.jieduUserBusy?.(host)){host.dataset.renderSig='';loadArchiveProgress()}}
+  else if(activePage==='access'&&clientAccessState&&!window.jieduUserBusy?.($('#clientAccessControl'))){const view=captureClientAccessView();renderClientAccess();restoreClientAccessView(view)}
+});
 async function openHermesHistoryConfirm(trigger){
   let dialog=$('#hermesHistoryConfirm');if(!dialog){dialog=document.createElement('dialog');dialog.id='hermesHistoryConfirm';dialog.className='hermes-history-confirm';dialog.setAttribute('aria-labelledby','hermesHistoryConfirmTitle');dialog.innerHTML='<h2 id="hermesHistoryConfirmTitle">导入 Hermes 现存历史？</h2><p>把这台电脑上已有的聊天读一遍存下来，原文件不会动，也不会自动整理成知识。</p><p>已经删掉的聊天找不回来；补存以前的聊天可以随时暂停。</p><p id="hermesHistoryConfirmFeedback" role="status"></p><div class="hermes-history-confirm-actions"><button type="button" id="hermesHistoryCancel" class="secondary">取消</button><button type="button" id="hermesHistoryCommit" class="primary">确认导入历史</button></div>';document.body.append(dialog)}
   const cancel=$('#hermesHistoryCancel'),commit=$('#hermesHistoryCommit'),feedback=$('#hermesHistoryConfirmFeedback');let busy=false;feedback.textContent='';cancel.disabled=false;commit.disabled=false;commit.textContent='确认导入历史';
@@ -836,13 +935,17 @@ function clientPolicyValue(client,scope,operation,selector={}){const rows=(clien
 function clientSelector(){const kind=$('#clientScopeKind')?.value||'all',value=$('#clientScopeValue')?.value.trim()||'';return kind==='all'?{}:(value?{[`${kind}_id`]:value}:{});}
 function clientRecentRead(client){return window.jieduAiState.recentRead(client)}
 function clientConfigurationLabel(client){return window.jieduAiState.configurationLabel(client)}
-function accessConnectionLabel(client,legacy,kind){return window.jieduAiState.isConnected(client,legacy,kind)?'已连接':'未连接'}
+/* B2-r2：页面上显示的状态 = MCP 连接 + 本机聊天自动保存的综合三态（与首页、聊天记录、故障排查同一份）；
+   判断 MCP 本身是否读通、是否已经接入时用 accessMcpLabel / unifiedClient，不受自动保存影响 */
+function accessConnectionState(client,legacy,kind){return window.jieduAiState.unifiedTool(client,legacy,kind)}
+function accessConnectionLabel(client,legacy,kind){return accessConnectionState(client,legacy,kind).label}
+function accessMcpLabel(client,legacy,kind){return window.jieduAiState.unifiedClient(client,legacy,kind).label}
 function clientReadLabel(client){return window.jieduAiState.connection(client).label}
-function clientReadEvidence(client){if(client.connection_read_verified&&accessConnectionLabel(client)==='已连接'&&!clientRecentRead(client))return '已通过当前配置读取验证。上次成功读取：'+formatTime(client.last_read_at)+'。';return clientRecentRead(client)?'最近成功读取：'+formatTime(client.last_read_at)+'（不代表实时在线）。':client.last_read_at?'历史成功读取：'+formatTime(client.last_read_at)+'。仅保留为历史记录，当前读取尚未验证。':'还没成功读过一次。装好、配好不算，真正读到资料才算连上。'}
+function clientReadEvidence(client){if(client.connection_read_verified&&accessMcpLabel(client)==='已连接'&&!clientRecentRead(client))return '已通过当前配置读取验证。上次成功读取：'+formatTime(client.last_read_at)+'。';return clientRecentRead(client)?'最近成功读取：'+formatTime(client.last_read_at)+'（不代表实时在线）。':client.last_read_at?'历史成功读取：'+formatTime(client.last_read_at)+'。仅保留为历史记录，当前读取尚未验证。':'还没成功读过一次。装好、配好不算，真正读到资料才算连上。'}
 
 function clientAccessCard(client){const selected=clientAccessSelected===client.internal_id?' selected':'',label=accessConnectionLabel(client);return `<button type="button" class="client-identity-card${selected}" data-select-client="${esc(client.internal_id)}" aria-pressed="${!!selected}"><span class="identity-status ${clientRecentRead(client)?'status-read_verified':''}">${esc(label)}</span><b>${esc(client.display_name)}</b><small>${esc(client.claimed_id)} · ${esc(client.transport||'未知连接')}</small></button>`}
 function connectionProgress(client){
-  const verified=client.connection_read_verified&&accessConnectionLabel(client)==='已连接',configured=client.configuration_current===true&&(verified||client.configuration_state!=='bundle_prepared'),current=clientRecentRead(client),step=(done,title,note)=>`<div class="connection-step ${done?'done':''}"><i aria-hidden="true">${done?'✓':'·'}</i><span><b>${esc(title)}</b><small>${esc(note)}</small></span></div>`;
+  const verified=client.connection_read_verified&&accessMcpLabel(client)==='已连接',configured=client.configuration_current===true&&(verified||client.configuration_state!=='bundle_prepared'),current=clientRecentRead(client),step=(done,title,note)=>`<div class="connection-step ${done?'done':''}"><i aria-hidden="true">${done?'✓':'·'}</i><span><b>${esc(title)}</b><small>${esc(note)}</small></span></div>`;
   return `<section class="connection-progress" aria-label="连接验证进度">${step(true,'身份记录已保存','身份、权限和历史记录独立保留。')}${step(configured,clientConfigurationLabel(client),client.configuration_state==='bundle_prepared'?verified?'当前扩展身份已成功读取。':'仅核对了已生成的扩展包；是否安装启用需在 Claude 中确认。':client.configuration_acknowledged_at?'历史配置回执：'+formatTime(client.configuration_acknowledged_at)+'；当前状态另行核对。':'当前配置检查与历史读取记录分开。')}${step(false,client.verified_at?'曾通过身份认证':'尚无身份认证记录',client.verified_at?'最近认证：'+formatTime(client.verified_at)+'。':'工具清单和认证本身不算成功读取。')}${step(current||verified,current?'最近读取成功':verified?'已通过读取验证':'当前读取尚未验证',clientReadEvidence(client))}</section>`;
 }
 function clientLegacyCard(client){const key='legacy:'+client.claimed_id;return `<button type="button" class="client-identity-card legacy ${clientAccessSelected===key?'selected':''}" data-select-client="${esc(key)}" aria-pressed="${clientAccessSelected===key}"><span class="identity-status">${accessConnectionLabel(null,client)}</span><b>${esc(client.display_name||client.claimed_id)}</b><small>${client.configured?'已检测到配置':'本机来源已检测'} · ${esc(client.transport||'本机')}</small></button>`}
@@ -1078,8 +1181,13 @@ function renderClientAccess(){
   const extraLegacy=legacy.filter(row=>row.claimed_id==='antigravity'||!Object.hasOwn(brandedClientNames,row.claimed_id)||registered.some(client=>client.client_type===row.claimed_id));
   const presetLegacy=selectedKind&&selectedKind!=='antigravity'?legacy.find(row=>row.claimed_id===selectedKind):null;
   const legacyClient=selectedLegacy||(!selected&&presetLegacy);
-  const manageable=accessConnectionLabel(selected,legacyClient)==='已连接';
   const sourceKind=selectedKind||selected?.client_type||selectedLegacy?.claimed_id;
+  /* B2-r2：只要已经接入（MCP 已连接或需处理），都展开权限和排查面板——需处理时正是最需要进去排障的时候。
+     没配 MCP、但本机自动保存聊天已接通或需处理时，保留接入引导，同时把「本机聊天自动保存」面板放出来（需处理时默认展开）。 */
+  const mcpState=window.jieduAiState.unifiedClient(selected,legacyClient),toolState=accessConnectionState(selected,legacyClient,sourceKind);
+  const manageable=Boolean(selected||legacyClient)&&mcpState.status!=='disconnected';
+  const sourceLinked=!manageable&&toolState.status!=='disconnected';
+  const collectorOpen=toolState.status==='attention'&&mcpState.status!=='attention';
   const branded=Boolean(selectedKind);
   const identityActions=!manageable&&selected&&['claude','custom','other','local_agent'].includes(selected.client_type)?
     `<div class="client-identity-actions"><button type="button" class="secondary" data-rotate-client="${esc(selected.internal_id)}" ${ownerReady?'':'disabled'}>更换连接密钥</button>${selected.client_type==='claude'?'':`<button type="button" class="danger-button" data-delete-client="${esc(selected.internal_id)}" ${ownerReady?'':'disabled'}>删除连接</button>`}</div>`:'';
@@ -1088,12 +1196,12 @@ function renderClientAccess(){
       branded?null:(selected||selectedLegacy)?.display_name||sourceKind||'其他 AI');
   const clientRequests=!manageable?'':`<details class="pending-confirmations"><summary><span><b>一次性请求</b><small>${pendingRows.length} 项待处理 · ${confirmedRows.length} 项已允许待使用</small></span></summary><div>${pendingBody}</div></details><details class="client-access-audit"><summary><span><b>最近访问记录</b><small>只显示脱敏的身份、动作和结果</small></summary><div>${(clientAccessState.audit||[]).slice(0,12).map(row=>`<article><time>${esc(formatTime(row.at))}</time><b>${esc(row.action||'操作')}</b><span>${esc(row.claimed_identity||'未声明')} · ${esc(row.result||'未知')}</span></article>`).join('')||'<p>当前没有可显示的记录。</p>'}</div></details>`;
   const source=selectedKind||selected?.client_type||selectedLegacy?.claimed_id;
-  const collector=manageable&&ownerReady&&window.jieduLocalCollectors?.supports(source)?
-    `<details class="collector-settings"><summary>本机聊天自动保存</summary><article class="local-chat-card local-chat-main" id="local-chat-${esc(source)}"><p role="status">正在读取保存情况…</p></article></details>`:'';
+  const collector=(manageable||sourceLinked)&&ownerReady&&window.jieduLocalCollectors?.supports(source)?
+    `<details class="collector-settings"${collectorOpen?' open':''}><summary>本机聊天自动保存</summary><article class="local-chat-card local-chat-main" id="local-chat-${esc(source)}"><p role="status">正在读取保存情况…</p></article></details>`:'';
   const patched=patchClientAccess(root,`${gate}<aside class="client-identity-list"><div class="client-list-summary"><b>选择 AI</b><small>各连接独立管理</small></div>${presets}${extra.length||extraLegacy.length?`<details class="other-client-identities"><summary>其他连接 · ${extra.length+extraLegacy.length}</summary>${extra.map(clientAccessCard).join('')}${extraLegacy.map(clientLegacyCard).join('')}</details>`:''}${legacyFold}</aside><section class="client-permission-panel">${body}${collector}${selected&&manageable?'<details class="connection-technical"><summary>连接检查与使用说明</summary>'+connectionCheckGuide()+'</details>':''}${clientRequests}</section>`);
   if(patched.full||patched.panel)bindClientAccess();if(patched.full||patched.panel||patched.gate)bindClientGateActions();if(patched.full||patched.panel)bindBrandedConnect();
   const settings=root.querySelector('.collector-settings');
-  if(settings)settings.ontoggle=()=>{if(settings.open)window.jieduLocalCollectors.mount(source)};
+  if(settings){settings.ontoggle=()=>{if(settings.open)window.jieduLocalCollectors.mount(source)};if(settings.open)window.jieduLocalCollectors.mount(source)}
   if(focusedClient)[...root.querySelectorAll('[data-select-client]')].find(node=>node.dataset.selectClient===focusedClient)?.focus({preventScroll:true});
 }
 function bindClientGateActions(){$('#viewGenericConfig')?.addEventListener('click',async()=>{try{const selected=resolveSelectedClient()?.internal_id,delivery=await api('/api/client-access/clients/'+selected+'/stdio-config',{ttl:0,force:true});if(selected===clientAccessSelected)showGenericDelivery(delivery)}catch(error){if(isRequestCancelled(error))return;showToast(protectionMessage(error,'请先确认是你本人'))}});$$('[data-go-protection]').forEach(button=>button.onclick=()=>{ownerReturnToAccess=button.hasAttribute('data-return-access');switchPage('protection');requestAnimationFrame(()=>$('#protectionPassphrase')?.focus());showToast(protectionStatus?.state==='locked'?'请先解锁':'请完成 Owner 确认')});$$('[data-start-pair]').forEach(button=>button.onclick=()=>$('#pairClient').click())}
@@ -1189,7 +1297,7 @@ function loadClientAccessControl({quiet=false,automatic=false}={}){
         const fingerprint=window.jieduAiState.signature([status,pending,confirmed,audit,protection.state,protection.storage_enabled,protection.access_mode,protection.owner_session_active,protection.local_session_error]);
         protectionStatus=protection;protectionCsrf=protection.csrf_token||'';protectionCsrfAt=Date.now();
         if(fingerprint!==clientAccessFingerprint||!clientAccessState){const view=captureClientAccessView();clientAccessState={...status,pending,confirmed,audit,latency_ms:Math.round(performance.now()-started)};renderClientAccess();restoreClientAccessView(view);clientAccessFingerprint=fingerprint}
-        for(const kind of Object.keys(brandedClientNames)){const client=status.registered?.find(row=>row.client_type===kind&&row.status!=='revoked');if(!client||accessConnectionLabel(client)==='已连接')sessionStorage.removeItem(`jiedu.connect.sent.${kind}`)}
+        for(const kind of Object.keys(brandedClientNames)){const client=status.registered?.find(row=>row.client_type===kind&&row.status!=='revoked');if(!client||accessMcpLabel(client)==='已连接')sessionStorage.removeItem(`jiedu.connect.sent.${kind}`)}
         clientAccessRefreshNotice();$('#clientAccessControl')?.setAttribute('aria-busy','false');
       }catch(error){if(current()&&!isRequestCancelled(error)){clientAccessRefreshNotice(error);$('#clientAccessControl')?.setAttribute('aria-busy','false')}}
     }while(clientAccessRefreshAgain&&clientAccessRefreshVisible()&&!clientAccessMutationDepth);
@@ -1336,7 +1444,7 @@ function rawMessageMarkup(message,session,includeAttachments){
     }
     return `<div class="raw-attachment-card missing"><span><b>${esc(file.original_name||file.reference||'附件')}</b><small>${esc(missingReferenceLabel(file))}</small></span></div>`;
   }).join('');
-  const body=`<pre class="selectable">${esc(text)}</pre>${!system&&rawMessageCanSaveClue(message)?
+  const body=`${system?`<pre class="selectable">${esc(text)}</pre>`:`<div class="md-body selectable">${renderRichMarkdown(text)}</div>`}${!system&&rawMessageCanSaveClue(message)?
     `<button type="button" class="copy-button" data-save-inbox-message="${esc(message.message_id||'')}" data-save-inbox-session="${esc(session.session_id||'')}">存为线索</button>`:''}${attachments||
     (!includeAttachments&&message.attachment_count?`<button type="button" class="copy-button load-raw-attachments">加载本页 ${esc(message.attachment_count)} 个文件/引用</button>`:'')}`;
   if(system){
@@ -1354,10 +1462,10 @@ function renderRawSessionPage(x,id,node,before,includeAttachments,sequence){
   const controls=`<div class="raw-history-controls"><span>${total?`第 ${Number(page.start||0)+1}–${page.end||0} 条 / 共 ${total} 条`:'没有消息'}</span>${page.has_earlier?'<button id="loadEarlierRaw" class="copy-button">加载更早消息</button>':''}${Number(page.end||0)<total?'<button id="loadNewerRaw" class="copy-button">查看较新消息</button><button id="loadLatestRaw" class="copy-button">回到最新</button>':''}${!includeAttachments&&x.attachment_count?'<button id="loadRawAttachments" class="copy-button">加载本页文件/引用</button>':''}</div>`;
   const projects=(x.related_projects||[]).map(esc).join('、');
   const titleNote=x.title_origin==='content_inferred'?`<p>显示标题由首条有效用户内容推定。原名为 ${esc(x.original_title||'未命名')}。</p>`:'';
-  const source={codex:'Codex',chatgpt:'ChatGPT Web',hermes:'Hermes',dsh:'DSH'}[x.client]||x.client||'未知来源';
+  const source=archiveSourceName(x.client);
   const host=$('#rawSessionDetail');
-  host.innerHTML=`<div class="candidate-head"><div><h3>${esc(x.display_title||x.session_title||fallbackSessionName(x))}</h3><small>${esc(source)} · ${esc(formatTime(x.updated_at||x.started_at))}</small>
-    <div class="archive-detail-summary">${archiveFileSummary(x)}</div></div></div>${controls}
+  host.innerHTML=`<div class="candidate-head"><div class="raw-head-main"><h3>${esc(x.display_title||x.session_title||fallbackSessionName(x))}</h3><small>${esc(source)} · ${esc(formatTime(x.updated_at||x.started_at))}</small>
+    <div class="archive-detail-summary">${archiveFileSummary(x)}</div></div>${sessionStepsPanel(x)}</div>${controls}
     <div class="raw-conversation">${(x.messages||[]).map(m=>rawMessageMarkup(m,x,includeAttachments)).join('')}</div>
     <details class="raw-advanced"><summary>高级详情</summary>${titleNote}${projects?`<p>推定关联项目 · ${projects}</p>`:''}
     <p>${esc(archiveCompletenessLabel(x)||'')}</p><p>会话 ID · ${esc(x.session_id||'未知')}</p></details>`;
@@ -1366,6 +1474,7 @@ function renderRawSessionPage(x,id,node,before,includeAttachments,sequence){
   $('#loadLatestRaw')?.addEventListener('click',()=>openRawSessionWithState(id,node,null,includeAttachments));
   $('#loadRawAttachments')?.addEventListener('click',()=>openRawSessionWithState(id,node,before,true));
   host.querySelectorAll('.load-raw-attachments').forEach(button=>button.onclick=()=>openRawSessionWithState(id,node,before,true));
+  host.querySelector('.raw-progress')?.addEventListener('toggle',event=>{if(event.currentTarget.open)loadSessionStepsPanel(event.currentTarget)});
   host.querySelectorAll('[data-save-inbox-message]').forEach(button=>button.onclick=async()=>{
     button.disabled=true;
     try{

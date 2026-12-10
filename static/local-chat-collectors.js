@@ -59,10 +59,15 @@
     const stale = enabled && Number.isFinite(lastCheck) && Date.now() - lastCheck > 120000;
     const attention = enabled && (issue || (status.history?.unverified_turns || 0) > 0 ||
       (status.indexed_without_transcript?.in_scope_count || 0) > 0);
-    const stateLabel = sourceMissing ? '来源暂不可用 · 设置已保留' :
-      attention ? '需要检查' : stale ? '最近检查较久' :
-      enabled ? (isAntigravity && !status.last_sync_at ? '等待首次检查' : '正在采集') :
-      wasConnected ? '已暂停' : isAntigravity ? '等待授权' : '等待接入';
+    /* B2-r2：这张子卡只说「本机自动保存聊天」自己的开关态，不拿合并了 MCP 的 unified_label 来盖——
+       没开启 / 已暂停 / 本机没找到时如实显示未连接；开着时，只有本卡自己的后端状态（/status）报需处理才显示需处理。 */
+    const own = issue && enabled ? { state: 'warn', label: '需处理', hint: '保存聊天时遇到问题' } :
+      enabled && !sourceMissing ? { state: 'ok', label: '已连接', hint: stale ? '最近一次检查有点久了' : isAntigravity && !status.last_sync_at ? '等第一次检查' : '正在自动保存新聊天' } :
+      { state: 'off', label: '未连接', hint: sourceMissing ? '这台电脑上没找到它，设置还在' : status.policy === 'paused' || wasConnected ? '已暂停，存好的都还在' : isAntigravity ? '还没授权' : '还没开启自动保存' };
+    const backend = window.jieduAiState?.unifiedFrom?.(status);
+    const unified = own.state !== 'off' && backend?.status === 'attention' ? { state: 'warn', label: '需处理', hint: backend.hint || own.hint } : own;
+    const stateLabel = unified.label;
+    const stateHint = unified.hint || (attention ? '有几条记录要核对' : '');
     const scope = mode === 'all' ? '当前及以后发现的会话' :
       mode === 'selected' && selectedIds.size ? '已选 ' + selectedIds.size + ' 个会话' : '尚未授权';
     const sourceNote = status.source_detected === false ? '未发现本机聊天来源' :
@@ -83,11 +88,11 @@
     card.innerHTML =
       '<div class="local-chat-card-head"><h3>' + config.label + (isAntigravity ? ' 本地聊天' : '') + '</h3><strong>' +
       safe(stateLabel) + '</strong></div>' +
-      '<p class="local-chat-summary">已保存 ' + checked + ' 条消息 · 最近检查 ' + safe(localTime(status.last_sync_at)) +
+      '<p class="local-chat-summary">' + (stateHint ? safe(stateHint) + ' · ' : '') + '已保存 ' + checked + ' 条消息 · 最近检查 ' + safe(localTime(status.last_sync_at)) +
       (pending ? ' · ' + safe(pending) + ' 个回合未结束' : '') + safe(imageNote) + '</p>' +
       (isAntigravity ? '<p class="local-chat-scope">' + (enabled ? '当前范围' : '保存的范围') + ' · ' +
         safe(scope) + (sourceNote ? ' · ' + safe(sourceNote) : '') + '</p>' : '') +
-      '<details class="local-chat-details"><summary>查看采集范围与待核对项</summary><p>' + safe(description) + '</p>' +
+      '<details class="local-chat-details"><summary>保存范围和要核对的地方</summary><p>' + safe(description) + '</p>' +
       (issue ? '<p class="local-chat-issue" role="status">' + safe(issue) + '</p>' : '') +
       (pending ? '<p role="status">' + safe(pending) + ' 个回合仍在生成；最终答复尚未归档。</p>' : '') +
       '<p class="local-chat-boundary">' + safe(status.history_coverage || '') + '</p></details>' +
@@ -123,9 +128,9 @@
         card.querySelector('.local-chat-feedback').textContent = '请先选择一个 Claude 资料目录。';
         button.disabled = false; return;
       }
-      if (isAntigravity) { await refreshCollector(card,id); return; }
-      try { discoveries.set(id, await api(url(id,'discover') +
-        (profile ? '?profile_id=' + encodeURIComponent(profile) : ''), {force:true,ttl:0})); render(id); }
+      if (isAntigravity) { await refreshCollector(card,id,true); return; }
+      try { discoveries.set(id, await api(url(id,'discover') + '?refresh=1' +
+        (profile ? '&profile_id=' + encodeURIComponent(profile) : ''), {force:true,ttl:0})); render(id); }
       catch (error) { card.querySelector('.local-chat-feedback').textContent = fail(error); button.disabled = false; }
     });
     card.querySelector('[data-enable]')?.addEventListener('click', async buttonEvent => {
@@ -143,25 +148,29 @@
         states.set(id, await apiPost(url(id,'configure'),
           {policy,selected_session_ids:isAntigravity && policy === 'all' ? [] : selected,profile_id:discovery?.selected_profile || null,
            owner_confirmed:true}));
+        syncShared();
         if (card.isConnected) render(id);
       } catch (error) { current.querySelector('.local-chat-feedback').textContent = fail(error); button.disabled = false; }
     });
     card.querySelector('[data-pause]')?.addEventListener('click', async event => {
       const button = event.currentTarget; button.disabled = true;
       try { states.set(id, await apiPost(url(id,'configure'),
-        {policy:'paused',selected_session_ids:[],owner_confirmed:true})); if (card.isConnected) render(id); }
+        {policy:'paused',selected_session_ids:[],owner_confirmed:true})); syncShared(); if (card.isConnected) render(id); }
       catch (error) { card.querySelector('.local-chat-feedback').textContent = fail(error); button.disabled = false; }
     });
     card.querySelector('[data-sync]')?.addEventListener('click', async event => {
       const button = event.currentTarget; button.disabled = true;
-      try { states.set(id, await apiPost(url(id,'sync'),{owner_confirmed:true})); if (card.isConnected) render(id); }
+      try { states.set(id, await apiPost(url(id,'sync'),{owner_confirmed:true})); syncShared(); if (card.isConnected) render(id); }
       catch (error) { card.querySelector('.local-chat-feedback').textContent = fail(error); button.disabled = false; }
     });
   }
-  async function refreshCollector(card,id) {
+  /* 状态变了（开启 / 暂停 / 立即检查）后，让共享连接状态强制核对一次，首页、聊天记录、故障排查跟着更新 */
+  const syncShared = () => { try { window.jieduAiState?.refresh?.({force:true}); } catch (e) {} };
+  /* manual：用户手动刷新 / 重试时带 refresh=1，绕过后端短缓存 */
+  async function refreshCollector(card,id,manual=false) {
     card.setAttribute('aria-busy','true');
     try {
-      const status = await api(url(id,'status'), {force:true,ttl:0});
+      const status = await api(url(id,'status') + (manual ? '?refresh=1' : ''), {force:true,ttl:0});
       if (!card.isConnected) return;
       states.set(id, status);
       render(id);
@@ -176,7 +185,7 @@
           '</p><button type="button" class="copy-button">重试读取</button>';
         card.querySelector('button').addEventListener('click', event => {
           event.currentTarget.disabled = true;
-          refreshCollector(card,id);
+          refreshCollector(card,id,true);
         });
       }
     } finally {

@@ -19,9 +19,29 @@ def _read_json(path,default):
 def _read_jsonl_optional(path):
  return _read_message_rows(path) if path.is_file() else []
 
+_DISPLAY_CACHE_LOCK=threading.RLock()
+_DISPLAY_CACHE_MEM:dict[str,tuple[tuple[int,int]|None,dict]]={}
+_MANIFEST_CACHE_LOCK=threading.RLock()
+_MANIFEST_ENTRY_CACHE:dict[str,tuple[tuple,dict,dict|None]]={}
+_SESSION_INDEX_CACHE:dict[str,dict]={}
+
+def _path_sig(path:Path):
+ try:
+  st=path.stat();return (st.st_mtime_ns,st.st_size)
+ except OSError:return None
+
 def _display_cache():
+ sig=_path_sig(DISPLAY_CACHE)
+ key=str(DISPLAY_CACHE)
+ with _DISPLAY_CACHE_LOCK:
+  hit=_DISPLAY_CACHE_MEM.get(key)
+  if hit is not None and hit[0]==sig:return hit[1]
  value=_read_json(DISPLAY_CACHE,{})
- return value.get("sessions",{}) if isinstance(value,dict) else {}
+ sessions=value.get("sessions",{}) if isinstance(value,dict) else {}
+ with _DISPLAY_CACHE_LOCK:
+  if len(_DISPLAY_CACHE_MEM)>32:_DISPLAY_CACHE_MEM.clear()
+  _DISPLAY_CACHE_MEM[key]=(sig,sessions)
+ return sessions
 
 def _recorded_archive_title(manifest,archive_folder,classified):
  # Canonical identity owns its current title; collision suffixes are only paths.
@@ -362,13 +382,137 @@ def _manifest_summary(manifest_path):
   "data_role":manifest.get('data_role'),"document_role":manifest.get('document_role'),"searchable":manifest.get('searchable'),
   "archive_path":str(archive_folder)}
 
+def _cached_manifest_record(manifest_path:Path):
+ metadata_folder=manifest_path.parent
+ sig=(
+  _path_sig(manifest_path),
+  _path_sig(metadata_folder/"messages.jsonl"),
+  _path_sig(metadata_folder/"messages.json"),
+  _path_sig(metadata_folder/"attachments.jsonl"),
+  _path_sig(metadata_folder/"layout-conversion.json"),
+ )
+ key=str(manifest_path)
+ with _MANIFEST_CACHE_LOCK:
+  hit=_MANIFEST_ENTRY_CACHE.get(key)
+  if hit is not None and hit[0]==sig:
+   return hit[1],(dict(hit[2]) if hit[2] is not None else None)
+ raw_manifest=_read_json(manifest_path,{})
+ summary=_manifest_summary(manifest_path)
+ with _MANIFEST_CACHE_LOCK:
+  if len(_MANIFEST_ENTRY_CACHE)>4096:_MANIFEST_ENTRY_CACHE.clear()
+  _MANIFEST_ENTRY_CACHE[key]=(sig,raw_manifest,dict(summary) if summary is not None else None)
+ return raw_manifest,summary
+
+_SKIP_WALK_DIRS = frozenset({"00_原始数据", "01_对话", "02_附件"})
+
+def _canonical_dir_sig(root:Path):
+ try:
+  legacy_sig=_path_sig(active_workspace().state/"legacy-layouts.json")
+ except Exception:
+  legacy_sig=None
+ if not root.exists():return (None,legacy_sig,())
+ top_sig=_path_sig(root)
+ subdir_sigs=[]
+ try:
+  for dirpath,dirnames,filenames in os.walk(root):
+   base=os.path.basename(dirpath)
+   if base=="03_元数据":
+    dirnames[:]=[]
+   else:
+    dirnames[:]=[d for d in sorted(dirnames) if not d.startswith('.') and d not in _SKIP_WALK_DIRS]
+   rel_dir=os.path.relpath(dirpath,root)
+   if rel_dir=='.':continue
+   subdir_sigs.append((rel_dir,_path_sig(Path(dirpath))))
+ except OSError:
+  pass
+ return (top_sig,legacy_sig,tuple(subdir_sigs))
+
+_RAW_MANIFEST_CACHE:dict[str,tuple[tuple[int,int]|None,dict]]={}
+
+def _cached_raw_manifests()->list[dict]:
+ if not CANONICAL_ROOT.exists():return []
+ paths=_manifest_paths()
+ out=[]
+ for mp in paths:
+  sig=_path_sig(mp)
+  key=str(mp)
+  with _MANIFEST_CACHE_LOCK:
+   hit=_RAW_MANIFEST_CACHE.get(key)
+   if hit is not None and hit[0]==sig:
+    out.append(hit[1]);continue
+  data=_read_json(mp,{})
+  with _MANIFEST_CACHE_LOCK:
+   if len(_RAW_MANIFEST_CACHE)>4096:_RAW_MANIFEST_CACHE.clear()
+   _RAW_MANIFEST_CACHE[key]=(sig,data)
+  out.append(data)
+ return out
+
+def _canonical_session_index(*,force_refresh:bool=False):
+ root=CANONICAL_ROOT
+ key=str(root)
+ dir_sig=_canonical_dir_sig(root)
+ if not force_refresh:
+  with _MANIFEST_CACHE_LOCK:
+   cached=_SESSION_INDEX_CACHE.get(key)
+   if cached is not None and cached["dir_sig"]==dir_sig:
+    # Verify individual manifest/file mtimes cheaply via _cached_manifest_record
+    paths=cached["paths"]
+    manifests=[];summaries=[];by_sid={}
+    stale=False
+    for mp in paths:
+     if not mp.is_file():stale=True;break
+     raw_m,item=_cached_manifest_record(mp)
+     manifests.append(raw_m)
+     if item:
+      summaries.append(item)
+      by_sid.setdefault(item["session_id"],mp)
+      if item.get("source_session_id"):by_sid.setdefault(item["source_session_id"],mp)
+    if not stale:
+     cached["by_sid"]=by_sid
+     return summaries,manifests,by_sid
+ paths=_manifest_paths() if root.exists() else []
+ manifests=[];summaries=[];by_sid={}
+ for mp in paths:
+  raw_m,item=_cached_manifest_record(mp)
+  manifests.append(raw_m)
+  if item:
+   summaries.append(item)
+   by_sid.setdefault(item["session_id"],mp)
+   if item.get("source_session_id"):by_sid.setdefault(item["source_session_id"],mp)
+ final_dir_sig=_canonical_dir_sig(root)
+ with _MANIFEST_CACHE_LOCK:
+  if len(_SESSION_INDEX_CACHE)>16:_SESSION_INDEX_CACHE.clear()
+  _SESSION_INDEX_CACHE[key]={"dir_sig":final_dir_sig,"paths":paths,"by_sid":by_sid}
+ return summaries,manifests,by_sid
+
+def _locate_canonical_manifest(session_id:str)->Path|None:
+ if not CANONICAL_ROOT.exists():return None
+ key=str(CANONICAL_ROOT)
+ with _MANIFEST_CACHE_LOCK:
+  cached=_SESSION_INDEX_CACHE.get(key)
+  cached_mp=cached["by_sid"].get(session_id) if cached is not None else None
+  cached_dir_sig=cached["dir_sig"] if cached is not None else None
+ if cached_mp is not None and cached_mp.is_file():
+  _,summary=_cached_manifest_record(cached_mp)
+  if summary and (summary.get("session_id")==session_id or summary.get("source_session_id")==session_id):
+   return cached_mp
+ if cached is not None and cached_mp is None:
+  if _canonical_dir_sig(CANONICAL_ROOT)==cached_dir_sig:
+   return None
+ _,_,by_sid=_canonical_session_index(force_refresh=True)
+ mp=by_sid.get(session_id)
+ if mp is not None and mp.is_file():
+  return mp
+ return None
+
 def list_archive_summaries(offset=0,limit=50,client=None,status=None,query=None):
  """Return lightweight manifest metadata without loading conversation bodies."""
  result=[];seen=set();display_cache=_display_cache()
+ raw_manifests=[]
  if CANONICAL_ROOT.exists():
-  for manifest in _manifest_paths():
-   item=_manifest_summary(manifest)
-   if item and item["session_id"] not in seen:result.append(item);seen.update({item["session_id"],item.get("source_session_id")})
+  summaries,raw_manifests,_=_canonical_session_index()
+  for item in summaries:
+   if item["session_id"] not in seen:result.append(item);seen.update({item["session_id"],item.get("source_session_id")})
  sessions=_read_json(SESSIONS_PATH,{"sessions":{}}).get("sessions",{})
  for sid,item in sessions.items():
   if sid in seen:continue
@@ -385,7 +529,7 @@ def list_archive_summaries(offset=0,limit=50,client=None,status=None,query=None)
  for item in result:
   display=display_cache.get(item["session_id"],{})
   _apply_display_title(item,display)
- blocked=exclusion_aliases([_read_json(path,{}) for path in CANONICAL_ROOT.rglob('manifest.json')],active_workspace().state)
+ blocked=exclusion_aliases(raw_manifests,active_workspace().state)
  result=[item for item in result if not exclusion_reason(item,blocked)]
  client=str(client or "").strip().casefold();status=str(status or "").strip().casefold();query=str(query or "").strip().casefold()
  if client and client!="all":result=[item for item in result if str(item.get("client") or "").casefold()==client]
@@ -421,21 +565,23 @@ def materialize_page(session_id,before=None,limit=20,include_attachments=False):
  """Read one bounded page. The response never contains an entire long conversation."""
  limit=max(1,min(50,int(limit)))
  if CANONICAL_ROOT.exists():
-  for manifest_path in _manifest_paths():
-   summary=_manifest_summary(manifest_path)
-   if not summary or summary["session_id"]!=session_id:continue
-   metadata=manifest_path.parent;messages_path=metadata/"messages.jsonl"
-   if not messages_path.is_file():messages_path=metadata/"messages.json"
-   if messages_path.is_file():
-    rows,start,end,total=_read_message_page(messages_path,before=before,limit=limit)
-    latest=_attachment_ledger(metadata)
-    rows=[dict(row,attachments=_message_attachments(metadata,row,latest)) for row in rows]
-    if not include_attachments:
-     rows=[{k:v for k,v in row.items() if k not in {"attachments","attachment_refs"}}|{"attachment_count":len(row.get("attachments") or [])} for row in rows]
-    display=_display_cache().get(session_id,{})
-    return _apply_display_title(summary,display)|{"messages":rows,"page":{"start":start,"end":end,"total":total,
-      "limit":limit,"has_earlier":start>0,"next_before":start if start>0 else None},
-      "attachments_included":bool(include_attachments)}
+  manifest_path=_locate_canonical_manifest(session_id)
+  if manifest_path is not None:
+   _,summary=_cached_manifest_record(manifest_path)
+   if summary and summary["session_id"]==session_id:
+    metadata=manifest_path.parent;messages_path=metadata/"messages.jsonl"
+    if not messages_path.is_file():messages_path=metadata/"messages.json"
+    if messages_path.is_file():
+     rows,start,end,total=_read_message_page(messages_path,before=before,limit=limit)
+     if include_attachments:
+      latest=_attachment_ledger(metadata)
+      rows=[dict(row,attachments=_message_attachments(metadata,row,latest)) for row in rows]
+     else:
+      rows=[{k:v for k,v in row.items() if k not in {"attachments","attachment_refs"}}|{"attachment_count":len(row.get("attachments") or row.get("attachment_refs") or [])} for row in rows]
+     display=_display_cache().get(session_id,{})
+     return _apply_display_title(summary,display)|{"messages":rows,"page":{"start":start,"end":end,"total":total,
+       "limit":limit,"has_earlier":start>0,"next_before":start if start>0 else None},
+       "attachments_included":bool(include_attachments)}
  # Read legacy/imported sources directly. Pagination must never materialize,
  # rewrite, reindex or reorder L0 evidence as a side effect.
  from .original_archive_import import get_session
@@ -685,6 +831,6 @@ def list_archives(*, read_only=False, include_conversation=True, include_interna
  for item in session_records(include_conversation=include_conversation,read_fresh=read_only):
   if item["session_id"] not in seen:result.append(item);seen.update({item["session_id"],item.get("source_session_id")})
  if not include_internal:
-  blocked=exclusion_aliases([_read_json(path,{}) for path in CANONICAL_ROOT.rglob('manifest.json')],active_workspace().state)
+  blocked=exclusion_aliases(_cached_raw_manifests(),active_workspace().state)
   result=[item for item in result if not exclusion_reason(item,blocked)]
  return sorted(result,key=lambda x:str(x.get("updated_at") or ""),reverse=True)

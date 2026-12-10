@@ -66,12 +66,10 @@ html[data-theme] body main>.topbar h1{margin:0;font-size:26px!important;line-hei
 html[data-theme] body main>.topbar p{margin:4px 0 0!important;font-size:13px!important;line-height:1.5;max-width:640px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 html[data-theme] body main>.topbar:not(.is-stuck){background:transparent!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 html[data-theme] body main>.topbar.is-stuck{background:var(--topbar-veil)!important;box-shadow:0 1px 0 var(--topbar-edge)!important;-webkit-backdrop-filter:blur(20px) saturate(1.35)!important;backdrop-filter:blur(20px) saturate(1.35)!important}
-html[data-theme] body main>.topbar::after{content:"";position:absolute;left:0;right:0;top:100%;height:18px!important;pointer-events:none;opacity:0;transition:opacity .24s ease;background:linear-gradient(180deg,var(--topbar-veil),transparent)!important}
-html[data-theme] body main>.topbar.is-stuck::after{opacity:.55}
 /* 首页：只留右侧状态与主题切换，更矮更轻 */
 html[data-theme] body.studio-home-active main>.topbar{height:var(--topbar-home-h)!important;min-height:var(--topbar-home-h);margin-bottom:0!important;justify-content:flex-end}
 @media (max-width:768px){html[data-theme]{--topbar-h:68px;--topbar-home-h:56px}html[data-theme] body main>.topbar{top:56px;z-index:18}html[data-theme] body main>.topbar h1{font-size:22px!important}html[data-theme] body main>.topbar p{display:none}}
-@media (prefers-reduced-motion:reduce){html[data-theme] body main>.topbar,html[data-theme] body main>.topbar::after{transition:none}}
+@media (prefers-reduced-motion:reduce){html[data-theme] body main>.topbar{transition:none}}
 
 /* ===================== 点击反馈（B1） =====================
    保存类请求进行中：按钮不再接受点击，稍等 160ms 仍未完成就轻轻呼吸，告诉用户「在处理」。 */
@@ -79,3 +77,179 @@ button[data-pending]{pointer-events:none}
 button.is-loading{cursor:progress;animation:jd-busy 1.1s ease-in-out infinite}
 @keyframes jd-busy{50%{opacity:.55}}
 @media (prefers-reduced-motion:reduce){button.is-loading{animation:none;opacity:.7}}
+
+/* =====================================================================
+   B2 · 视觉边界重塑（深浅双主题）
+   层级：页面画布底色 → 板块容器(card) → 内部卡片/选中态(surface-2) → 细边框/分隔线(line)
+   首页表盘保持原样，只给子页面的主内容区换新的层级变量，避免影响圆盘的玻璃高光。
+   ===================================================================== */
+html[data-theme="dark"]{--bg:#0c0d10}
+html[data-theme="dark"] body:not(.studio-home-active)>main,html[data-theme="dark"] dialog{
+  --card:rgba(21,22,27,.96);--card-line:rgba(255,255,255,.085);
+  --surface:rgba(27,28,34,.94);--surface-2:rgba(33,34,41,.96);--surface-3:rgba(45,46,55,.97);
+  --line:rgba(255,255,255,.11);--line-soft:rgba(255,255,255,.07);--line-hot:rgba(255,120,120,.5);
+  --jd-skel:rgba(255,255,255,.085)}
+html[data-theme="mist"] body:not(.studio-home-active)>main,html[data-theme="mist"] dialog{
+  --card:rgba(255,255,255,.82);--card-line:rgba(28,32,48,.085);
+  --surface:rgba(255,255,255,.86);--surface-2:rgba(242,243,247,.94);--surface-3:rgba(232,234,240,.96);
+  --line:rgba(28,32,48,.12);--line-soft:rgba(28,32,48,.075);
+  --jd-skel:rgba(36,44,80,.08)}
+/* 浅色：主卡片从「白描边玻璃」改成「实一点的白 + 深色发丝边」，白底撞白卡的糊感消失 */
+html[data-theme="mist"] body:not(.studio-home-active) main :is(.card,section.card,.client-access-workspace,.local-chat-collectors,.raw-session-console,.file-workspace,.pending-memory-console,.protection-hub,.software-update-card,.workspace-hub>section,.memory-hub>section,.memory-hub>details,.search-panel,.archive-diagnostics,.access-compatibility,.archive-workbench,.workspace-grid,.studio-set-card,.studio-health-tile,#archiveDiagnosticsHost>*){
+  background:linear-gradient(180deg,rgba(255,255,255,.9) 0%,rgba(255,255,255,.78) 100%)!important;
+  border:1px solid rgba(28,32,48,.085)!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 1px 2px rgba(28,32,48,.05),0 14px 34px -22px rgba(28,32,48,.28)!important}
+/* 深色：板块比画布亮一档、带一圈细边，内部卡片再亮一档 */
+html[data-theme="dark"] body:not(.studio-home-active) main :is(.client-access-workspace,.local-chat-collectors,.raw-session-console,.file-workspace,.pending-memory-console,.protection-hub,.software-update-card,.workspace-hub>section,.memory-hub>section,.memory-hub>details,.search-panel,.archive-diagnostics,.access-compatibility,.archive-workbench,.workspace-grid,.studio-set-card,.studio-health-tile,.diag-bar,.diag-detail){
+  background:var(--card)!important;border:1px solid var(--card-line)!important}
+html[data-theme] body:not(.studio-home-active) main :is(.diag-card,.arc-chip,.local-chat-card,.client-identity-card,.wiki-entry,.wiki-group-card){border-color:var(--card-line)}
+html[data-theme="dark"] body:not(.studio-home-active) main :is(.diag-card,.local-chat-card,.client-identity-card,.wiki-group-card){background:var(--surface-2)}
+
+/* ---------- 吸顶顶栏：遮罩铺满主区域左右内边距，底色更实，不再透出被滚到下面的半截字 ---------- */
+html[data-theme] body>main{--main-px:34px;padding-inline:var(--main-px)!important}
+@media (max-width:1050px){html[data-theme] body>main{--main-px:24px}}
+@media (max-width:768px){html[data-theme] body>main{--main-px:16px}}
+html[data-theme] body main>.topbar{margin:0 calc(-1 * var(--main-px)) 20px!important;padding:0 var(--main-px)!important}
+html[data-theme="mist"]{--topbar-veil:rgba(238,240,245,.97)}
+html[data-theme="dark"]{--topbar-veil:rgba(12,13,16,.97)}
+html[data-theme] body main>.topbar.is-stuck{-webkit-backdrop-filter:blur(18px) saturate(1.25)!important;backdrop-filter:blur(18px) saturate(1.25)!important}
+html[data-theme] body main>.topbar p{overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- 宽度约束：所有主内容列都能收缩，长路径 / 长英文 / 代码块不再冲出板块 ---------- */
+html[data-theme] body>main,html[data-theme] main>.page,html[data-theme] main>.page>*{min-width:0}
+.memory-hub,.knowledge-object-hub,.access-hub,.archive-hub{min-width:0}
+html[data-theme] #archives .archive-hub{grid-template-columns:minmax(0,1fr)!important}
+html[data-theme] #archives .archive-hub>*,html[data-theme] #archives #archiveProgress,html[data-theme] #archives .arc-sources,html[data-theme] #archives .raw-session-console,html[data-theme] #archives .raw-session-console>.project-memory-grid>*,html[data-theme] #archives #rawSessionDetail,html[data-theme] #archives .raw-conversation,html[data-theme] #archives .raw-conversation .msg{min-width:0;max-width:100%}
+html[data-theme] #archives #rawSessionDetail{overflow-x:hidden}
+html[data-theme] #archives #rawSessionDetail :is(h3,small,p,.archive-file-summary){overflow-wrap:anywhere}
+html[data-theme] #archives #rawSessionDetail .archive-detail-summary{white-space:normal}
+
+/* ---------- 聊天记录 · 来源条：自然横向滚动 + 两端渐隐，不再被外框切掉半张卡 ---------- */
+html[data-theme] #archives #archiveProgress{overflow:visible}
+html[data-theme] #archives .arc-sources{gap:12px;padding:0}
+html[data-theme] #archives .arc-chips{gap:10px;padding:4px 2px 10px;margin:-4px 0 -6px;scroll-snap-type:x proximity;scroll-padding-inline:24px;overscroll-behavior-x:contain;scrollbar-width:none}
+html[data-theme] #archives .arc-chips::-webkit-scrollbar{display:none}
+html[data-theme] #archives .arc-chip{scroll-snap-align:start;-webkit-backdrop-filter:none;backdrop-filter:none}
+html[data-theme] #archives .arc-chips.fade-start{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 36px,#000 100%);mask-image:linear-gradient(90deg,transparent 0,#000 36px,#000 100%)}
+html[data-theme] #archives .arc-chips.fade-end{-webkit-mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 36px),transparent 100%);mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 36px),transparent 100%)}
+html[data-theme] #archives .arc-chips.fade-start.fade-end{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 36px,#000 calc(100% - 36px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 36px,#000 calc(100% - 36px),transparent 100%)}
+html[data-theme] #archives .arc-chip.is-on{box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent),0 8px 20px -14px color-mix(in srgb,var(--accent) 60%,transparent)}
+html[data-theme] #archives .arc-chip.idle .arc-dot{background:var(--muted);opacity:.55;box-shadow:none}
+html[data-theme] #archives .arc-error{display:flex;align-items:center;gap:12px;color:var(--text-2);font-size:13px}
+html[data-theme] #archives .arc-error p{margin:0}
+
+/* ---------- 聊天记录 · 列表：切换来源时柔和地淡一下 + 顶部细进度条 ---------- */
+html[data-theme] #archives #rawSessionList{position:relative}
+html[data-theme] #archives #rawSessionList.is-refreshing .archive-session-items{opacity:.5;pointer-events:none;transition:opacity .2s ease}
+html[data-theme] #archives #rawSessionList.is-refreshing::before,html[data-theme] #archives #rawSessionDetail[aria-busy="true"]::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;z-index:5;background:linear-gradient(90deg,transparent,var(--accent),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:jdSweep 1.1s ease-in-out infinite}
+html[data-theme] #archives #rawSessionDetail{position:relative}
+@keyframes jdSweep{from{background-position:-40% 0}to{background-position:140% 0}}
+
+/* ---------- 骨架屏：style.css 的 place-content:center 把列宽压成 0，这里重置后正常铺满 ---------- */
+html[data-theme] .async-state.loading.jd-skel{place-content:initial!important;justify-content:stretch!important;grid-template-columns:minmax(0,1fr)!important;width:100%;box-sizing:border-box}
+html[data-theme] .async-state.loading.jd-skel>i{justify-self:start}
+html[data-theme] #archives #rawSessionList .async-state.loading.jd-skel{padding:18px 16px!important}
+html[data-theme] #archives #rawSessionDetail .async-state.loading.jd-skel{padding:28px 4px!important}
+
+/* ---------- 聊天记录 · 正文：你说的话是右侧气泡，AI 回复是通栏正文 ---------- */
+html[data-theme] #archives #rawSessionDetail .candidate-head{display:flex!important;align-items:flex-start;justify-content:space-between;gap:16px}
+html[data-theme] #archives #rawSessionDetail .raw-head-main{min-width:0;flex:1}
+html[data-theme] #archives #rawSessionDetail .raw-conversation .msg{padding:14px 0;border-top:0}
+html[data-theme] #archives #rawSessionDetail .raw-conversation .msg+.msg{border-top:1px solid var(--line-soft)}
+html[data-theme] #archives #rawSessionDetail .raw-conversation .msg-user{display:flex;flex-direction:column;align-items:flex-end;border-top:0!important;padding:10px 0}
+html[data-theme] #archives #rawSessionDetail .raw-conversation .msg-user>b{margin:0 4px 6px}
+html[data-theme] #archives #rawSessionDetail .raw-conversation .msg-user>.md-body{max-width:min(78%,680px);padding:11px 15px;border-radius:16px 16px 4px 16px;background:color-mix(in srgb,var(--accent) 10%,var(--surface-2));border:1px solid color-mix(in srgb,var(--accent) 16%,var(--line-soft))}
+html[data-theme] #archives #rawSessionDetail .raw-conversation .msg-user+.msg{border-top:0}
+html[data-theme] #archives #rawSessionDetail .raw-conversation .msg-assistant>b{display:flex;align-items:center;gap:7px}
+html[data-theme] #archives #rawSessionDetail .raw-conversation .msg-assistant>b::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent);opacity:.75}
+html[data-theme] #archives #rawSessionDetail .raw-conversation .msg-assistant>.md-body{max-width:760px}
+
+/* ---------- 共用 Markdown 正文排版 ---------- */
+.md-body{min-width:0;max-width:100%;color:var(--text);font-size:14px;line-height:1.75;overflow-wrap:anywhere;word-break:normal}
+.md-body>:first-child{margin-top:0}.md-body>:last-child{margin-bottom:0}
+.md-body p{margin:0 0 .7em}
+.md-body :is(h1,h2,h3,h4,h5,h6){margin:1.1em 0 .45em;line-height:1.4;font-weight:650;color:var(--text)}
+.md-body h1{font-size:1.3em}.md-body h2{font-size:1.18em}.md-body h3{font-size:1.08em}.md-body :is(h4,h5,h6){font-size:1em}
+.md-body :is(ul,ol){margin:.2em 0 .8em;padding-left:1.5em}
+.md-body li{margin:.2em 0}.md-body li>:is(ul,ol){margin:.2em 0}
+.md-body li.md-task{list-style:none;margin-left:-1.3em}
+.md-body li.md-task input{appearance:auto!important;-webkit-appearance:auto!important;width:13px!important;height:13px!important;min-height:0!important;margin:0 6px 0 0;vertical-align:-2px}
+.md-body blockquote{margin:.6em 0 .9em;padding:.4em 0 .4em 1em;border-left:3px solid color-mix(in srgb,var(--accent) 45%,var(--line));color:var(--text-2)}
+.md-body hr{height:1px;margin:1.2em 0;border:0;background:var(--line)}
+.md-body a{color:var(--accent);text-decoration:underline;text-underline-offset:2px;text-decoration-color:color-mix(in srgb,var(--accent) 40%,transparent)}
+.md-body strong{font-weight:650;color:var(--text)}
+.md-body del{color:var(--muted)}
+.md-body code{padding:.1em .38em;border-radius:5px;background:var(--surface-2);border:1px solid var(--line-soft);font:.88em/1.5 ui-monospace,SFMono-Regular,Consolas,"Microsoft YaHei UI",monospace;overflow-wrap:anywhere}
+.md-body pre.md-code{position:relative;max-width:100%;margin:.6em 0 1em;padding:12px 14px;overflow-x:auto;border-radius:10px;background:color-mix(in srgb,var(--surface-2) 85%,var(--bg));border:1px solid var(--line-soft);white-space:pre;scrollbar-width:thin}
+.md-body pre.md-code code{padding:0;border:0;background:none;font-size:12.5px;line-height:1.6;white-space:pre;overflow-wrap:normal}
+.md-body pre.md-code[data-lang]::before{content:attr(data-lang);position:sticky;left:100%;float:right;margin:-6px -6px 0 8px;font:11px ui-monospace,monospace;color:var(--muted);text-transform:lowercase}
+.md-body .md-table{max-width:100%;margin:.6em 0 1em;overflow-x:auto;border:1px solid var(--line-soft);border-radius:10px}
+.md-body table{border-collapse:collapse;min-width:100%;font-size:13px}
+.md-body :is(th,td){padding:7px 12px;border-bottom:1px solid var(--line-soft);text-align:left;vertical-align:top}
+.md-body th{background:var(--surface-2);font-weight:600;white-space:nowrap}
+.md-body tr:last-child td{border-bottom:0}
+
+/* ---------- 聊天记录 · 过程记录（以前的「进度原文」）：对话右上角的低调折叠区，点开才读 ---------- */
+html[data-theme] #archives .raw-progress{position:relative;flex:none;align-self:flex-start;margin-top:2px}
+html[data-theme] #archives .raw-progress>summary{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border:1px solid var(--line);border-radius:999px;background:var(--btn-bg,var(--surface-2));color:var(--text-2);font-size:12px;cursor:pointer;list-style:none;white-space:nowrap;transition:background .15s,color .15s,border-color .15s}
+html[data-theme] #archives .raw-progress>summary::-webkit-details-marker{display:none}
+html[data-theme] #archives .raw-progress>summary::before{content:"";width:12px;height:12px;background:currentColor;opacity:.8;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 6h16M4 12h10M4 18h6'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 6h16M4 12h10M4 18h6'/%3E%3C/svg%3E") center/contain no-repeat}
+html[data-theme] #archives .raw-progress>summary:hover,html[data-theme] #archives .raw-progress[open]>summary{color:var(--text);border-color:var(--line-hot)}
+html[data-theme] #archives .raw-progress-body{position:absolute;right:0;top:calc(100% + 8px);z-index:6;width:min(520px,calc(100vw - 120px));max-height:min(60vh,520px);overflow:auto;padding:14px 16px;border:1px solid var(--card-line);border-radius:14px;background:var(--dialog-bg,var(--card));box-shadow:0 20px 50px -20px rgba(0,0,0,.45);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)}
+html[data-theme] #archives .raw-progress-note{display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:12px;color:var(--muted)}
+html[data-theme] #archives .raw-progress-spin{width:12px;height:12px;border-radius:50%;border:2px solid color-mix(in srgb,var(--accent) 25%,transparent);border-top-color:var(--accent);animation:studio-spin .8s linear infinite}
+html[data-theme] #archives .raw-progress-step{padding:10px 0;border-top:1px solid var(--line-soft)}
+html[data-theme] #archives .raw-progress-step small{display:block;margin-bottom:4px;font-size:11px;color:var(--muted)}
+html[data-theme] #archives .raw-progress-step .md-body{font-size:13px;color:var(--text-2)}
+@media (prefers-reduced-motion:reduce){html[data-theme] #archives #rawSessionList.is-refreshing::before,html[data-theme] #archives #rawSessionDetail[aria-busy="true"]::before,html[data-theme] #archives .raw-progress-spin{animation:none}}
+html[data-theme] #archives #rawSessionDetail .raw-conversation .md-body pre.md-code{margin:.6em 0 1em!important;padding:12px 14px!important;border:1px solid var(--line-soft)!important;border-radius:10px!important;background:color-mix(in srgb,var(--surface-2) 85%,var(--bg))!important;white-space:pre;overflow-x:auto}
+
+/* ---------- B2 · Phase 2：相关项目与工具 / 已有更新版本 / 最新状态徽标 ---------- */
+.kn-related{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;margin:12px 0 4px;min-width:0}
+.kn-related-title{flex:none;padding-top:5px;font-size:12px;color:var(--muted)}
+.kn-related-list{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.kn-related-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:28px!important;height:auto!important;padding:3px 10px!important;border:1px solid var(--line)!important;border-radius:999px!important;background:var(--surface-2)!important;color:var(--text)!important;font:12.5px/1.4 var(--sans,inherit)!important;text-align:left;box-shadow:none!important;transition:border-color .15s,background .15s,transform .15s}
+.kn-related-chip b{font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.kn-related-chip em{flex:none;font-style:normal;font-size:11px;color:var(--muted)}
+.kn-related-chip .kn-arrow{font-size:11px;line-height:1;color:var(--muted);transition:transform .15s}
+button.kn-related-chip{cursor:pointer}
+button.kn-related-chip:hover{border-color:var(--line-hot)!important;background:var(--surface-3,var(--surface-2))!important}
+button.kn-related-chip:hover .kn-arrow{transform:translate(1px,-1px);color:var(--accent)}
+.kn-related-chip.is-static{opacity:.85}
+.kn-superseded{display:flex;align-items:center;gap:12px;margin:0 0 12px;padding:10px 14px;border:1px solid color-mix(in srgb,var(--warn,#c9922e) 28%,var(--line));border-radius:12px;background:color-mix(in srgb,var(--warn,#c9922e) 8%,var(--surface-2));min-width:0}
+.kn-superseded-icon{flex:none;display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:color-mix(in srgb,var(--warn,#c9922e) 16%,transparent);color:var(--warn,#c9922e);font-size:14px}
+.kn-superseded-text{flex:1;min-width:0}
+.kn-superseded-text strong{display:block;font-size:13px;font-weight:650;color:var(--text)}
+.kn-superseded-text p{margin:2px 0 0;font-size:12.5px;line-height:1.55;color:var(--text-2);overflow-wrap:anywhere}
+.kn-superseded-title{display:block;margin-top:2px;color:var(--muted)}
+.kn-superseded-go{flex:none;min-height:30px!important;height:30px!important;padding:0 12px!important;border-radius:999px!important;border:1px solid color-mix(in srgb,var(--accent) 40%,var(--line))!important;background:color-mix(in srgb,var(--accent) 10%,transparent)!important;color:var(--accent)!important;font:600 12.5px var(--sans,inherit)!important;cursor:pointer;white-space:nowrap;box-shadow:none!important}
+.kn-superseded-go:hover{background:color-mix(in srgb,var(--accent) 18%,transparent)!important}
+@media (max-width:640px){.kn-superseded{flex-wrap:wrap}.kn-superseded-go{margin-left:40px}}
+.kn-badge-latest{display:inline-flex;align-items:center;gap:5px;flex:none;height:22px;padding:0 9px;border-radius:999px;background:color-mix(in srgb,var(--ok,#2f9a68) 14%,transparent);color:var(--ok,#2f9a68);font-size:11.5px;font-weight:600;white-space:nowrap}
+.kn-badge-latest::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+#results .result-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+#results .result-head .result-title{min-width:0;overflow-wrap:anywhere}
+.kn-reader-notice{margin:0 0 14px}
+.kn-reader-notice .kn-related{margin-top:0}
+html[data-theme] #wikiHub .wiki-entity-summary .kn-related{margin-top:10px}
+html[data-theme] #wikiHub .wiki-entry .kn-superseded{margin-top:4px}
+html[data-theme] #archives #rawSessionDetail .candidate-head{max-width:none!important;z-index:4}
+html[data-theme] body main #archives #archiveProgress{padding:10px 12px!important;border-radius:18px!important}
+html[data-theme] #archives .raw-progress{overflow:visible!important}
+html[data-theme] #archives #rawSessionDetail .raw-conversation .md-body pre.md-code,html[data-theme] #archives #rawSessionDetail .raw-conversation .md-body pre.md-code code{white-space:pre!important;overflow-wrap:normal!important;word-break:normal!important}
+.md-body pre.md-code,.md-body pre.md-code code{white-space:pre!important;overflow-wrap:normal!important;word-break:normal!important}
+html[data-theme="mist"] #archives .raw-progress-body{background:rgba(255,255,255,.98)}
+html[data-theme="dark"] #archives .raw-progress-body{background:#17181d}
+/* 吸顶时用一条发丝线 + 很淡的投影收边，不再叠渐隐遮罩（渐隐会把滚到下面的字盖成半透明的半截） */
+html[data-theme] body main>.topbar::after{content:none!important}
+html[data-theme="mist"] body main>.topbar.is-stuck{box-shadow:0 1px 0 rgba(28,32,48,.08),0 8px 18px -14px rgba(28,32,48,.25)!important}
+html[data-theme="dark"] body main>.topbar.is-stuck{box-shadow:0 1px 0 rgba(255,255,255,.07),0 10px 22px -14px rgba(0,0,0,.8)!important}
+/* ---------- B2-r2 ---------- */
+/* 过程记录弹层：以对话详情区为尺寸容器，宽度不超过详情区，960–1150px 窄窗下不再被 overflow-x:hidden 从左边裁掉 */
+html[data-theme] #archives #rawSessionDetail{container-type:inline-size}
+@media (min-width:960px) and (max-width:1150px){html[data-theme] #archives .raw-progress-body{width:min(440px,calc(100vw - 470px))}}
+@supports (width:1cqw){html[data-theme] #archives .raw-progress-body{width:min(520px,100cqw)!important;max-width:100cqw}}
+/* 连接 AI：需处理时右侧面板抬头用警示色胶囊，和左侧卡片一致 */
+html[data-theme] #access#access#access .client-permission-panel[data-tone="warn"] .client-permission-head span{display:inline-flex;align-items:center;gap:7px;width:max-content;margin-bottom:8px;padding:3px 10px 3px 8px;border-radius:999px;font-size:12px;font-weight:600;color:var(--st-warn-ink,var(--warn));background:color-mix(in srgb,var(--st-warn,var(--warn)) 12%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--st-warn,var(--warn)) 28%,transparent)}
+html[data-theme] #access#access#access .client-permission-panel[data-tone="warn"] .client-permission-head span::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--st-warn,var(--warn))}
+html[data-theme] #access#access#access .client-permission-panel[data-tone="warn"] .client-daily-status{border-left:3px solid color-mix(in srgb,var(--st-warn,var(--warn)) 55%,transparent)}
