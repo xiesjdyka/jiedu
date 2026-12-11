@@ -38,13 +38,113 @@ function wikiSplitPages(pages,hasRoles){
 const KNOWLEDGE_RELATION_LABELS={depends_on:'依赖',uses:'用到',used_by:'被用于',part_of:'属于',contains:'包含',related:'相关',related_to:'相关',successor:'后续',predecessor:'前身',renamed_from:'曾用名',tool:'工具',topic:'专题',project:'项目'};
 const knowledgeMdPath=path=>typeof path==='string'&&/\.md$/i.test(path.trim());
 /* 百科分组 key 是「kind · group」；related 里给的 group 可能只有名字，也可能是完整 key */
+/* ===================== Phase 3 · 整理规则 / 活跃对话冷却 =====================
+   GET /api/wiki/status → policy{auto_merge_low_risk,cooldown_hours,filter_short_shells}（顶层也镜像）、
+   cooling_down_count、cooling_down[]、skipped_short_shells_count、recent_auto_merges_count。
+   旧后台没有这些字段时一律返回 null / 0，界面不显示对应控件。 */
+const WIKI_POLICY_KEYS=['auto_merge_low_risk','cooldown_hours','filter_short_shells'];
+function wikiPolicyOf(d){
+  if(!d||typeof d!=='object')return null;
+  const src=d.policy&&typeof d.policy==='object'?d.policy:d;
+  if(!WIKI_POLICY_KEYS.some(k=>Object.prototype.hasOwnProperty.call(src,k)))return null;
+  const hours=Number(src.cooldown_hours);
+  return {auto_merge_low_risk:src.auto_merge_low_risk===true,cooldown_hours:Number.isFinite(hours)?Math.max(0,Math.min(168,Math.round(hours))):24,filter_short_shells:src.filter_short_shells!==false};
+}
+function wikiCoolingOf(d){
+  const list=(Array.isArray(d?.cooling_down)?d.cooling_down:[]).filter(x=>x&&typeof x==='object').slice(0,30);
+  const n=Number(d?.cooling_down_count);
+  return {count:Number.isFinite(n)&&n>=0?Math.round(n):list.length,list};
+}
+function wikiCountOf(d,key){const n=Number(d?.[key]);return Number.isFinite(n)&&n>0?Math.round(n):0}
+function wikiRemainingText(row){
+  let sec=Number(row?.remaining_seconds);
+  if(!Number.isFinite(sec)&&row?.cooldown_until){const until=Date.parse(row.cooldown_until);if(Number.isFinite(until))sec=(until-Date.now())/1000}
+  if(!Number.isFinite(sec))return '静置中';
+  if(sec<=60)return '马上可以整理';
+  const h=Math.floor(sec/3600),m=Math.ceil((sec%3600)/60);
+  return h>=1?`还要静置 ${h} 小时${m&&h<6&&m<60?` ${m} 分`:''}`:`还要静置 ${Math.max(1,m)} 分钟`;
+}
+function wikiCooldownLabel(hours){return hours>0?`对话停下 ${hours} 小时后再整理`:'不等待，对话保存后就可以整理'}
+/* 冷却中的对话清单：标题、最后活跃、剩余时间；所有字段都转义 */
+function wikiCoolingListHtml(cooling,{hours}={}){
+  const {count,list}=cooling;
+  if(!list.length)return `<p class="wiki-cooling-empty">${count?`有 ${count} 场对话还在静置，名单暂时取不到。`:'现在没有正在静置的对话。'}</p>`;
+  const rows=list.map(row=>{const title=String(row.title||'').trim()||String(row.source_path||'').split(/[\\/]/).pop()||'未命名对话';
+    return `<li><span class="wcl-dot" aria-hidden="true"></span><span class="wcl-main"><b title="${esc(title)}">${esc(title)}</b><small>${row.last_active_at?`最后活跃 ${esc(formatTime(row.last_active_at))}`:'最近还在聊'}</small></span><em>${esc(wikiRemainingText(row))}</em></li>`}).join('');
+  return `<ol class="wiki-cooling-list">${rows}</ol>${count>list.length?`<p class="wiki-cooling-more">还有 ${count-list.length} 场没列出来</p>`:''}<p class="wiki-cooling-note">${hours>0?`这些对话最近还在聊，停下 ${hours} 小时后才会交给 AI 整理，免得半路的想法被抢先提炼。`:'冷却已关闭，新对话保存后就会进入整理。'}</p>`;
+}
+/* ===================== Ontology：别名 / 取代旧版本 / 关联跳转 ===================== */
+function wikiAliasesOf(page){
+  const raw=[...(Array.isArray(page?.entity?.aliases)?page.entity.aliases:[]),...(Array.isArray(page?.aliases)?page.aliases:[])];
+  const seen=new Set(),own=String(page?.entity?.name||page?.entity_name||page?.group||'').trim();
+  return raw.map(a=>typeof a==='string'?a:(a&&(a.name||a.alias))||'').map(a=>String(a).trim()).filter(a=>a&&a!==own&&!seen.has(a)&&seen.add(a)).slice(0,12);
+}
+function knowledgeAliasesHtml(aliases,label='也叫'){
+  return aliases?.length?`<div class="kn-aliases"><span class="kn-aliases-title">${esc(label)}</span>${aliases.map(a=>`<span class="kn-alias">${esc(a)}</span>`).join('')}</div>`:'';
+}
+function wikiSupersedesOf(page){
+  const raw=page?.supersedes;const list=Array.isArray(raw)?raw:raw?[raw]:[];
+  return list.map(x=>typeof x==='string'?{path:x}:x).filter(x=>x&&typeof x==='object'&&(x.path||x.title)).slice(0,8);
+}
+function knowledgeSupersedesHtml(list){
+  if(!list?.length)return '';
+  const chip=x=>{const name=x.title||String(x.path).split(/[\\/]/).pop().replace(/\.md$/i,'');
+    return knowledgeMdPath(x.path)?`<button type="button" class="kn-related-chip is-old" data-kn-open="${esc(x.path)}" title="${esc(x.reason||'打开被取代的旧版本')}"><b>${esc(name)}</b><span class="kn-arrow" aria-hidden="true">↗</span></button>`:`<span class="kn-related-chip is-static is-old"><b>${esc(name)}</b></span>`};
+  return `<nav class="kn-related kn-supersedes" aria-label="这一页取代的旧版本"><span class="kn-related-title">取代了旧版本</span><div class="kn-related-list">${list.map(chip).join('')}</div></nav>`;
+}
+/* 关联跳转：目标是百科里已有的页面 → 切到它所在的分组并定位；在「知识」阅读器里 → 直接在主阅读器打开排版好的全文；都不是才退回原文弹窗 */
+function wikiPageByPath(path){const pages=typeof wikiData!=='undefined'&&wikiData?.pages||wikiIndexState.data?.pages||[];const clean=String(path||'').replace(/\\/g,'/');return pages.find(p=>String(p.path||'').replace(/\\/g,'/')===clean)||null}
+let wikiPendingFocus='';
+function knowledgeOpenTarget(path,{context=''}={}){
+  const page=wikiPageByPath(path);
+  if(context!=='reader'&&page&&page.kind&&page.group&&(typeof wikiPageVisible!=='function'||wikiPageVisible()||context==='wiki')){
+    const key=`${page.kind} · ${page.group}`;wikiPendingFocus=page.path;
+    if(wikiPageVisible()&&wikiData){wikiViewGroup=key;wikiRenderSignature='';renderKnowledgeWiki(wikiData)}else{wikiPendingGroup={group:page.group,kind:page.kind};switchPage('wiki')}
+    return;
+  }
+  if(typeof openKnowledgeInReader==='function'){openKnowledgeInReader(path);return}
+  openRetrievedSource(path,null,null,[],{kind:'knowledge'});
+}
+function wikiFocusPendingEntry(host){
+  if(!wikiPendingFocus)return;const path=wikiPendingFocus;wikiPendingFocus='';
+  const el=[...host.querySelectorAll('[data-wiki-entry-path]')].find(n=>n.dataset.wikiEntryPath===path);if(!el)return;
+  const history=el.closest('details');if(history&&!history.open)history.open=true;
+  requestAnimationFrame(()=>{el.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'center'});el.classList.remove('is-flash');void el.offsetWidth;el.classList.add('is-flash');setTimeout(()=>el.classList.remove('is-flash'),1800)});
+}
+/* 知识阅读器用的轻量索引：百科页面已加载就直接用，没有就安静地读一次（60 秒内不重复读） */
+const wikiIndexState={data:null,at:0,promise:null};
+function wikiIndexPages(){return (typeof wikiData!=='undefined'&&wikiData?.pages)||wikiIndexState.data?.pages||null}
+function ensureWikiIndex(){
+  if(wikiIndexPages()&&Date.now()-wikiIndexState.at<60000)return Promise.resolve(wikiIndexPages());
+  if(wikiIndexState.promise)return wikiIndexState.promise;
+  wikiIndexState.promise=api('/api/wiki/status',{ttl:60000,scope:'wiki-index'}).then(d=>{wikiIndexState.data=d&&typeof d==='object'?d:null;wikiIndexState.at=Date.now();return wikiIndexPages()}).catch(()=>null).finally(()=>{wikiIndexState.promise=null});
+  return wikiIndexState.promise;
+}
+/* 「知识」阅读器顶部的实体信息条：有数据才出现，没有就不占高度 */
+function knowledgeReaderMetaHtml(path){
+  if(!knowledgeMdPath(path))return '';
+  const page=wikiPageByPath(path);if(!page)return '';
+  const aliases=wikiAliasesOf(page),supersedes=wikiSupersedesOf(page),sup=page.superseded_by&&typeof page.superseded_by==='object'&&(page.superseded_by.path||page.superseded_by.title)?page.superseded_by:null;
+  const related=(Array.isArray(page.related)?page.related:[]).filter(r=>r&&(r.name||r.path||r.group));
+  const hasVersions=page.version_count!==0;
+  if(!sup&&!aliases.length&&!supersedes.length&&!related.length&&!hasVersions&&!page.group)return '';
+  const supLine=sup?`<div class="krm-superseded" role="note"><span aria-hidden="true">↻</span><span><b>已有更新版本</b>${sup.title?`：${esc(sup.title)}`:''}${sup.reason?`<small>${esc(sup.reason)}</small>`:''}</span>${knowledgeMdPath(sup.path)?`<button type="button" class="krm-go" data-kn-open="${esc(sup.path)}">看新版本 <span aria-hidden="true">→</span></button>`:''}</div>`:'';
+  const tools=`<div class="krm-tools">${page.group?`<button type="button" class="krm-link" data-kn-group="${esc(page.group)}"${page.kind?` data-kn-kind="${esc(page.kind)}"`:''}>在百科里看「${esc(page.group)}」</button>`:''}${hasVersions?`<button type="button" class="krm-link" data-krm-versions="${esc(page.path)}" data-krm-title="${esc(page.title||'')}"><span aria-hidden="true">⟲</span> 历史版本${Number(page.version_count)>0?` · ${Number(page.version_count)}`:''}</button>`:''}</div>`;
+  return `<section class="kn-reader-meta" aria-label="这一页的关联信息" data-krm-path="${esc(page.path)}">${supLine}<div class="krm-row">${knowledgeAliasesHtml(aliases)}${knowledgeRelatedHtml(related,'关联')}${knowledgeSupersedesHtml(supersedes)}${tools}</div></section>`;
+}
+function bindKnowledgeReaderMeta(root){
+  root?.querySelectorAll('[data-krm-versions]').forEach(b=>{if(b.dataset.krmBound)return;b.dataset.krmBound='1';b.addEventListener('click',()=>openWikiVersions(b.dataset.krmVersions,b.dataset.krmTitle))});
+  root?.querySelectorAll('[data-kn-open],[data-kn-group]').forEach(b=>{if(b.dataset.knBound)return;b.dataset.knBound='1';b.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();
+    if(b.dataset.knGroup){openKnowledgeGroup(b.dataset.knGroup,b.dataset.knKind||'');return}
+    knowledgeOpenTarget(b.dataset.knOpen,{context:'reader'})})});
+}
 function knowledgeGroupKey(group,kind){
-  const pages=typeof wikiData!=='undefined'&&wikiData?.pages||[],name=String(group||'').trim();
+  const pages=wikiIndexPages()||[],name=String(group||'').trim();
   const hit=pages.find(p=>(p.group===name||`${p.kind} · ${p.group}`===name)&&(!kind||p.kind===kind))||pages.find(p=>p.group===name||`${p.kind} · ${p.group}`===name);
   return hit?`${hit.kind} · ${hit.group}`:'';
 }
 /* 百科数据还没加载时先当作可点（点开后再核对）；已加载且找不到这个分组，就渲染成静态标签 */
-function knowledgeGroupKnown(group,kind){return !(typeof wikiData!=='undefined'&&wikiData?.pages)||!!knowledgeGroupKey(group,kind)}
+function knowledgeGroupKnown(group,kind){return !wikiIndexPages()||!!knowledgeGroupKey(group,kind)}
 let wikiPendingGroup=null;
 function openKnowledgeGroup(group,kind){
   wikiPendingGroup={group,kind};
@@ -70,7 +170,8 @@ function knowledgeSupersededHtml(sup){
 }
 function bindKnowledgeLinks(root){root?.querySelectorAll('[data-kn-open],[data-kn-group]').forEach(b=>{if(b.dataset.knBound)return;b.dataset.knBound='1';b.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();
   if(b.dataset.knGroup){b.closest('dialog[open]')?.close();openKnowledgeGroup(b.dataset.knGroup,b.dataset.knKind||'');return}
-  openRetrievedSource(b.dataset.knOpen,null,null,[],{kind:'knowledge'})})})}
+  const inDialog=b.closest('dialog[open]');if(inDialog){inDialog.close();knowledgeOpenTarget(b.dataset.knOpen,{context:'reader'});return}
+  knowledgeOpenTarget(b.dataset.knOpen,{context:b.closest('#wikiHub')?'wiki':''})})})}
 /* 阅读区顶部：从调用方传入的字段，或已加载的百科数据里找这一页的替代 / 关联信息 */
 function knowledgeReaderNotice(path,options={}){
   const page=(typeof wikiData!=='undefined'&&wikiData?.pages||[]).find(p=>p.path===path);
@@ -104,13 +205,17 @@ function renderKnowledgeWiki(d){
     const recover=['paused','failed','waiting_for_ai','needs_update'].includes(d.phase),dailyIssue=d.enabled&&d.phase!=='running'&&['interrupted','failed','missing_receipt','unverified'].includes(schedule.execution_state);
     const nextSteps={paused:'只暂停了百科整理，聊天保存和搜索照常可用，进度都还在。恢复后等 AI 接着处理。',failed:'把「继续整理」指令发给 AI，让它看看哪些资料没读成功，再试一次。',waiting_for_ai:'把「继续整理」指令发给 AI，它会从上次停下的地方接着整理。',needs_update:'资料有更新，把「继续整理」指令发给 AI 就能处理新内容。'};
     const recovery=manualRecovery?`<div class="wiki-recovery" role="status"><p>${schedule.execution_state==='interrupted'?'这次自动整理中途停了':'这次自动整理还没确认做完'}，进度都还在。把补跑指令发给原来那个 AI，它会接着整理。</p>${copyButton('复制补跑指令')}</div>`:recover?`<div class="wiki-recovery" role="status"><p>${esc(nextSteps[d.phase])}</p>${d.phase==='paused'?'<button id="wikiResume" class="primary" type="button">恢复百科整理</button>':copyButton('复制「继续整理」指令')}</div>`:dailyIssue?`<div class="wiki-recovery" role="status"><p>今天的整理还没做完。把「继续整理」指令发给 AI，它会检查后接着整理。</p>${copyButton('复制「继续整理」指令')}</div>`:'';
+    /* Phase 3：自动合流 / 冷却 / 最近自动更新，后台没给就不显示 */
+    const policy=wikiPolicyOf(d),cooling=wikiCoolingOf(d),autoMerged=wikiCountOf(d,'recent_auto_merges_count');
+    const phase3Bar=(policy?.auto_merge_low_risk?'<span class="wiki-policy-flag"><i aria-hidden="true"></i>低风险更新自动合流已开</span>':'')+(autoMerged?`<button id="wikiAutoMerges" class="wiki-text-button" type="button">最近自动更新 ${autoMerged} 次</button>`:'');
+    const phase3Cooling=cooling.count>0?`<details class="wiki-cooling" data-wiki-detail="cooling"><summary><span class="wiki-cooling-badge"><i aria-hidden="true"></i>${cooling.count} 场活跃对话静置中</span><small>${esc(wikiCooldownLabel(policy?.cooldown_hours??24))}</small></summary>${wikiCoolingListHtml(cooling,{hours:policy?.cooldown_hours??24})}</details>`:'';
     // Keep a single copy action when a daily warning is shown.
     const details=manualRecovery||(dailyIssue&&!recover)?detail.replace(copyButton('复制「继续整理」指令'),''):detail;
-    host.innerHTML=`<div class="wiki-statusbar"><span><i aria-hidden="true"></i>${esc(labels[d.phase]||'整理中')}${total?' · 已看过 '+done+'/'+total+' 份资料':''}</span><span>${esc(daily)}</span>${d.next_round_changed_sources?`<span>${d.next_round_changed_sources} 份改动留到下一轮</span>`:''}<button id="wikiRefresh" class="wiki-text-button" type="button">刷新</button>${d.enabled?'<button id="wikiPause" class="wiki-text-button" type="button">暂停百科整理</button>':''}${suggestions.pending?`<button id="wikiReview" class="wiki-text-button" type="button">本轮有 ${suggestions.pending} 条等你确认</button>`:''}${suggestions.saved?`<span>本轮已保存 ${suggestions.saved} 条</span>`:''}${suggestions.unavailable?'<span>建议数量稍后刷新</span>':''}</div>${recovery}<div id="wikiCollection"></div>${details}<p id="wikiActionFeedback" role="status"></p>`;
+    host.innerHTML=`<div class="wiki-statusbar"><span><i aria-hidden="true"></i>${esc(labels[d.phase]||'整理中')}${total?' · 已看过 '+done+'/'+total+' 份资料':''}</span><span>${esc(daily)}</span>${d.next_round_changed_sources?`<span>${d.next_round_changed_sources} 份改动留到下一轮</span>`:''}<button id="wikiRefresh" class="wiki-text-button" type="button">刷新</button>${d.enabled?'<button id="wikiPause" class="wiki-text-button" type="button">暂停百科整理</button>':''}${suggestions.pending?`<button id="wikiReview" class="wiki-text-button" type="button">本轮有 ${suggestions.pending} 条等你确认</button>`:''}${suggestions.saved?`<span>本轮已保存 ${suggestions.saved} 条</span>`:''}${suggestions.unavailable?'<span>建议数量稍后刷新</span>':''}${phase3Bar}</div>${phase3Cooling}${recovery}<div id="wikiCollection"></div>${details}<p id="wikiActionFeedback" role="status"></p>`;
     const collection=$('#wikiCollection');
     const versionButton=p=>p.version_count===0?'':`<button class="wiki-version-button" data-wiki-versions="${esc(p.path)}" data-wiki-title="${esc(p.title)}" type="button"><span aria-hidden="true">⟲</span>版本历史${Number(p.version_count)>0?` · ${Number(p.version_count)}`:''}</button>`;
-    const pageRow=(p,variant='')=>`<article class="wiki-entry${variant?' is-'+variant:''}">${variant==='live'?'<span class="wiki-live-badge"><i aria-hidden="true"></i>当前状态 · 以这页为准</span>':''}${knowledgeSupersededHtml(p.superseded_by)}<h3>${esc(p.title)}</h3><small>${esc(p.temporal_label||'记录时间待确认')}</small><div class="wiki-entry-body md-body">${renderSafeMarkdown(p.body_preview||'')}</div>${knowledgeRelatedHtml(p.related)}<div class="wiki-entry-actions"><button class="wiki-document" data-wiki-path="${esc(p.path)}" type="button">${p.body_truncated?'读全文':'打开这一页'}</button>${versionButton(p)}</div>${p.sources?.length?`<details data-wiki-detail="${esc(p.path)}"><summary>看原话 · ${p.sources.length} 处</summary>${p.sources.map(s=>`<div class="wiki-citation"><blockquote>${esc(s.quote||'这条旧记录没存原话')}</blockquote><button class="wiki-source-link" data-wiki-entry="${esc(p.path)}" data-wiki-source="${esc(s.source_id||'')}" data-wiki-fallback="${esc(s.path)}" type="button">查看原话和前后文</button></div>`).join('')}</details>`:'<small>还没有关联的聊天原文</small>'}</article>`;
-    const entityHeader=e=>e?`<section class="wiki-entity-summary">${knowledgeSupersededHtml(e.superseded_by)}<strong>${esc(e.status||'最近状态待确认')}</strong><p>${e.status_basis==='owner_confirmed'?'你在 '+esc(e.confirmed_at)+' 确认过':'这是从过去的资料里整理出来的，最新进展以你确认为准。'}</p>${e.relationship_note?`<p>${esc(e.relationship_note)}</p>`:''}${knowledgeRelatedHtml(e.related,'这个项目关联的')}${e.phases?.length?`<details><summary>以前的名字和阶段</summary>${e.phases.map(p=>`<p>${esc(p.name||p.label||p.title||p.path||'')} · ${esc(p.description||p.note||'')}</p>`).join('')}</details>`:''}</section>`:'';
+    const pageRow=(p,variant='')=>`<article class="wiki-entry${variant?' is-'+variant:''}" data-wiki-entry-path="${esc(p.path)}">${variant==='live'?'<span class="wiki-live-badge"><i aria-hidden="true"></i>当前状态 · 以这页为准</span>':''}${knowledgeSupersededHtml(p.superseded_by)}<h3>${esc(p.title)}</h3><small>${esc(p.temporal_label||'记录时间待确认')}</small><div class="wiki-entry-body md-body">${renderSafeMarkdown(p.body_preview||'')}</div>${knowledgeRelatedHtml(p.related)}${knowledgeSupersedesHtml(wikiSupersedesOf(p))}<div class="wiki-entry-actions"><button class="wiki-document" data-wiki-path="${esc(p.path)}" type="button">${p.body_truncated?'读全文':'打开这一页'}</button>${versionButton(p)}</div>${p.sources?.length?`<details data-wiki-detail="${esc(p.path)}"><summary>看原话 · ${p.sources.length} 处</summary>${p.sources.map(s=>`<div class="wiki-citation"><blockquote>${esc(s.quote||'这条旧记录没存原话')}</blockquote><button class="wiki-source-link" data-wiki-entry="${esc(p.path)}" data-wiki-source="${esc(s.source_id||'')}" data-wiki-fallback="${esc(s.path)}" type="button">查看原话和前后文</button></div>`).join('')}</details>`:'<small>还没有关联的聊天原文</small>'}</article>`;
+    const entityHeader=e=>e?`<section class="wiki-entity-summary">${knowledgeSupersededHtml(e.superseded_by)}<strong>${esc(e.status||'最近状态待确认')}</strong>${knowledgeAliasesHtml(wikiAliasesOf({entity:e}),'也叫')}<p>${e.status_basis==='owner_confirmed'?'你在 '+esc(e.confirmed_at)+' 确认过':'这是从过去的资料里整理出来的，最新进展以你确认为准。'}</p>${e.relationship_note?`<p>${esc(e.relationship_note)}</p>`:''}${knowledgeRelatedHtml(e.related,'这个项目关联的')}${e.phases?.length?`<details><summary>以前的名字和阶段</summary>${e.phases.map(p=>`<p>${esc(p.name||p.label||p.title||p.path||'')} · ${esc(p.description||p.note||'')}</p>`).join('')}</details>`:''}</section>`:'';
     if(wikiViewGroup){
       const pages=groups.get(wikiViewGroup),daily=pages[0].group==='日常事项',split=wikiSplitPages(pages,hasRoles);
       const rows=(list,variant)=>list.map(p=>(daily?`<h3 class="wiki-daily-name">${esc(p.entity_name||p.title)}</h3>`:'')+pageRow(p,variant)).join('');
@@ -130,6 +235,8 @@ function renderKnowledgeWiki(d){
     bindKnowledgeLinks(host);
   }
   host.dataset.loaded='true';host.querySelectorAll('details[data-wiki-detail]').forEach(n=>{n.open=openDetails.has(n.dataset.wikiDetail)});
+  $('#wikiAutoMerges')?.addEventListener('click',()=>{switchPage('memory');setTimeout(()=>document.getElementById('autoMergeTimeline')?.scrollIntoView({behavior:'smooth',block:'start'}),260)});
+  wikiFocusPendingEntry(host);
   $('#wikiConnect')?.addEventListener('click',()=>switchPage('access'));$('#wikiReview')?.addEventListener('click',()=>switchPage('memory'));$('#wikiRefresh')?.addEventListener('click',event=>{const b=event.currentTarget;b.disabled=true;b.textContent='正在刷新…';wikiRenderSignature='';loadKnowledgeWiki(true).finally(()=>{if(b.isConnected){b.disabled=false;b.textContent='刷新'}})});
   $('#wikiCopy')?.addEventListener('click',async()=>{try{if(!await copyText(manualRecovery?schedule.recovery.instructions:d.instructions))throw Error('copy failed');$('#wikiActionFeedback').textContent=manualRecovery?'已复制，发给原来那个 AI 就能接着整理。':started?'已复制，发给 AI 就能继续。':'已复制，发给已连接的 AI 就能开始。'}catch(e){$('#wikiActionFeedback').textContent='没复制成功，再试一次。'}});
   $('#wikiPause')?.addEventListener('click',async event=>{const b=event.currentTarget;b.disabled=true;b.textContent='正在暂停…';try{await apiPost('/api/wiki/pause',{});await loadKnowledgeWiki(true)}catch(e){$('#wikiActionFeedback').textContent='暂停没成功，刷新后再试一次。';if(b.isConnected){b.disabled=false;b.textContent='暂停百科整理'}}});
@@ -199,6 +306,21 @@ function openWikiVersions(path,title){
   if(!dialog.open){dialog.classList.remove('is-closing');dialog.showModal()}
   renderWikiVersionList();
 }
+/* 从「最近自动更新」直接打开某一次修改的改动对比；返回键回到这一页的全部修改记录 */
+function openWikiVersionDetail(path,title,version){
+  const dialog=wikiVersionDrawer();wikiVersionState={path:path||'',title:title||''};
+  $('#wikiVersionTitle').textContent=title||'这一页';
+  if(!dialog.open){dialog.classList.remove('is-closing');dialog.showModal()}
+  renderWikiVersionDetail(version);
+}
+/* 撤回失败的原因：后台给了人话就原样展示（例如你在自动更新后手动改过这页），否则按状态码给一句 */
+function wikiUndoErrorText(e){
+  if(e?.status===404)return '当前后台还不支持在这里撤回，更新后台后可用。';
+  const detail=typeof protectionMessage==='function'?protectionMessage(e,''):'';
+  const plain=detail&&!/^\s*[{\[]/.test(detail)&&detail.length<240?detail:'';
+  if(e?.status===409||e?.status===400)return plain||'这一页在那次修改之后又被改过，为了不覆盖你的改动，暂时不能直接撤回。';
+  return plain?`撤回没成功：${plain}`:'撤回没成功，稍后再试一次。';
+}
 function closeWikiVersions(){
   const dialog=$('#wikiVersionDrawer');if(!dialog?.open||dialog.classList.contains('is-closing'))return;wikiVersionSeq++;
   if(matchMedia('(prefers-reduced-motion: reduce)').matches){dialog.close();return}
@@ -224,7 +346,7 @@ async function renderWikiVersionList(){
     const rows=Array.isArray(r?.versions)?r.versions:[];
     if(!rows.length){body.innerHTML=`<div class="wiki-drawer-empty"><span class="wiki-drawer-icon" aria-hidden="true">✦</span><h3>还没有修改记录</h3><p>这一页还没有经过界渡保存过修改。以后每次通过「保存到知识库」改动它，都会记在这里。</p>${wikiTechDetails([['文件',r?.target_path||path]])}</div>`;return}
     const total=Number(r.total)||rows.length;
-    body.innerHTML=`<p class="wiki-version-summary">一共改过 ${total} 次${total>rows.length?`，这里显示最近 ${rows.length} 次`:''}。点开任意一次，就能看到改了哪几行。</p><ol class="wiki-version-list">${rows.map((v,i)=>{const reverted=WIKI_VERSION_REVERTED.has(String(v.state||'').toLowerCase());return `<li class="${reverted?'is-reverted':''}"><button class="wiki-version-item" data-version="${esc(v.version)}" type="button"><span class="wiki-version-dot" aria-hidden="true"></span><span class="wiki-version-main"><span class="wiki-version-line"><strong>${esc(wikiVersionAction(v))}</strong>${v.section?`<span class="wiki-version-section">${esc(compactText(v.section,28))}</span>`:''}${i===0&&!reverted?'<em class="wiki-version-tag">最新</em>':''}${reverted?'<em class="wiki-version-tag is-muted">已撤回</em>':''}</span><small>${esc(formatTime(v.at))}${v.evidence_count?` · 依据 ${Number(v.evidence_count)} 处原话`:''}</small>${v.reason?`<span class="wiki-version-reason">${esc(compactText(v.reason,96))}</span>`:''}${v.diff_preview?wikiMiniDiff(v.diff_preview):''}</span><span class="wiki-version-chevron" aria-hidden="true">›</span></button></li>`}).join('')}</ol>${wikiTechDetails([['文件',r.target_path||path]])}`;
+    body.innerHTML=`<p class="wiki-version-summary">一共改过 ${total} 次${total>rows.length?`，这里显示最近 ${rows.length} 次`:''}。点开任意一次，就能看到改了哪几行。</p><ol class="wiki-version-list">${rows.map((v,i)=>{const reverted=WIKI_VERSION_REVERTED.has(String(v.state||'').toLowerCase());return `<li class="${reverted?'is-reverted':''}"><button class="wiki-version-item" data-version="${esc(v.version)}" type="button"><span class="wiki-version-dot" aria-hidden="true"></span><span class="wiki-version-main"><span class="wiki-version-line"><strong>${esc(wikiVersionAction(v))}</strong>${v.section?`<span class="wiki-version-section">${esc(compactText(v.section,28))}</span>`:''}${i===0&&!reverted?'<em class="wiki-version-tag">最新</em>':''}${reverted?'<em class="wiki-version-tag is-muted">已撤回</em>':''}</span><small>${esc(formatTime(v.at||v.applied_at))}${v.evidence_count?` · 依据 ${Number(v.evidence_count)} 处原话`:''}</small>${v.reason?`<span class="wiki-version-reason">${esc(compactText(v.reason,96))}</span>`:''}${v.diff_preview?wikiMiniDiff(v.diff_preview):''}</span><span class="wiki-version-chevron" aria-hidden="true">›</span></button></li>`}).join('')}</ol>${wikiTechDetails([['文件',r.target_path||path]])}`;
   }catch(e){if(seq!==wikiVersionSeq||isRequestCancelled(e))return;body.innerHTML=wikiDrawerError(e,'list',{notFound:WIKI_VERSION_UPGRADE})}
 }
 function wikiDiffRows(diff){
@@ -279,7 +401,7 @@ async function renderWikiVersionDetail(version){
     const asSecondary=!!(v.secondary&&v.secondary.target===wikiVersionState.path&&v.target!==wikiVersionState.path);
     const diff=renderWikiDiff(asSecondary?v.secondary.diff:v.diff),evidence=Array.isArray(v.evidence)?v.evidence:[],reverted=WIKI_VERSION_REVERTED.has(String(v.state||'').toLowerCase());
     body.innerHTML=`<button class="wiki-drawer-back" type="button" data-version-back>← 全部修改记录</button>
-<section class="wiki-version-head"><div class="wiki-version-line"><strong>${esc(wikiVersionAction(v))}</strong>${v.section?`<span class="wiki-version-section">${esc(v.section)}</span>`:''}${reverted?'<em class="wiki-version-tag is-muted">已撤回</em>':''}</div><small>${esc(formatTime(v.at))}${v.existed===false?' · 这次新建了这一页':''}</small>${v.reason?`<p>${esc(v.reason)}</p>`:''}</section>
+<section class="wiki-version-head"><div class="wiki-version-line"><strong>${esc(wikiVersionAction(v))}</strong>${v.section?`<span class="wiki-version-section">${esc(v.section)}</span>`:''}${reverted?'<em class="wiki-version-tag is-muted">已撤回</em>':''}</div><small>${esc(formatTime(v.at||v.applied_at))}${v.existed===false?' · 这次新建了这一页':''}</small>${v.reason?`<p>${esc(v.reason)}</p>`:''}</section>
 <section class="wiki-diff-block"><div class="wiki-diff-head"><h3>改动对比</h3>${diff.added||diff.removed?`<span class="wiki-diff-stat"><b class="add">+${diff.added}</b><b class="del">−${diff.removed}</b></span><label class="wiki-diff-toggle"><input type="checkbox" id="wikiDiffChangedOnly">只看改动</label>`:''}</div>${diff.html}</section>
 ${evidence.length?`<section class="wiki-version-evidence"><h3>依据的聊天原文</h3>${evidence.map(wikiEvidenceItem).join('')}</section>`:Number(v.evidence_count)>0?`<p class="wiki-muted">这次修改依据了 ${Number(v.evidence_count)} 处原话，暂时取不到内容。</p>`:''}
 ${v.can_undo===true?`<section class="wiki-version-undo"><div><strong>不想要这次修改？</strong><p>撤回后，这一页会回到这次修改之前的样子。</p></div><button id="wikiVersionUndo" class="secondary" type="button">撤回这次修改</button></section>`:''}
@@ -293,15 +415,15 @@ function wikiConfirm(title,text,confirmLabel){
 let wikiUndoPending=false;
 async function undoWikiVersion(v,button){
   if(wikiUndoPending||!v?.version)return;
-  const yes=await wikiConfirm('撤回这次修改？',`「${wikiVersionState.title||'这一页'}」会回到 ${formatTime(v.at)} 这次修改之前的样子。`,'撤回这次修改');
+  const yes=await wikiConfirm('撤回这次修改？',`「${wikiVersionState.title||'这一页'}」会回到 ${formatTime(v.at||v.applied_at)} 这次修改之前的样子。`,'撤回这次修改');
   if(!yes)return;
   wikiUndoPending=true;button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='正在撤回…';
   try{
     await apiPost('/api/memory/writer/versions/'+encodeURIComponent(v.version)+'/undo',{owner_confirmed:true,writer_version:v.version});
-    showToast('已撤回这次修改');wikiRenderSignature='';loadKnowledgeWiki();renderWikiVersionList();
+    showToast('已撤回这次修改');wikiRenderSignature='';wikiIndexState.at=0;if(wikiPageVisible())loadKnowledgeWiki();renderWikiVersionList();window.jieduOrganizeRules?.refresh?.();
   }catch(e){
     if(isRequestCancelled(e))return;
-    const msg=e.status===404?'当前后台还不支持在这里撤回，更新后台后可用。':e.status===409?'这一页在那之后又被改过，暂时不能直接撤回。':'撤回没成功，稍后再试一次。';
+    const msg=wikiUndoErrorText(e);
     if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy');button.textContent='撤回这次修改';const box=button.closest('.wiki-version-undo');box?.querySelector('.wiki-undo-error')?.remove();box?.insertAdjacentHTML('beforeend',`<p class="wiki-undo-error" role="alert">${esc(msg)}</p>`)}else showToast(msg);
   }finally{wikiUndoPending=false}
 }

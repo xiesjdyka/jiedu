@@ -264,9 +264,11 @@ static/launch.css
 static/launch.js
 static/local-chat-collectors.js
 static/mist-v3.css
+static/organize-rules.js
 static/page-slim.css
 static/pages-mist.css
 static/pages-studio.js
+static/phase3.css
 static/prompt-workflow.js
 static/site-studio-2.css
 static/site-studio-3.css
@@ -414,6 +416,7 @@ tests/test_passage_retrieval.py
 tests/test_performance_shell.py
 tests/test_phase1_b_line.py
 tests/test_phase2_b_line.py
+tests/test_phase3_wiki_automation.py
 tests/test_portable_package.py
 tests/test_product_chain.py
 tests/test_product_help_current.py

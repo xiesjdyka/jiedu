@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 from functools import wraps
-from pydantic import BaseModel, Field, SecretStr, StrictInt
+from pydantic import BaseModel, Field, SecretStr, StrictBool, StrictInt
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from .core import ROOT, overview, state, search, search_detailed, message_context, get_document, all_rows, MAP_PATH, build_map, graph
@@ -2961,10 +2961,10 @@ def api_writer_undo(version:str,request:OwnerConfirmRequest,mode:str="acceptance
     try:return production_undo(version,request.owner_confirmed,mode)
     except PermissionError as e:raise HTTPException(403,str(e))
 @app.get("/api/memory/writer/versions")
-def api_writer_versions(request:Request,target_path:str|None=None,limit:int=50):
+def api_writer_versions(request:Request,target_path:str|None=None,limit:int=50,auto_merged:bool|None=None):
     _owner_read(request)
     from .production_writer import writer
-    try:return writer('production').list_versions(target_path=target_path,limit=limit)
+    try:return writer('production').list_versions(target_path=target_path,limit=limit,auto_merged=auto_merged)
     except PermissionError as e:raise HTTPException(403,str(e))
     except ValueError as e:raise HTTPException(400,str(e))
 @app.get("/api/memory/writer/versions/{version}")
@@ -3209,6 +3209,37 @@ def api_wiki_status(request:Request,refresh:int=0):
     ws_key=str(ws.root.resolve())
     return _WIKI_SNAPSHOT.get(ws_key,lambda:_build_wiki_status_snapshot(ws),force_refresh=bool(refresh))
 
+class WikiPolicyRequest(BaseModel):
+    auto_merge_low_risk: StrictBool | None = None
+    cooldown_hours: StrictInt | None = Field(default=None, ge=0, le=168)
+    filter_short_shells: StrictBool | None = None
+
+@app.post('/api/wiki/policy')
+def api_wiki_policy(request:Request,payload:WikiPolicyRequest):
+    _same_origin(request);_owner(request,refresh=True)
+    from .knowledge_wiki import KnowledgeWiki
+    try:
+        policy=KnowledgeWiki(active_workspace()).set_policy(
+            auto_merge_low_risk=payload.auto_merge_low_risk,
+            cooldown_hours=payload.cooldown_hours,
+            filter_short_shells=payload.filter_short_shells,
+        )
+    except ValueError as exc:raise HTTPException(400,str(exc))
+    _WIKI_SNAPSHOT.invalidate()
+    return {'ok':True,'policy':policy}
+
+@app.get('/api/wiki/auto-merges')
+def api_wiki_auto_merges(request:Request,limit:int=20):
+    _owner_read(request)
+    from .production_writer import writer
+    from .knowledge_wiki import KnowledgeWiki
+    try:
+        listing=writer('production').list_versions(target_path=None,limit=limit,auto_merged=True)
+        policy=KnowledgeWiki(active_workspace()).policy()
+        return {'versions':listing['versions'],'count':listing['total'],'policy':policy}
+    except PermissionError as e:raise HTTPException(403,str(e))
+    except ValueError as e:raise HTTPException(400,str(e))
+
 @app.post('/api/wiki/pause')
 def api_wiki_pause(request:Request):
     _same_origin(request);_owner(request)
@@ -3355,7 +3386,47 @@ def api_external_organizer(action:str,request:Request,payload:dict):
                     except (CandidateAuthorizationError,PermissionError,ValueError):return True
                 if any(_prior_auth_expired(c) for c in prior):
                     service.require_current_delivery(client,authorization['revision'],payload.get('evidence'),payload['target_path'])
-                return submit(active_workspace(),client,payload['target_path'],payload['proposed_content'],payload['reason'],payload.get('evidence'),authorization=authorization,**{k:payload[k] for k in ['action','expected_target_hash','request_id','conflict_status','uncertainties','job_id','section','expected_section_hash','archive_previous_to','merge_key'] if k in payload})
+                submit_result=submit(active_workspace(),client,payload['target_path'],payload['proposed_content'],payload['reason'],payload.get('evidence'),authorization=authorization,**{k:payload[k] for k in ['action','expected_target_hash','request_id','conflict_status','uncertainties','job_id','section','expected_section_hash','archive_previous_to','merge_key'] if k in payload})
+                if isinstance(submit_result,dict) and submit_result.get('candidate_id') and submit_result.get('status')=='pending':
+                    cid=submit_result['candidate_id']
+                    if wiki.policy().get('auto_merge_low_risk'):
+                        from .knowledge_wiki import evaluate_auto_merge_risk
+                        from .memory_pipeline import candidate_transaction
+                        with candidate_transaction():
+                            meta=None
+                            try:
+                                c=candidate_source(cid)
+                                allowed,_risk_reason=evaluate_auto_merge_risk(active_workspace(),c,validate_evidence=_validate_candidate_evidence)
+                                if allowed:
+                                    p=c.get('provenance') or {}
+                                    extra_ctx={
+                                        'authorization_kind':'low_risk_auto_merge',
+                                        'risk_level':'low',
+                                        'section':p.get('section'),
+                                        'candidate_id':cid,
+                                        'reason':p.get('reason') or c.get('title'),
+                                    }
+                                    preview=_candidate_preview(c,extra_context=extra_ctx)
+                                    meta=production_apply(preview,True,'production',validate=lambda _:_validate_candidate_evidence(c))
+                            except Exception:
+                                meta=None
+                            if meta is not None:
+                                try:
+                                    review_candidate(cid,'accept')
+                                    mark_candidate_written(cid,meta['version'])
+                                    update_review_state(cid)
+                                except Exception as exc:
+                                    raise HTTPException(500,f'自动合流已写入版本 {meta["version"]}，但候选状态同步失败：{exc}') from exc
+                                finally:
+                                    _WIKI_SNAPSHOT.invalidate()
+                                submit_result=dict(
+                                    submit_result,
+                                    status='written',
+                                    auto_merged=True,
+                                    writer_version=meta['version'],
+                                    formal_write_performed=True,
+                                )
+                return submit_result
             if action=='start':
                 allow(payload['scope'],'search',{'folder':payload['folder']});allow(payload['scope'],'read',{'folder':payload['folder']})
                 def source_allowed(path):
@@ -3549,11 +3620,13 @@ def _candidate_readiness(c,metadata_cache=None):
     except (ValueError,PermissionError,OSError,KeyError,TypeError,AttributeError):
         return result('unknown','preflight_unavailable','暂时无法确认这条建议是否可继续核对，请刷新状态或重新读取来源。')
 
-def _candidate_preview(c):
+def _candidate_preview(c,extra_context=None):
     _validate_candidate_evidence(c)
     p=c.get('provenance') or {}
     action=p.get('proposed_action','append')
     ctx={'candidate_id':c['candidate_id'],'candidate_digest':hashlib.sha256(json.dumps(c,sort_keys=True).encode()).hexdigest(),'conflict_status':p.get('conflict_status','none'),'uncertainties':p.get('uncertainties',[]),'reason':p.get('reason') or c.get('title')}
+    if isinstance(extra_context,dict):
+        ctx.update(extra_context)
     if action=='patch_section':
         if p.get('expected_section_hash') is None and p.get('expected_target_hash') is None:raise ValueError('章节补丁候选缺少基线哈希：请先读取目标章节及哈希，再通过 request_knowledge_change 重新提交')
         return production_preview(_candidate_write_target(c),c['title'],c['content'],c['evidence'],c.get('supersedes') or [],'production',action='patch_section',expected_hash=None if p.get('expected_section_hash') else p.get('expected_target_hash'),section=p.get('section'),expected_section_hash=p.get('expected_section_hash'),archive_previous_to=p.get('archive_previous_to'),context=ctx)

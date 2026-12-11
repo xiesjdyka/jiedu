@@ -13,7 +13,9 @@ class WikiFixture(unittest.TestCase):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.ctx=initialize_workspace(Path(self.tmp.name)/'vault');self.wiki=KnowledgeWiki(self.ctx)
   self.file=self.ctx.raw_archive/'Hermes/demo/01_对话/conversation.md';self.file.parent.mkdir(parents=True);self.file.write_text('# 来源\n\n用户决定使用 CSV。\n','utf-8')
   self.meta=self.file.parent.parent/'03_元数据';self.meta.mkdir();(self.meta/'manifest.json').write_text(json.dumps({'source_key':'hermes','source_session_id':'ordinary','session_key':'s'}),'utf-8')
-  (self.meta/'messages.jsonl').write_text(json.dumps({'message_id':'m','role':'user','content':'用户决定使用 CSV。'})+'\n','utf-8')
+  (self.meta/'messages.jsonl').write_text(
+   json.dumps({'message_id':'m','role':'user','content':'用户决定使用 CSV 作为默认数据导出格式，请确认兼容现有导入脚本以及后续增量解析流程。'},ensure_ascii=False)+'\n'+
+   json.dumps({'message_id':'m2','role':'assistant','content':'已确认：采用 CSV 作为默认数据导出格式，兼容现有导入脚本并在增量解析时保留完整来源引用与字段校验。'},ensure_ascii=False)+'\n','utf-8')
  def claim(self,**kwargs):return self.wiki.claim('client',lambda path:None,**kwargs)
  def complete(self,job):
   for row in job['items']:

@@ -113,7 +113,7 @@
     }
     if (installation.state==='ready'&&installation.kind==='upgrade') {
       settings.querySelector('p').textContent=`已安装 ${installation.version}；可以重看本次更新和检查结果。`;
-      if (automatic&&installation.show_update&&!document.getElementById('firstRunGuide').hidden) return;
+      if (automatic&&installation.show_update&&document.getElementById('firstRunGuide')?.hidden===false) return;
       if (automatic&&installation.show_update) reveal();
     }
   }

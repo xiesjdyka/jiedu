@@ -176,7 +176,8 @@ class Writer:
                     else:path.unlink(missing_ok=True)
                     raise
             meta['state']='applied';save(manifest,meta)
-            audit_payload={'version':version,'target':meta['target']}
+            ctx=meta.get('context') or {}
+            audit_payload={'version':version,'target':meta['target'],'auto_merged':ctx.get('authorization_kind')=='low_risk_auto_merge'}
             if sec_meta is not None:audit_payload['secondary_target']=sec_meta['target']
             self._audit('apply',audit_payload)
             return meta
@@ -254,15 +255,23 @@ class Writer:
                 else:
                     sec_cur=self._current_file_hash(sec_meta['target'],hash_cache)
                     can_undo=sec_cur is not None and sec_cur==sec_meta.get('after_hash')
+        auth_kind=ctx.get('authorization_kind')
+        is_auto_merged=auth_kind=='low_risk_auto_merge'
+        is_undone=meta.get('state')=='undone'
         row={
             'version':meta['version'],
             'target':view['target'],
+            'target_path':view['target'],
             'at':meta.get('at') or '',
+            'applied_at':meta.get('at') or '',
             'state':meta.get('state') or 'unknown',
             'existed':bool(view.get('existed',True)),
             'before_hash':view.get('before_hash') or '',
             'after_hash':view.get('after_hash') or '',
+            'undone':is_undone,
             'can_undo':can_undo,
+            'auto_merged':is_auto_merged,
+            'authorization_kind':auth_kind,
             'candidate_id':ctx.get('candidate_id'),
             'action':meta.get('action') or ctx.get('action'),
             'section':meta.get('section') or ctx.get('section'),
@@ -275,7 +284,7 @@ class Writer:
             row['evidence']=evidence
             if sec_meta:row['secondary']=sec_meta
         return row
-    def list_versions(self,target_path=None,limit=50):
+    def list_versions(self,target_path=None,limit=50,*,auto_merged:bool|None=None):
         normalized=None
         if target_path is not None and str(target_path).strip():
             self.target(target_path)
@@ -299,8 +308,11 @@ class Writer:
         hash_cache={}
         formatted=[]
         for meta in metas:
-            try:formatted.append(self._format_version(meta,hash_cache,include_detail=False,for_target=normalized))
+            try:row=self._format_version(meta,hash_cache,include_detail=False,for_target=normalized)
             except (ValueError,PermissionError,KeyError):continue
+            if auto_merged is not None and bool(row.get('auto_merged'))!=bool(auto_merged):
+                continue
+            formatted.append(row)
         return {'target_path':normalized or '','total':len(formatted),'versions':formatted[:limit]}
     def get_version(self,version:str):
         if not isinstance(version,str) or not VERSION_ID_RE.fullmatch(version):

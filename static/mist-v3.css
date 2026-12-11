@@ -517,3 +517,7 @@ html[data-theme] #access#access#access .client-access-workspace:has(>.client-acc
 html[data-theme] #access#access#access .client-access-workspace>.client-access-failed{grid-column:1/-1;grid-row:1/-1;align-content:center;min-height:420px}
 html[data-theme] #butler #butlerSessions .butler-sessions-failed button[data-butler-retry]{display:inline-flex;align-items:center;width:auto;min-height:30px;padding:0 12px!important;border:1px solid var(--line)!important;border-radius:9px!important;background:transparent!important;color:var(--text)!important;font-size:12.5px}
 html[data-theme] #butler #butlerSessions .butler-sessions-failed button[data-butler-retry]:hover{background:var(--surface-2)!important}
+
+/* B3-r1：管家页的隔离测试模式里，测试横幅是 body 网格的第一行，不需要再让出标题栏 */
+body.butler-open.isolated-test > #testEnvironmentBanner { top: 0; }
+html[data-desktop-frame="custom"] body.butler-open.isolated-test > #testEnvironmentBanner { top: 0; }

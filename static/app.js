@@ -246,7 +246,7 @@ function switchPage(name){
   /* 首页由 home-studio.js 在切入时自行刷新 */
   if(name==='map')loadMap();
   if(name==='butler')window.loadButler?.();
-  if(name==='memory'){pageLoad=withPageFeedback('memory','正在读取整理建议…',()=>loadMemoryHubBounded());if($('#organizeWikiRecords')?.open){mountWikiHub('memory');loadKnowledgeWiki()}}
+  if(name==='memory'){pageLoad=withPageFeedback('memory','正在读取整理建议…',()=>loadMemoryHubBounded());window.jieduOrganizeRules?.load?.();if($('#organizeWikiRecords')?.open){mountWikiHub('memory');loadKnowledgeWiki()}}
   if(name==='wiki'){mountWikiHub('wiki');pageLoad=loadKnowledgeWiki()}
   if(name==='archives')pageLoad=loadArchivesHub();
   if(name==='files')pageLoad=withPageFeedback('files','正在读取知识资料…',()=>loadFiles());
@@ -417,6 +417,31 @@ async function openKnowledgeObject(id,node,cursor=null,history=[]){
     host.innerHTML=errorState('所选资料读取失败',error);host.querySelector('[data-async-retry]')?.addEventListener('click',()=>openKnowledgeObject(id,node));
   }finally{if(sequence===knowledgeReadSequence)host.setAttribute('aria-busy','false')}
 }
+/* Phase 3：正式 Markdown 文档顶部的实体信息条（已有更新版本 / 别名 / 关联 / 历史版本）。
+   数据来自已缓存的百科索引；索引还没读过就安静地读一次，读到后再补上，没有数据不占高度。 */
+function injectKnowledgeReaderMeta(path,sequence){
+  if(typeof knowledgeReaderMetaHtml!=='function'||typeof knowledgeMdPath!=='function'||!knowledgeMdPath(path))return;
+  const paint=()=>{if(sequence!==knowledgeReadSequence)return;const reader=$('#reader');if(!reader||reader.querySelector('.kn-reader-meta'))return;
+    const html=knowledgeReaderMetaHtml(path);if(!html)return;const head=reader.querySelector(':scope>.reader-head');
+    if(head)head.insertAdjacentHTML('afterend',html);else reader.insertAdjacentHTML('afterbegin',html);
+    bindKnowledgeReaderMeta(reader.querySelector('.kn-reader-meta'))};
+  if(typeof wikiIndexPages==='function'&&wikiIndexPages())paint();else if(typeof ensureWikiIndex==='function')ensureWikiIndex().then(paint);
+}
+/* 在「知识」主阅读器里打开某个知识页（排版好的全文），找不到对应条目时退回原文弹窗 */
+let knowledgeOpenSequence=0;
+async function openKnowledgeInReader(path){
+  const clean=String(path||'').replace(/\\/g,'/'),seq=++knowledgeOpenSequence;
+  const find=()=>(knowledgeObjectState?.items||[]).find(x=>String(x.logical_path||'').replace(/\\/g,'/')===clean);
+  if(activePage!=='files')switchPage('files');
+  let item=find();
+  for(let i=0;!item&&i<40&&(!knowledgeObjectState||knowledgeObjectState._snapshot);i++){await new Promise(r=>setTimeout(r,100));if(seq!==knowledgeOpenSequence||activePage!=='files')return;item=find()}
+  if(seq!==knowledgeOpenSequence||activePage!=='files')return;
+  if(!item){openRetrievedSource(path,null,null,[],{kind:'knowledge'});return}
+  const row=[...document.querySelectorAll('[data-object-id]')].find(n=>n.dataset.objectId===item.entry_id)||null;
+  row?.scrollIntoView({block:'nearest'});
+  openKnowledgeObject(item.entry_id,row);
+  if(matchMedia('(max-width: 980px)').matches)$('#reader')?.scrollIntoView({behavior:'smooth',block:'start'});
+}
 function renderKnowledgeObject(d,id,node,cursor,history,sequence){
     if(d.registration_only||d.policy==='pending'){
       $('#reader').innerHTML='<div class="reader-head"><h2>'+esc(d.title||'来源登记')+'</h2></div><p>仅登记了来源，原件尚未保存到知识库，因此暂时不能在这里阅读。</p><p>原件仍在原文件夹；重新扫描并选择“普通收件箱”后才能保存和阅读。</p><button id="savePendingSource" class="primary">选择保存方式</button>';
@@ -433,6 +458,7 @@ function renderKnowledgeObject(d,id,node,cursor,history,sequence){
        '<div class="empty compact"><span>'+ (d.binary?'原件已保存':'等待确认')+'</span><p>这个原文件不是纯文字，可以点上面打开识别出的文字。</p></div>')+
       '<details><summary>来源与版本</summary><p>正文按来源字节位置续读，每页最多 64 KiB，对象读取上限 64 MiB。</p><p>'+esc(d.encoding||'')+' · 字节 '+d.offset+'–'+(d.offset+d.returned_bytes)+' / '+d.total_bytes+'</p><p>'+esc(d.source_sha256||d.sha256||'按文件身份与更新时间识别版本')+'</p><p>'+esc(d.version||'')+'</p></details>';
     $('#copyObjectPath').onclick=()=>copyText(d.logical_path||'');
+    injectKnowledgeReaderMeta(d.logical_path,sequence);
     if(conversion?.metadata?.automatic_ocr){
       $('#reader').insertAdjacentHTML('afterbegin','<p class="knowledge-source-safety" role="note">'+esc(conversion.metadata.warning)+'</p>');
     }
@@ -1680,7 +1706,7 @@ function loadMemoryCandidates(options={}){return onceOrganize('candidates',async
   /* B2-r4：首屏不再是光秃秃的「— 条待核对」——有上次的数量就先显示它（标记正在核对），列表先放贴合建议卡片的骨架 */
   const list=$('#pendingMemoryList'),count=$('#pendingMemoryCount');
   if(list&&!list.children.length){list.innerHTML=skeletonList(3,{label:'正在读取整理建议…',variant:'is-cards'});const snap=firstFrameRead('memory.pending');if(count&&!count.textContent.trim()&&snap&&Number.isFinite(Number(snap.pending))){count.textContent=String(snap.pending);count.classList.add('is-stale');patchText($('#suggestionCountNote'),'上次看到的数量，正在核对最新…')}}
-  let rows;try{rows=await organizeRead('/api/memory/candidates',epoch)}catch(error){if(list?.querySelector('[data-skeleton]')&&error?.name!=='AbortError')list.innerHTML='<div class="empty compact" role="status"><span>整理建议暂时读不到</span><p>已经保存的知识不受影响，稍后点页面上方的「重试」再看。</p></div>';
+  let rows;try{rows=await organizeRead('/api/memory/candidates',epoch);if(!Array.isArray(rows))throw Object.assign(Error('整理建议的返回格式不对'),{status:502})}catch(error){if(list?.querySelector('[data-skeleton]')&&error?.name!=='AbortError')list.innerHTML='<div class="empty compact" role="status"><span>整理建议暂时读不到</span><p>已经保存的知识不受影响，稍后点页面上方的「重试」再看。</p></div>';
     /* B2-r4：首次读取失败时数量位不再一直呼吸：没有快照就写明确占位，有快照就保留旧数并说明 */
     if(error?.name!=='AbortError'&&count){if(!count.textContent.trim()){count.textContent='–';count.classList.add('is-failed');patchText($('#suggestionCountNote'),'数量暂时读不到，稍后重试')}else if(count.classList.contains('is-stale'))patchText($('#suggestionCountNote'),'这是上次看到的数量，最新数量暂时读不到')}
     throw error}
