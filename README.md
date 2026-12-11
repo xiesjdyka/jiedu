@@ -4,7 +4,7 @@
 
 > 铁打的个人知识工作台，流水的大模型大脑。不管你换窗口、换模型还是换客户端，你的长期背景、项目状态与原始证据永远留在自己电脑里，随时交给下一个 AI 无缝接续。
 
-当前版本：**`v1.2.23`**　|　平台：**Windows x64（无边框一体化桌面端）**　|　协议：**MIT**　|　底层：**本地纯 Markdown + 离线向量检索 & OCR**
+当前版本：**`v1.2.24`**　|　平台：**Windows x64（无边框一体化桌面端）**　|　协议：**MIT**　|　底层：**本地纯 Markdown + 离线向量检索 & OCR**
 
 [下载与安装](#下载与安装) · [三层网状记忆](#核心机制三层网状记忆如何协同) · [支持哪些 AI](#支持哪些-ai-客户端) · [系统架构](docs/architecture.md) · [设计哲学](docs/design-philosophy.md) · [全历史演进编年史](CHANGELOG.md)
 
@@ -110,10 +110,10 @@ flowchart LR
 
 ## 下载与安装
 
-当前最新版为 **`v1.2.23`**，包含全新 Windows 10/11 无边框一体化桌面外壳（`界渡.exe`）与最新程序包，**新用户直接下载最新完整安装器即可，无需从旧版本逐级升级**：
+当前最新程序版本为 **`v1.2.24`**（轻量程序热更，保留 `v1.2.23` 无边框一体化桌面外壳）。**新用户**请先下载 `v1.2.23` 完整安装器完成安装，再在应用内检查更新至 `v1.2.24`；已安装用户直接在设置中检查更新即可：
 
-- **推荐入口（始终指向最新正式版）**：[前往 GitHub Releases 最新版下载 `setup.exe`](https://github.com/xiesjdyka/jiedu/releases/latest)
-- **当前版本直达**：[v1.2.23 发布页与更新说明](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.23)　|　[本次变化详情](docs/changes-1.2.23.md)
+- **新用户完整安装器**：[下载 `v1.2.23` 完整安装器 (`setup.exe`)](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.23)
+- **当前最新版本直达**：[v1.2.24 发布页与更新说明](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.24)　|　[本次变化详情](docs/changes-1.2.24.md)
 
 > **注意**：普通用户请下载发布页里的 **`Jiedu-*-windows-x64-setup.exe`**。仓库顶部绿色按钮里的 `Download ZIP` 是源代码，不是可直接安装运行的成品软件。
 
