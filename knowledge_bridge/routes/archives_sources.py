@@ -84,6 +84,70 @@ def api_local_sources_status(request:Request,refresh:int=0):
     )
 
 
+def api_local_sources_retry(source_id: str, request: Request, payload: dict | None = Body(default=None)):
+    from .. import web as w
+    w._same_origin(request); w._owner(request, refresh=True)
+    registry, permissions = w._client_services(request)
+    manager = w._protection_manager(request)
+    ws_key = str(registry.context.root.resolve())
+    sid = str(source_id or "").strip().casefold()
+
+    def _fresh_source(target_id: str):
+        w._invalidate_status_caches()
+        snap = w._build_local_sources_status_snapshot(registry, permissions, manager, ws_key, force_refresh=True)
+        for item in snap.get("sources") or []:
+            if str(item.get("id") or "").casefold() == target_id:
+                return item
+        return None
+
+    try:
+        if sid == "hermes":
+            from ..hermes_session_adapter import summary_status as hermes_summary, sync_once as hermes_sync_once
+            cur = hermes_summary()
+            if cur.get("paused") or cur.get("status") == "paused":
+                return {"ok": False, "supported": True, "source_id": sid, "reason": "paused",
+                        "message": "Hermes 采集已暂停，请先恢复后再重试", "source": _fresh_source(sid)}
+            result = hermes_sync_once()
+            source_view = _fresh_source(sid)
+            if result.get("status") == "paused":
+                return {"ok": False, "supported": True, "source_id": sid, "reason": "paused",
+                        "message": "Hermes 采集或全局原始归档已暂停", "source": source_view}
+            ok = result.get("status") != "error" and not result.get("last_error")
+            return {"ok": ok, "supported": True, "source_id": sid,
+                    "reason": "retried" if ok else "sync_error",
+                    "error": result.get("last_error"),
+                    "source": source_view}
+        if sid == "codex":
+            from ..codex_source_adapter import CodexSourceAdapter
+            adapter = CodexSourceAdapter()
+            if not adapter.status().get("enabled"):
+                return {"ok": False, "supported": True, "source_id": sid, "reason": "not_enabled",
+                        "message": "Codex 采集未启用或已暂停", "source": _fresh_source(sid)}
+            adapter.sync(manual=True)
+            source_view = _fresh_source(sid)
+            err = (source_view or {}).get("last_error")
+            return {"ok": not bool(err), "supported": True, "source_id": sid,
+                    "reason": "retried" if not err else "sync_error",
+                    "error": err, "source": source_view}
+        if sid in {"dsh", "claude", "cursor", "antigravity", "workbuddy", "opencode", "zcode", "kimi"}:
+            collector = w._local_chat_collector(sid)
+            cur = collector.status()
+            if not cur.get("enabled"):
+                return {"ok": False, "supported": True, "source_id": sid, "reason": "not_enabled",
+                        "message": f"{sid} 采集未启用或已暂停", "source": _fresh_source(sid)}
+            collector.sync()
+            source_view = _fresh_source(sid)
+            err = (source_view or {}).get("last_error")
+            return {"ok": not bool(err), "supported": True, "source_id": sid,
+                    "reason": "retried" if not err else "sync_error",
+                    "error": err, "source": source_view}
+        return {"ok": False, "supported": False, "source_id": sid, "reason": "unsupported_retry",
+                "message": "该来源暂不支持手动触发同步重试", "source": _fresh_source(sid)}
+    except (OSError, ValueError, sqlite3.Error, PermissionError) as exc:
+        return {"ok": False, "supported": True, "source_id": sid, "reason": "sync_failed",
+                "error": str(exc), "source": _fresh_source(sid)}
+
+
 def _local_chat_collector(source: str, profile_id: str | None = None):
     if source in {"antigravity", "workbuddy", "opencode", "zcode", "kimi"}:
         from ..four_local_collectors import LocalCompletedCollector
@@ -318,6 +382,7 @@ def register(w):
     w.app.post('/api/original-archives/refresh')(api_original_archives_refresh)
     w.app.post('/api/original-archives/{session_id}/state')(api_original_archive_state)
     w.app.get('/api/local-sources/status')(api_local_sources_status)
+    w.app.post('/api/local-sources/{source_id}/retry')(api_local_sources_retry)
     w.app.get('/api/local-chat-collectors/{source}/status')(api_local_chat_collector_status)
     w.app.get('/api/local-chat-collectors/{source}/discover')(api_local_chat_collector_discover)
     w.app.get('/api/local-chat-collectors/{source}/conversations')(api_local_chat_conversations)
@@ -350,6 +415,7 @@ def register(w):
         ("api_original_archive_state", api_original_archive_state),
         ("_build_local_sources_status_snapshot", _build_local_sources_status_snapshot),
         ("api_local_sources_status", api_local_sources_status),
+        ("api_local_sources_retry", api_local_sources_retry),
         ("_local_chat_collector", _local_chat_collector),
         ("LocalChatCollectorConfig", LocalChatCollectorConfig),
         ("api_local_chat_collector_status", api_local_chat_collector_status),

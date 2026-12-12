@@ -230,10 +230,20 @@ def _accept_row(row,state,db_path):
     changed=previous is None or previous['fingerprint']!=fingerprint
     message_id=(base_id if previous is None else base_id+'~revision-'+fingerprint[:20]) if changed else previous['message_id']
     if changed:
-        session_start(sid,'hermes',row['source'] or 'hermes',memory_mode='full')
+        raw_channel=str(row['source'] or '').strip() if 'source' in row.keys() else ''
+        session_source='hermes'
+        try:
+            existing_session=session_status(sid)
+            if existing_session.get('client_id')=='hermes' and existing_session.get('source'):
+                session_source=existing_session['source']
+        except ValueError:
+            pass
+        session_start(sid,'hermes',session_source,memory_mode='full')
         provenance={'adapter':'hermes_sqlite_readonly','hermes_row_id':row['id'],
             'hermes_session_id':row['session_id'],'source_db':str(db_path),'source_message_id':key,
             'base_message_id':base_id,'source_version':fingerprint,'source_role':row['role'],'source_display_kind':display_kind,'display_semantics':semantic_kind,'knowledge_eligible':semantic_kind=='authored'}
+        if raw_channel:
+            provenance['hermes_source_channel']=raw_channel
         for field in ('source_channel','source_recipient'):
             if field in row.keys() and row[field] is not None:provenance[field]=row[field]
         if previous:provenance['supersedes_message_id']=previous['message_id']
@@ -273,12 +283,15 @@ def history_control(action,db_path=None,*,owner_confirmed=False,validate_before_
         elif history['status']!='complete':history.update(status='running',last_error=None)
         _save(state);return dict(history)
 
+def _is_os_permission_error(exc:BaseException)->bool:
+    return isinstance(exc,PermissionError) and (getattr(exc,'errno',None) is not None or getattr(exc,'winerror',None) is not None)
+
 def _history_step(state,db_path,*,batch_size=50):
     history=state.get('history')
-    if not history or history.get('status')!='running':return
+    if not history or history.get('status')!='running':return 0
     if history.get('db_path')!=str(Path(db_path).resolve()):
-        history.update(status='error',last_error='来源数据库位置发生变化，请核对原历史任务');_save(state);return
-    began=time.monotonic();processed_this_batch=0;cursor=int(history['cursor']);upper=int(history['upper_id'])
+        history.update(status='error',last_error='来源数据库位置发生变化，请核对原历史任务');_save(state);return 0
+    began=time.monotonic();processed_this_batch=0;cursor=int(history['cursor']);upper=int(history['upper_id']);history_row_failed=0
     try:
         with closing(_connect(db_path)) as db:
             db.row_factory=sqlite3.Row
@@ -297,17 +310,28 @@ def _history_step(state,db_path,*,batch_size=50):
             if row['linked_session_id'] is None:history['orphan_rows']=history.get('orphan_rows',0)+1
             elif row['session_id'] in excluded:history['excluded_rows']+=1
             else:
-                accepted=_accept_row(row,state,db_path);history['accepted_rows']+=int(accepted)
-                if row['role'] not in {'user','assistant'} or not row['active'] or _display_semantics(row)[0] is None or not (row['content'] or _refs(row)):history['ignored_rows']=history.get('ignored_rows',0)+1
-                if row['role'] in {'user','assistant'} and row['active'] and _display_semantics(row)[0] is not None and (row['content'] or _refs(row)):
-                    update_session_metadata('hermes:'+row['session_id'],session_title=row['source_title'])
+                try:
+                    accepted=_accept_row(row,state,db_path);history['accepted_rows']+=int(accepted)
+                    if row['role'] not in {'user','assistant'} or not row['active'] or _display_semantics(row)[0] is None or not (row['content'] or _refs(row)):history['ignored_rows']=history.get('ignored_rows',0)+1
+                    if row['role'] in {'user','assistant'} and row['active'] and _display_semantics(row)[0] is not None and (row['content'] or _refs(row)):
+                        update_session_metadata('hermes:'+row['session_id'],session_title=row['source_title'])
+                except (ValueError,TypeError,KeyError,PermissionError) as row_error:
+                    if _is_os_permission_error(row_error):raise
+                    history_row_failed+=1
+                    history['failed_rows']=int(history.get('failed_rows',0))+1
+                    history['last_row_error']=f'{type(row_error).__name__}: {row_error}'
+                    state['last_row_error']=history['last_row_error']
+                    state['last_failed_row_id']=row['id']
+                    state['last_stage']='history_ingest'
             history['cursor']=row['id'];history['processed_rows']+=1;processed_this_batch+=1;history['last_checked_at']=_now()
             _save(state)  # Append + observation + projection intent before each durable history position.
         if not rows or history['cursor']>=upper:
             history.update(status='complete',cursor=upper,completed_at=_now(),last_error=None,missing_rows=max(0,history['source_rows_at_start']-history['processed_rows']))
         _save(state)
+        return history_row_failed
     except Exception as error:
         history.update(status='error',last_error=str(error));_save(state)
+        return history_row_failed
 
 def is_active_or_configured(db_path=None) -> bool:
     """Return True if Hermes collection is currently active/enabled or would auto-start on a readable local DB."""
@@ -354,6 +378,7 @@ def configure_pause(paused: bool, *, owner_confirmed: bool = False) -> dict:
 
 
 def sync_once(db_path=None):
+    global _worker_error
     db_path=Path(db_path) if db_path is not None else selected_db_path()
     with _lock:
         existing=_load()
@@ -369,8 +394,10 @@ def sync_once(db_path=None):
         if state.get('auto_history_pending') and state.get('history') is None:
             _start_pending_history(state,db_path)
             _save(state)
+        stage='seed_observations'
         try:
             _seed_observations(state,db_path)
+            stage='read_db'
             with closing(_connect(db_path)) as db:
                 db.row_factory=sqlite3.Row
                 session_columns={row[1] for row in db.execute("pragma table_info(sessions)")}
@@ -398,28 +425,52 @@ def sync_once(db_path=None):
                 keys=sorted(state.get('observations',{}),key=int);start=state.get('recheck_next',0)%max(1,len(keys))
                 selected=(keys[start:]+keys[:start])[:20]
                 rechecks=db.execute(query+'where m.id in ('+','.join('?' for _ in selected)+')',selected).fetchall() if selected else []
-            new_count=0;excluded_count=0
+            stage='live_ingest'
+            new_count=0;excluded_count=0;row_failed=0
             for row in sorted(rows,key=lambda item:item['id']):
                 if row['session_id'] in excluded:
                     cursor=max(cursor,row['id']);excluded_count+=1;continue
-                new_count+=int(_accept_row(row,state,db_path))
+                try:
+                    new_count+=int(_accept_row(row,state,db_path))
+                except (ValueError,TypeError,KeyError,PermissionError) as row_exc:
+                    if _is_os_permission_error(row_exc):raise
+                    row_failed+=1
+                    state['failed_rows']=int(state.get('failed_rows',0))+1
+                    state['last_row_error']=f'{type(row_exc).__name__}: {row_exc}'
+                    state['last_failed_row_id']=row['id']
+                    state['last_stage']='live_ingest'
                 cursor=max(cursor,row["id"])
             state['excluded_messages']=int(state.get('excluded_messages',0))+excluded_count
             state.update(cursor=cursor,last_live_sync=_now(),synced_messages=int(state.get('synced_messages',0))+new_count)
             _save(state)  # Old-history work must never hold the new-message checkpoint.
+            stage='recheck'
             rechecked=0;revisions=0;began=time.monotonic();lookup={str(row['id']):row for row in rechecks}
             for key in selected:
                 if rechecked and time.monotonic()-began>=.5:break
                 row=lookup.get(key)
-                if row is not None and row['session_id'] not in excluded:revisions+=int(_accept_row(row,state,db_path))
+                if row is not None and row['session_id'] not in excluded:
+                    try:
+                        revisions+=int(_accept_row(row,state,db_path))
+                    except (ValueError,TypeError,KeyError,PermissionError) as row_exc:
+                        if _is_os_permission_error(row_exc):raise
+                        row_failed+=1
+                        state['failed_rows']=int(state.get('failed_rows',0))+1
+                        state['last_row_error']=f'{type(row_exc).__name__}: {row_exc}'
+                        state['last_failed_row_id']=row['id']
+                        state['last_stage']='recheck'
                 rechecked+=1
             state['recheck_next']=(start+rechecked)%max(1,len(keys))
             state['synced_messages']+=revisions
             _save(state)  # Persist projection intents before rendering; crash-safe retry.
-            _history_step(state,db_path)
+            stage='history'
+            history_failed=int(_history_step(state,db_path) or 0)
+            stage='projection'
             _flush_projection(state)
+            if not row_failed and not history_failed and (state.get('history') or {}).get('status')!='error':
+                state['last_stage']='idle'
             state.update({"status":"running" if new_count or revisions else "watching","last_sync":_now(),"last_error":None})
-        except Exception as exc:state.update({"status":"error","last_error":str(exc),"last_sync":_now()})
+            _worker_error=None
+        except Exception as exc:state.update({"status":"error","last_error":str(exc),"last_stage":stage,"last_sync":_now()})
         _save(state);return state
 def status():
     state=_load();sessions=[session_status(x["session_id"]) for x in list_sessions("hermes") if x.get("memory_mode")=="full" and x.get("user_message_count",0)+x.get("assistant_message_count",0)>0]
@@ -454,7 +505,9 @@ def summary_status():
     """Status without observations, source fingerprints or session-body reconstruction."""
     state=_load()
     is_paused=bool(state.get("paused")) or state.get("status")=="paused"
-    result={k:state.get(k) for k in ['cursor','status','db_path','last_error','last_sync','last_live_sync','synced_messages','history']}
+    result={k:state.get(k) for k in ['cursor','status','db_path','last_error','last_sync','last_live_sync','synced_messages','history','last_stage','last_row_error','last_failed_row_id']}
+    result['failed_rows']=int(state.get('failed_rows') or 0)
+    result['excluded_messages']=int(state.get('excluded_messages') or 0)
     result['paused']=bool(state.get('paused'))
     if is_paused:
         result['status']='paused'

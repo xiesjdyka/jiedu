@@ -121,6 +121,16 @@ def status():
         'source_issues': sqlite.get('issues', []),
         'last_error': codex.get('last_error') or sqlite.get('last_error') or
                       ('本机 SQLite 来源格式或读取状态需复核' if sqlite.get('issues') else None),
+        'diagnostics': {
+            'stage': 'error' if (codex.get('last_error') or sqlite.get('last_error')) else
+                     'paused' if codex.get('archive_policy') == 'paused' else
+                     (history.get('status') or 'idle'),
+            'cursor': codex.get('discovered_fragment_count') or 0,
+            'skipped_rows': int(counts.get('excluded', 0) or 0) + sum(int((item.get('history') or {}).get('excluded') or 0) for item in sqlite['sources']),
+            'failed_rows': int(counts.get('failed', 0) or 0) + int(counts.get('source_missing', 0) or 0) + sum(1 for item in sqlite['sources'] if item.get('last_error')),
+            'needs_review': int(codex.get('needs_review_event_count') or 0),
+            'retry_supported': True,
+        },
     }
 
     hermes = hermes_status()
@@ -156,6 +166,21 @@ def status():
                  'last_message_at': hermes.get('last_live_sync'),
                  'saved_messages': hermes.get('synced_messages') or 0},
         'last_error': hermes.get('last_error') or ('采集器数据库与当前探测路径不一致' if not worker_matches else None),
+        'diagnostics': {
+            'stage': ('paused' if hermes.get('status') == 'paused' else
+                      (hermes.get('last_stage') if hermes.get('last_stage') not in (None, '', 'idle') else 'error')
+                      if (hermes.get('status') == 'error' or hermes.get('last_error') or not worker_matches) else
+                      (hermes.get('last_stage') or hermes.get('status') or 'unknown')),
+            'cursor': hermes.get('cursor'),
+            'history_cursor': hh.get('cursor'),
+            'history_upper_id': hh.get('upper_id'),
+            'skipped_rows': int(hermes.get('excluded_messages') or 0) + int(hh.get('excluded_rows') or 0) + int(hh.get('ignored_rows') or 0) + int(hh.get('orphan_rows') or 0),
+            'failed_rows': int(hermes.get('failed_rows') or 0) + int(hh.get('failed_rows') or 0),
+            'pending_projections': int(hermes.get('pending_projection_count') or 0),
+            'last_row_error': hermes.get('last_row_error') or hh.get('last_row_error'),
+            'last_failed_row_id': hermes.get('last_failed_row_id'),
+            'retry_supported': True,
+        },
     }
 
     leveldb, blob = default_cache_paths()
@@ -180,6 +205,13 @@ def status():
         'live': {'status': doubao.get('status'), 'last_message_at': doubao.get('last_sync_at'),
                  'saved_messages': doubao.get('total_archived_message_count')},
         'last_error': doubao.get('last_error'),
+        'diagnostics': {
+            'stage': str(doubao.get('status') or 'unknown'),
+            'cursor': None,
+            'skipped_rows': 0,
+            'failed_rows': 1 if doubao.get('last_error') else 0,
+            'retry_supported': False,
+        },
     }
 
     try:
@@ -222,6 +254,13 @@ def status():
                  'saved_messages': (ds.get('history') or {}).get('archived_messages')},
         'last_error': dsh_error,
         'history_coverage': '仅获准的本机现存 DSH 会话；总量随来源增长',
+        'diagnostics': {
+            'stage': 'error' if dsh_error else 'paused' if (dsh_participating and not ds.get('enabled')) else 'watching' if ds.get('enabled') else 'not_started',
+            'cursor': sum(sid in dsh_cursors for sid in dsh_selected),
+            'skipped_rows': 0,
+            'failed_rows': sum(bool(row.get('last_error')) for row in dsh_cursors.values()),
+            'retry_supported': True,
+        },
     }
 
     try:
@@ -260,6 +299,13 @@ def status():
                  'saved_messages': (cs.get('history') or {}).get('archived_messages')},
         'last_error': claude_error,
         'history_coverage': '仅本机当前可读缓存；不能证明云端或已清理历史完整',
+        'diagnostics': {
+            'stage': 'error' if claude_error else 'paused' if (claude_participating and not cs.get('enabled')) else 'watching' if cs.get('enabled') else 'not_started',
+            'cursor': sum((row.get('checked_messages') or 0) for row in claude_sessions.values()),
+            'skipped_rows': 0,
+            'failed_rows': int(claude_errors or 0),
+            'retry_supported': True,
+        },
     }
     cursor_state = CursorSourceAdapter(adapter.context).status()
     cursor_participating = bool(cursor_state.get('ever_configured'))
@@ -290,6 +336,13 @@ def status():
                  'saved_messages': (cursor_state.get('history') or {}).get('archived_messages')},
         'last_error': cursor_error,
         'history_coverage': cursor_state.get('history_coverage'),
+        'diagnostics': {
+            'stage': 'error' if cursor_error else 'paused' if (cursor_participating and not cursor_state.get('enabled')) else 'watching' if cursor_state.get('enabled') else 'not_started',
+            'cursor': len(cursor_sessions),
+            'skipped_rows': int(cursor_gap or 0),
+            'failed_rows': sum(bool(row.get('last_error')) for row in cursor_sessions.values()),
+            'retry_supported': True,
+        },
     }
     four_sources=[]
     for kind,label in SOURCES.items():
@@ -323,7 +376,14 @@ def status():
                     'paused' if not current.get('enabled') else
                     'watching' if _recent(current.get('last_sync_at')) else 'stale',
                     'saved_messages':(current.get('history') or {}).get('archived_messages')},
-            'last_error':error,'history_coverage':current.get('history_coverage')})
+            'last_error':error,'history_coverage':current.get('history_coverage'),
+            'diagnostics':{
+                'stage':'error' if error else 'paused' if (participating and not current.get('enabled')) else 'watching' if current.get('enabled') else 'not_started',
+                'cursor':checked,
+                'skipped_rows':int(unverified or 0)+int(gap or 0),
+                'failed_rows':sum(bool((sessions.get(sid) or {}).get('last_error')) for sid in selected),
+                'retry_supported':True,
+            }})
     all_sources = [codex_source, hermes_source, dsh_source, claude_source, cursor_source,
                    *four_sources, doubao_source]
     from .source_adapters import compute_unified_status

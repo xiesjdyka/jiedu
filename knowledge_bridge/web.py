@@ -585,7 +585,7 @@ async def workspace_boundary(request:Request,call_next):
         if path.startswith(('/api/wiki','/api/memory/candidates','/api/memory/writer','/api/memory/projects','/api/protection','/api/client-access')):
             _WIKI_SNAPSHOT.invalidate()
     if (path.startswith("/api/protection") or path.startswith("/api/client-access") or
-        path.startswith("/api/local-ai") or path.startswith("/api/memory") or path.startswith('/api/wiki') or
+        path.startswith("/api/local-ai") or path.startswith("/api/local-sources") or path.startswith("/api/memory") or path.startswith('/api/wiki') or
         path.startswith("/api/session") or path.startswith("/api/original-archives") or path.startswith('/api/codex-archive') or path.startswith('/api/hermes-archive') or
         path.startswith('/api/butler') or update_path or path.startswith("/api/knowledge-objects") or path.startswith('/api/search') or path.startswith('/api/document')):
         response.headers["Cache-Control"]="no-store, max-age=0"
