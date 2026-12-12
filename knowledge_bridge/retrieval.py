@@ -2,7 +2,8 @@
 import json
 import time
 from pathlib import Path
-from .search_scopes import search_scope
+from .passage_search import file_version, matches_path, project_prefixes
+from .search_scopes import EXCLUDED_PARTS, search_scope
 from .workspace import active_workspace
 
 MODES={'keyword','vector','hybrid'}
@@ -10,6 +11,25 @@ SCOPES={'formal','evidence','inbox','workspace'}
 FORMAL_PREFIXES=('00_系统/','01_当前状态/','02_项目/','03_知识/')
 
 MODEL_READY_WAIT_SECONDS = 5.0
+
+def _latest_replacement(entities, source, folder, prefixes):
+    """Return the final edge only for a complete, in-scope, acyclic chain."""
+    seen = {source['path']}
+    edge = source['superseded_by']
+    while edge:
+        target = edge['path']
+        if target in seen or not matches_path(target, folder, prefixes):
+            return None
+        if any(part.casefold() in EXCLUDED_PARTS for part in Path(target).parts[:-1]):
+            return None
+        doc = entities.documents.get(target)
+        if not doc:
+            return None
+        if not doc['superseded_by']:
+            return edge
+        seen.add(target)
+        edge = doc['superseded_by']
+
 
 def query_model_status(core):
     """Wake on actual search; bounded cold-start wait, never on status polling."""
@@ -83,9 +103,12 @@ class RetrievalService:
                             model_state=core.local_model_status();reason='本地向量模型加载或检索失败，已回退段落检索'
         result=search_scope(query,scope,limit,self.context,candidate_budget=candidate_budget,excerpt_budget=excerpt_budget,folder=folder,project=project,source_type=source_type,vector_hits=vector,requested_mode=mode,entities=entities)
         routing=entities.expand_routing(project=project,query=query) if scope=='formal' else {'matched_entity':None,'expanded_aliases':[],'expanded_paths':[],'one_hop_paths':[]}
-        entity=(entities.resolve(name=project) if project else None) or entities.mentioned(query)
+        project_entity=entities.resolve(name=project) if project else None
+        entity=project_entity or entities.mentioned(query)
         if scope=='formal' and entity:result['entity_context']=entities.public(entity)
-        from .passage_search import file_version
+        prefixes=project_prefixes(project,project_entity,routing)
+        folder=folder.replace('\\','/').strip('/') if folder else None
+        remaining=excerpt_budget
         superseded_redirects=[]
         pinned_rows=[]
         pinned_paths=set()
@@ -101,24 +124,32 @@ class RetrievalService:
                 row['superseded_by']=doc_info['superseded_by']
                 row['canonical_redirect']=False
                 row['related']=doc_info['related']
-                sup=doc_info.get('superseded_by')
-                if sup and sup.get('path') and sup['path']!=src_path:
+                if doc_info.get('superseded_by'):
+                    row['temporal_status']='historical_explicit'
+                    sup=_latest_replacement(entities,doc_info,folder,prefixes)
+                    if not sup:continue
                     target_p=sup['path']
-                    superseded_redirects.append({'from_path':src_path,'to_path':target_p,'title':sup.get('title'),'reason':sup.get('reason')})
-                    if target_p not in pinned_paths:
+                    if remaining and target_p not in pinned_paths:
                         abs_target=(self.context.root/target_p).resolve()
                         if self.context.root.resolve() in abs_target.parents and abs_target.is_file():
                             try:
                                 st=abs_target.stat()
                                 target_ver=file_version(st)
                                 raw_bytes=abs_target.read_bytes()
-                                raw_target=raw_bytes.decode('utf-8-sig',errors='replace')
-                                _,target_body=parse_frontmatter(raw_target)
+                                if file_version(abs_target.stat())!=target_ver:continue
+                                raw_target=raw_bytes.decode('utf-8-sig')
+                                meta,target_body=parse_frontmatter(raw_target)
+                                if meta.get('superseded_by') or meta.get('被取代'):continue
+                                kind='derived_document' if meta.get('jiedu_derived')=='true' else 'vault_document'
+                                if source_type and source_type!=kind and not (source_type=='formal_core' and target_p.startswith('00_系统/')):continue
                                 clean_body=target_body.strip()
-                                excerpt=clean_body[:1200]
+                                excerpt=clean_body[:min(1200,remaining)]
+                                if not excerpt:continue
                                 target_doc=entities.document_info(target_p)
                                 target_ent=entities.resolve(path=target_p)
-                                target_chunk_id=f'p1-{target_ver}-0'
+                                byte_start=len(raw_bytes)-len(target_body.lstrip().encode('utf-8'))
+                                line_start=raw_bytes.count(b'\n',0,byte_start)+1
+                                target_chunk_id=f'p1-{target_ver}-{byte_start}'
                                 import hashlib as _hl
                                 target_sha=_hl.sha256(raw_bytes).hexdigest()
                                 top_score=float(row.get('score') or 1.0)+1.0
@@ -131,7 +162,8 @@ class RetrievalService:
                                     'chunk_id':target_chunk_id,
                                     'version':target_ver,
                                     'sha256':target_sha,
-                                    'position':{'byte_start':0,'byte_end':min(len(raw_bytes),len(excerpt.encode('utf-8'))),'line_start':1,'line_end':max(1,excerpt.count('\n')+1)},
+                                    'position':{'byte_start':byte_start,'byte_end':byte_start+len(excerpt.encode('utf-8')),
+                                                'line_start':line_start,'line_end':line_start+excerpt.count('\n')},
                                     'content':excerpt,
                                     'excerpt':excerpt,
                                     'excerpt_truncated':len(clean_body)>len(excerpt),
@@ -141,9 +173,9 @@ class RetrievalService:
                                     'matched_terms':list(row.get('matched_terms') or []),
                                     'knowledge_layer':Path(target_p).parts[0] if Path(target_p).parts else '03_知识',
                                     'project':target_ent['name'] if target_ent else (Path(target_p).parts[1] if len(Path(target_p).parts)>1 and Path(target_p).parts[0]=='02_项目' else ''),
-                                    'source_type':'vault_document',
+                                    'source_type':kind,
                                     'document_role':target_doc.get('document_role'),
-                                    'temporal_status':'current_authoritative' if target_doc.get('page_role')=='live_state' else 'unspecified',
+                                    'temporal_status':'current_authoritative' if target_doc.get('page_role')=='live_state' and not meta.get('valid_until') else 'unspecified',
                                     'verification':'source_statement',
                                     'support':{'status':'candidate_only','answer_supported':False,'basis':'canonical_redirect_requires_source_read'},
                                     'read':{'source_path':target_p,'chunk_id':target_chunk_id,'page_bytes':8192},
@@ -155,11 +187,21 @@ class RetrievalService:
                                     **({'entity_context':entities.public(target_ent)} if target_ent else {}),
                                 })
                                 pinned_paths.add(target_p)
-                            except OSError:
+                                remaining-=len(excerpt)
+                            except (OSError,UnicodeError):
                                 pass
+                    if target_p in pinned_paths:
+                        superseded_redirects.append({'from_path':src_path,'to_path':target_p,'title':sup.get('title'),'reason':sup.get('reason')})
         if pinned_rows:
             existing_non_dup=[r for r in result.get('results',[]) if r.get('source_path') not in pinned_paths]
-            combined=(pinned_rows+existing_non_dup)[:limit]
+            combined=list(pinned_rows)
+            for item in existing_non_dup:
+                if not remaining or len(combined)>=limit:break
+                if len(item['content'])>remaining:
+                    excerpt=item['content'][:remaining]
+                    item.update(content=excerpt,excerpt=excerpt,excerpt_truncated=True)
+                remaining-=len(item['content'])
+                combined.append(item)
             for idx,item in enumerate(combined,1):
                 item['rank']=idx
             result['results']=combined
