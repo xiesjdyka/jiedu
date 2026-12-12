@@ -114,6 +114,30 @@ class CodexSourceAdapterTests(unittest.TestCase):
         adapter.sync(manual=False)
         self.assertEqual(1, adapter.status()["last_sync_message_count"])
 
+    def test_unicode_separators_survive_incremental_sync_and_replay(self):
+        sid = "unicode-separators"
+        text = "第一段\u2028第二段\u2029第三段\u0085末尾"
+        path = self._source(sid, [_message("m01", "user", text)])
+        self._index([(sid, "分隔符测试")])
+        adapter = self._adapter()
+        self._authorize(adapter, sid)
+        first = adapter.sync(manual=True)
+        self.assertEqual(1, first["saved_messages"], first["sessions"])
+        with path.open("ab") as handle:
+            handle.write(_line(_message("m02", "assistant", "后续回复", phase="final_answer")))
+        second = adapter.sync(manual=True)
+        self.assertEqual(1, second["saved_messages"], second["sessions"])
+        self.assertEqual(path.stat().st_size, second["sessions"][0]["confirmed_offset"])
+        self.assertEqual(0, adapter.sync(manual=True)["saved_messages"])
+
+        session, = adapter.store._registry()["sessions"].values()
+        raw = self.workspace.raw_message_store / f"{session['session_key']}.jsonl"
+        mirror = self.workspace.root / session["relative_path"] / "03_元数据" / "messages.jsonl"
+        for ledger in (raw, mirror):
+            with ledger.open(encoding="utf-8") as stream:
+                rows = [json.loads(line) for line in stream]
+            self.assertEqual([text, "后续回复"], [row["original_text"] for row in rows])
+
     def test_truncate_replace_move_gap_rescan_and_conflict_refusal(self):
         sid = "gap-session"; path = self._source(sid, [_message("m01", "user", "原文"),
                                                       _message("m03", "assistant", "后文", phase="final_answer")])

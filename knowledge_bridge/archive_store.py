@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .workspace import WorkspaceContext, require_active_workspace
-from .durable_state import read_object, write_object, StateCorruptError
+from .durable_state import read_jsonl, read_object, write_object, StateCorruptError
 
 
 ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -671,11 +671,7 @@ class ArchiveStore:
     def _message_rows(self, path: Path) -> list[dict]:
         if not path.is_file():
             return []
-        rows = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                rows.append(json.loads(line))
-        return rows
+        return read_jsonl(path)
 
     @serialized_archive
     def _materialize(self, item: dict, raw_path: Path) -> None:

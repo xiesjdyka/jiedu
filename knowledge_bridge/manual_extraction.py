@@ -3,6 +3,7 @@ import hashlib, json, os, re, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from .core import ROOT
+from .durable_state import read_jsonl
 from .workspace import active_workspace
 from .session_manager import SESSIONS_PATH, ARCHIVE_ROOT, _archive_path
 from .memory_pipeline import MEMORY_TYPES, create_candidate, candidate_source
@@ -36,7 +37,7 @@ def _messages(session_id,archive_root=ARCHIVE_ROOT):
             raise ValueError('会话可见性投影不可用，请稍后重试；原始档案仍保留') from None
     path=_archive_path(session_id,archive_root)
     if not path.exists():return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return read_jsonl(path)
 def _message_key(session_id,message_id):return f"{session_id}\0{message_id}"
 def _session_rows(session_id,item,archive_root):
     def eligible(rows):
