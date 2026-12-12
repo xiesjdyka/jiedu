@@ -1,12 +1,28 @@
 # 界渡全历史真实演进编年史（CHANGELOG）
 
-> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.2.23`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
+> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.2.25`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
 >
 > 第二部分记录的是 `v1.1.0` 首次剥离私人资料开源之前的本地原型孵化期（`2026-07` – `2026-10`），如实标注来源于早期本地构建与开发提交留档，不冒充公开仓库早期提交。
 
 ---
 
-## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.2.23`）
+## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.2.25`）
+
+### 里程碑七：Phase 3 整理准入与可控自动合流、全栈架构瘦身与边界加固（2026-12-11 – 2026-12-12）
+
+#### `v1.2.25` · `2026-12-12 17:53`（程序热更新，保留 `1.2.23` 无边框桌面外壳）
+- **GitHub 核验**：[Release `1.2.25`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.25) · Release [`7e64ed2`](https://github.com/xiesjdyka/jiedu/commit/7e64ed2) · 后端路由拆分 [`75d1504`](https://github.com/xiesjdyka/jiedu/commit/75d1504) · 边界修复 [`1ea3509`](https://github.com/xiesjdyka/jiedu/commit/1ea3509) · 前端归并 [`61499c0`](https://github.com/xiesjdyka/jiedu/commit/61499c0) · [更新说明](docs/changes-1.2.25.md)
+- **后端架构瘦身与路由模块化**：清理确认无引用的历史死文件（根 `knowledge_wiki.py`、`knowledge_bridge/workspace_migration.py` 与 `product_capabilities.json`）；将 3,700+ 行单体 `knowledge_bridge/web.py` 按业务域拆分为 `knowledge_bridge/routes/` 下 8 个子模块（`__init__.py`、`archives_sources.py`、`butler.py`、`client_access.py`、`knowledge_base.py`、`memory.py`、`protection.py`、`wiki.py`），保持全部 260 项路由注册与 422 项顶层导出符号 100% 兼容。
+- **JSONL 与 Markdown 边界安全修复**：新增 `durable_state.read_jsonl` 行迭代读取并收口全仓 JSONL 读取点，彻底修复 `str.splitlines()` 误切 JSON 字符串内 Unicode 行分隔符（`U+0085`/`U+2028`/`U+2029`）的边界缺陷并保留坏行容错；强化 `writer_core.py` 的 ATX 标题与代码围栏边界解析并由 `continuous_organization.py` 统一复用；强化演进历史页、`evolution_log` 与未入索引大文件的自动合流拦截。
+- **前端样式与控件体系大瘦身**：将 20 层分散样式表归并重构为 6 份源码级样式表（`style.css`、`shell.css`、`home.css`、`knowledge.css`、`access.css`、`butler.css`），清零重复 ID 与死规则；拆出独立控件模块 `static/ui-widgets.js` 并彻底退役 `static/pages-studio.js`，修复管家下拉框挂载时序及三处交互盲区样式回归。
+
+#### `v1.2.24` · `2026-12-11 21:50`（程序热更新，保留 `1.2.23` 无边框桌面外壳）
+- **GitHub 核验**：[Release `1.2.24`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.24) · Release [`8bc89bf`](https://github.com/xiesjdyka/jiedu/commit/8bc89bf) · 功能提交 [`21e1f46`](https://github.com/xiesjdyka/jiedu/commit/21e1f46) · [更新说明](docs/changes-1.2.24.md)
+- **Phase 3 整理准入层（24 小时活跃冷却 + 极短空壳过滤）**：读取归档消息尾部真实时间戳原生实施 24 小时活跃会话冷却（可配上限 168 小时），防止正在进行中的活跃对话被抢跑提炼；自动跳过无实质问答的极短子代理空壳，同时完整保留原始对话的搜索与查阅可见性。
+- **低风险局部更新可控自动合流与一键撤销**：新增按工作区隔离的整理规则策略（出厂默认关闭，由用户自主开启），仅对已有项目/知识页的无冲突局部章节补全自动落盘并写入原子前快照；新建、整改、系统核心规则、受保护关键词章节（如人工备注/核心规则/长期画像/红线/禁区/历史）与演进归档均继续严格拦截待人工确认；新增「最近自动更新」时间轴支持查看 Diff 与一键无损撤销（若文件事后被手动修改则自动防覆盖保护），配套 856 行专项测试 `tests/test_phase3_wiki_automation.py`。
+- **知识本体展示深化与浅色模式修复**：补齐实体别名标签、取代历史入口、关联实体直跳与知识阅读器顶部元信息条；彻底修复浅色主题下弹窗、指引与原文吸顶条的对比度故障及 `update-notice.js` 空指针隐患。
+
+---
 
 ### 里程碑六：三层网状记忆成型、全链路预热与无边框一体桌面端（2026-12-10）
 
