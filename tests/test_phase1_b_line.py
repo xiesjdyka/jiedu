@@ -15,7 +15,41 @@ from knowledge_bridge.knowledge_wiki import KnowledgeWiki
 from knowledge_bridge.organizer import Organizer
 from knowledge_bridge.wiki_snapshots import WikiSnapshots
 from knowledge_bridge.workspace import initialize_workspace
-from knowledge_bridge.writer_core import Writer, extract_section, section_hash, sha
+from knowledge_bridge.writer_core import Writer, extract_section, replace_section, section_hash, section_hash_matches, sha
+
+
+class SectionBoundaryTests(unittest.TestCase):
+    def test_preserve_adjacent_headings_and_both_section_hashes(self):
+        prefix = "# 项目\r\n\r\n## 进度\r\n"
+        raw = "旧进度\r\n\r\n"
+        for heading in ("  ## 人工备注", "   # 附录", "##\t备注", "##"):
+            with self.subTest(heading=heading):
+                tail = heading + "\r\n保留这段。\r\n"
+                original = prefix + raw + tail
+                self.assertEqual("旧进度", extract_section(original, "进度"))
+                for body in (raw, raw.strip()):
+                    self.assertTrue(section_hash_matches(original, "进度", sha(body.encode())))
+                self.assertEqual(prefix + "完成\r\n\r\n" + tail, replace_section(original, "进度", "完成"))
+        self.assertEqual("旧进度", extract_section("## 进度\n旧进度\r## 备注\r保留。", "进度"))
+
+    def test_headings_in_fenced_examples_are_not_boundaries(self):
+        for fence in ("~~~~", "````"):
+            with self.subTest(fence=fence):
+                example = f"  {fence}python\n# 注释\n{fence[:3]}\n## 进度\n{fence}\n"
+                original = "## 进度\n" + example + "\n## 备注\n保留。"
+                self.assertEqual(example.strip(), extract_section(original, "进度"))
+                self.assertEqual("## 进度\n完成\n\n## 备注\n保留。", replace_section(original, "进度", "完成"))
+                self.assertEqual(example.strip(), extract_section(replace_section(original, "进度", example), "进度"))
+
+    def test_ambiguous_or_unclosed_sections_are_rejected(self):
+        original = "## 进度\n旧进度\n## 备注\n保留。"
+        for body in ("内容\n  ## 另一节", "    # 标题", "内容\n~~~python\nprint(1)"):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                replace_section(original, "进度", body)
+        with self.assertRaises(ValueError):
+            replace_section(original + "\n  ## 进度\n重复", "进度", "完成")
+        with self.assertRaises(ValueError):
+            replace_section(original, " 备注", "完成")
 
 
 class Phase1BLineTests(unittest.TestCase):

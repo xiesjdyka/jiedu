@@ -1,6 +1,7 @@
 """Server-side validation of completed historical results, never a read grant."""
 import json
 import re
+from .durable_state import read_jsonl
 from .organization_review import _complete, _fingerprint
 from .passage_search import file_version
 from .wiki_snapshots import WikiSnapshots, source_identity, digest
@@ -10,7 +11,7 @@ def candidate_states(context):
     from .memory_pipeline import _candidate_snapshot
     path=context.state/'memory-control/candidate-events.jsonl'
     try:
-        events=[json.loads(line) for line in path.read_text('utf-8').splitlines() if line.strip()]
+        events=read_jsonl(path)
         return _candidate_snapshot(events)
     except (OSError,ValueError,KeyError,TypeError):return {}
 

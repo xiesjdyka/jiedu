@@ -24,6 +24,91 @@ class RepairTests(unittest.TestCase):
         self.root=Path(self.tmp.name);self.context=initialize_workspace(self.root/'workspace')
         self.store=ArchiveStore(self.context,recover=False)
 
+    def test_jsonl_fallback_preserves_unicode_separators_and_skips_only_bad_rows(self):
+        path = self.root / "messages.jsonl"
+        rows = [{"content": "甲\u2028乙\u2029丙\u0085丁"}, {"content": "后续"}]
+        encoded = [json.dumps(row, ensure_ascii=False) for row in rows]
+        path.write_bytes((encoded[0] + "\r\n\r\n{broken\n" + encoded[1]).encode("utf-8"))
+        with self.assertRaises(json.JSONDecodeError):
+            self.store._message_rows(path)
+        self.assertEqual(rows, archive._read_message_rows(path))
+        self.assertEqual((rows, 0, 2, 2), archive._read_message_page(path))
+
+    def test_other_jsonl_readers_preserve_unicode_separators_and_bad_line_tolerance(self):
+        from knowledge_bridge import (
+            attachment_reference_review as att_review,
+            doubao_session_adapter as doubao,
+            knowledge_wiki,
+            mcp_audit,
+            memory_pipeline,
+            provider_config,
+            wiki_history,
+        )
+        sep_text = "甲\u2028乙\u2029丙\u0085丁"
+        # 1. knowledge_wiki._formal_version_counts (audit.jsonl with bad-line tolerance)
+        audit_path = self.context.versions / "formal-memory" / "audit.jsonl"
+        audit_path.parent.mkdir(parents=True, exist_ok=True)
+        v1 = json.dumps({"action": "apply", "version": "v_111111111111", "target": f"03_知识/{sep_text}.md", "auto_merged": True}, ensure_ascii=False)
+        audit_path.write_bytes((v1 + "\n{broken\n").encode("utf-8"))
+        counts = knowledge_wiki._formal_version_counts(self.context)
+        self.assertEqual({f"03_知识/{sep_text}.md": 1}, counts)
+        self.assertEqual(1, knowledge_wiki._recent_auto_merges_count(self.context))
+
+        # 2. memory_pipeline._read_jsonl & wiki_history.candidate_states
+        events_path = self.context.state / "memory-control" / "candidate-events.jsonl"
+        events_path.parent.mkdir(parents=True, exist_ok=True)
+        ev_row = {"candidate_id": "c1", "event": "created", "candidate": {"candidate_id": "c1", "status": "pending", "summary": sep_text}}
+        events_path.write_bytes((json.dumps(ev_row, ensure_ascii=False) + "\n").encode("utf-8"))
+        self.assertEqual(sep_text, memory_pipeline._read_jsonl(events_path)[0]["candidate"]["summary"])
+        self.assertEqual(sep_text, wiki_history.candidate_states(self.context)["c1"]["summary"])
+
+        # 3. mcp_audit.client_summary (bad-line tolerance) & provider_config.status
+        mcp_log = self.root / "mcp-audit.jsonl"
+        mcp_row = json.dumps({"client_id": "demo", "tool": "search", "outcome": "success", "at": "2026-01-01T00:00:00Z", "parameters": {"q": sep_text}}, ensure_ascii=False)
+        mcp_log.write_bytes((mcp_row + "\n{bad\n").encode("utf-8"))
+        with patch.object(mcp_audit, "AUDIT_PATH", mcp_log):
+            summary = mcp_audit.client_summary("demo")
+            self.assertEqual(1, summary["mcp_call_count"])
+            self.assertEqual(sep_text, summary["last_mcp_parameters"]["q"])
+
+        prov_log = self.root / "provider-calls.jsonl"
+        prov_log.write_bytes((json.dumps({"note": sep_text}, ensure_ascii=False) + "\n").encode("utf-8"))
+        with patch.object(provider_config, "AUDIT", prov_log):
+            st = provider_config.status(self.root / "absent-provider.json")
+            self.assertEqual(1, st["network_calls"])
+            self.assertEqual(sep_text, st["last_call"]["note"])
+
+        # 4. attachment_reference_review.read_reviews & doubao_session_adapter helpers
+        rev_path = self.context.audit / "attachment-reference-review.jsonl"
+        rev_path.parent.mkdir(parents=True, exist_ok=True)
+        rev_row = {"session_key": "s1", "message_id": "m1", "source_reference": sep_text, "status": "ok"}
+        rev_path.write_bytes((json.dumps(rev_row, ensure_ascii=False) + "\n").encode("utf-8"))
+        reviews = att_review.read_reviews(self.context)
+        self.assertIn(("s1", "m1", sep_text), reviews)
+
+        self.assertEqual([rev_row], doubao._strict_jsonl(rev_path))
+        self.assertEqual(1, doubao._count_jsonl_rows(rev_path))
+
+    def test_live_session_unicode_separators_survive_replay_and_projection(self):
+        from knowledge_bridge import manual_extraction
+        sid = "codex:unicode"
+        text = "甲\u2028乙\u2029丙\u0085丁"
+        sessions = self.context.sessions_state
+        raw = self.context.raw_message_store
+        paths = {"state_path": sessions, "archive_root": raw}
+        manager.session_start(sid, "codex", "fixture", "full", **paths)
+        args = (sid, "m1", "user", text, "2026-01-01T00:00:00Z")
+        self.assertTrue(manager.session_append(*args, **paths)["saved"])
+        self.assertTrue(manager.session_append(*args, **paths)["duplicate"])
+        self.assertEqual(text, manual_extraction._messages(sid, raw)[0]["original_text"])
+        with patch.object(archive, "active_workspace", return_value=self.context), \
+             patch.multiple(archive, SESSIONS_PATH=sessions, ARCHIVE_ROOT=raw,
+                            CANONICAL_ROOT=self.context.raw_archive, ATTACHMENT_MANIFEST=self.root / "absent.jsonl"), \
+             patch("knowledge_bridge.original_archive_import.get_session", return_value=None):
+            self.assertEqual(text, archive.materialize_page(sid)["messages"][0]["original_text"])
+            archive.materialize(sid)
+            self.assertEqual(text, archive.read_message("m1", sid)["content"])
+
     def test_identical_conversation_render_keeps_source_version(self):
         from knowledge_bridge.passage_search import file_version
         session=self.store.ensure_session(source_key='codex',source_session_id='stable-render',title='fixture')

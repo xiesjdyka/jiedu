@@ -31,10 +31,12 @@ def audited(client_id,tool,params=None,authenticated_identity=None,identity_stat
 def client_summary(client_id):
     rows=[]
     if AUDIT_PATH.exists():
-        for line in AUDIT_PATH.read_text("utf-8").splitlines():
-            try:
-                row=json.loads(line)
-                if row.get("client_id")==client_id:rows.append(row)
-            except ValueError:pass
+        with AUDIT_PATH.open(encoding="utf-8") as stream:
+            for line in stream:
+                if not line.strip():continue
+                try:
+                    row=json.loads(line)
+                    if row.get("client_id")==client_id:rows.append(row)
+                except ValueError:pass
     last=rows[-1] if rows else None
     return {"mcp_call_count":len(rows),"last_mcp_tool":last.get("tool") if last else None,"last_mcp_call":last.get("at") if last else None,"last_mcp_outcome":last.get("outcome") if last else None,"last_mcp_parameters":last.get("parameters") if last else None,"last_mcp_error":last.get("error") if last else None,"recent_mcp_calls":rows[-20:]}

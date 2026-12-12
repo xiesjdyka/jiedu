@@ -2,6 +2,7 @@ from __future__ import annotations
 import ctypes,json,os
 from pathlib import Path
 from .core import ROOT
+from .durable_state import read_jsonl
 from .workspace import local_path
 PATH=local_path("provider-config.json");AUDIT=local_path("provider-calls.jsonl")
 DEFAULT_PROMPT="""你是界渡的知识提炼节点。只根据输入包中的逐字原文和必要背景提出可追溯的长期知识候选，不得猜测事实，不得直接修改正式知识。严格返回 KB_MEMORY_CANDIDATES_V1 JSON；每条候选必须包含有效证据、目标层、目标相对路径、理由、置信度与冲突状态。没有长期价值的内容使用 ignore。"""
@@ -43,7 +44,7 @@ def status(path=PATH):
  except ValueError as e:error=str(e)
  public={k:v for k,v in data.items() if k!="api_key_secret_ref"}|{"api_key_secret_ref":None,"credential_present":bool(data["api_key_secret_ref"])}
  calls=[]
- try:calls=[json.loads(x) for x in AUDIT.read_text("utf-8").splitlines() if x.strip()]
+ try:calls=read_jsonl(AUDIT)
  except (OSError,ValueError):pass
  return {"state":"配置错误" if error else "已配置" if configured else "未配置","error":error,"config":public,"network_calls":len(calls),"last_call":calls[-1] if calls else None,"default_prompt":DEFAULT_PROMPT}
 def record_call(item):

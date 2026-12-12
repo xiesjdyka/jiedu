@@ -4,6 +4,7 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+from .durable_state import read_jsonl
 
 
 def review_key(session_key, message_id, reference):
@@ -14,10 +15,8 @@ def read_reviews(context):
     path = context.audit / 'attachment-reference-review.jsonl'
     rows = {}
     if path.is_file():
-        for line in path.read_text('utf-8').splitlines():
-            if line.strip():
-                row = json.loads(line)
-                rows[review_key(row['session_key'], row['message_id'], row['source_reference'])] = row
+        for row in read_jsonl(path):
+            rows[review_key(row['session_key'], row['message_id'], row['source_reference'])] = row
     return rows
 
 

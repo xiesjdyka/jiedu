@@ -69,17 +69,25 @@ def _strict_jsonl(path: Path) -> list[dict]:
     if not path.is_file():
         return []
     rows = []
-    for line_no, line in enumerate(path.read_text("utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError as exc:
-            raise ValueError(f"验证样本账本损坏：{path.name} 第 {line_no} 行") from exc
-        if not isinstance(row, dict):
-            raise ValueError(f"验证样本账本格式无效：{path.name} 第 {line_no} 行")
-        rows.append(row)
+    with path.open(encoding="utf-8") as stream:
+        for line_no, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError as exc:
+                raise ValueError(f"验证样本账本损坏：{path.name} 第 {line_no} 行") from exc
+            if not isinstance(row, dict):
+                raise ValueError(f"验证样本账本格式无效：{path.name} 第 {line_no} 行")
+            rows.append(row)
     return rows
+
+
+def _count_jsonl_rows(path: Path) -> int:
+    if not path.is_file():
+        return 0
+    with path.open(encoding="utf-8") as stream:
+        return sum(1 for line in stream if line.strip())
 
 
 def _default_root() -> Path:
@@ -573,13 +581,16 @@ class DoubaoSessionAdapter:
         path = self.context.root / session["relative_path"] / "03_元数据" / "visibility-review.jsonl"
         existing = {}
         if path.is_file():
-            for line in path.read_text("utf-8").splitlines():
-                try:
-                    row = json.loads(line)
-                    if row.get("candidate_id"):
-                        existing[row["candidate_id"]] = row
-                except ValueError:
-                    continue
+            with path.open(encoding="utf-8") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                        if row.get("candidate_id"):
+                            existing[row["candidate_id"]] = row
+                    except ValueError:
+                        continue
         for row in candidates:
             existing[row["candidate_id"]] = row
         _atomic_json(path.with_suffix(".json"), {"candidates": list(existing.values()),
@@ -602,16 +613,17 @@ class DoubaoSessionAdapter:
         if not path.is_file():
             return
         rows=[];changed=False
-        for line in path.read_text("utf-8").splitlines():
-            if not line.strip():
-                continue
-            row=json.loads(line);stream=f"{row.get('source_session_id','')}/{row.get('source_agent_id','')}"
-            match=next((item for item in self._calibration().get("identity_matches",{}).get(stream,[])
-                        if isinstance(item,dict) and int(item.get("line") or -1)==int(row.get("source_line") or -2)
-                        and item.get("role")==row.get("role") and item.get("content_sha256")==row.get("content_sha256")),None)
-            if row.get("identity_match_evidence") != match:
-                row["identity_match_evidence"]=match;changed=True
-            rows.append(row)
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                row=json.loads(line);stream_key=f"{row.get('source_session_id','')}/{row.get('source_agent_id','')}"
+                match=next((item for item in self._calibration().get("identity_matches",{}).get(stream_key,[])
+                            if isinstance(item,dict) and int(item.get("line") or -1)==int(row.get("source_line") or -2)
+                            and item.get("role")==row.get("role") and item.get("content_sha256")==row.get("content_sha256")),None)
+                if row.get("identity_match_evidence") != match:
+                    row["identity_match_evidence"]=match;changed=True
+                rows.append(row)
         if changed:
             temporary=path.with_suffix(".tmp")
             temporary.write_text("".join(json.dumps(row,ensure_ascii=False,separators=(",", ":"))+"\n" for row in rows),"utf-8")
@@ -739,7 +751,7 @@ class DoubaoSessionAdapter:
             if review_candidates:
                 self._write_review_candidates(session, review_candidates)
             existing_review = self.context.root / session["relative_path"] / "03_元数据" / "visibility-review.jsonl"
-            review_count = sum(1 for line in existing_review.read_text("utf-8").splitlines() if line.strip()) if existing_review.is_file() else 0
+            review_count = _count_jsonl_rows(existing_review)
             metadata = {
                 "title_source": title_source,
                 "history_coverage": "partial_visible_history",
@@ -831,8 +843,7 @@ class DoubaoSessionAdapter:
                 continue
             public_count += int(session.get("message_count") or 0)
             review_path = self.context.root / session["relative_path"] / "03_元数据" / "visibility-review.jsonl"
-            if review_path.is_file():
-                review_count += sum(1 for line in review_path.read_text("utf-8").splitlines() if line.strip())
+            review_count += _count_jsonl_rows(review_path)
         coverage = {"public_message_count": public_count, "review_message_count": review_count}
         if snapshot:
             return snapshot | coverage | {"snapshot_updated_at": _read_json(self.state_path, {}).get("updated_at")}

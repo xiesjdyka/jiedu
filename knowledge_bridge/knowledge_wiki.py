@@ -53,21 +53,22 @@ def _formal_version_counts(context)->dict[str,int]:
     auto_applied:set[str]=set()
     if sig is not None:
         try:
-            for line in audit_path.read_text('utf-8').splitlines():
-                if not line.strip():continue
-                try:row=json.loads(line)
-                except ValueError:continue
-                action=row.get('action');version=row.get('version')
-                if not version:continue
-                targets=[t for t in (row.get('target'),row.get('secondary_target')) if isinstance(t,str) and t]
-                if action=='apply':
-                    for t in targets:applied.setdefault(t,set()).add(version)
-                    if row.get('auto_merged') is True:
-                        auto_applied.add(version)
-                elif action=='undo':
-                    for t in targets:
-                        if t in applied:applied[t].discard(version)
-                    auto_applied.discard(version)
+            with audit_path.open(encoding='utf-8') as stream:
+                for line in stream:
+                    if not line.strip():continue
+                    try:row=json.loads(line)
+                    except ValueError:continue
+                    action=row.get('action');version=row.get('version')
+                    if not version:continue
+                    targets=[t for t in (row.get('target'),row.get('secondary_target')) if isinstance(t,str) and t]
+                    if action=='apply':
+                        for t in targets:applied.setdefault(t,set()).add(version)
+                        if row.get('auto_merged') is True:
+                            auto_applied.add(version)
+                    elif action=='undo':
+                        for t in targets:
+                            if t in applied:applied[t].discard(version)
+                        auto_applied.discard(version)
         except OSError:pass
     counts={t:len(vs) for t,vs in applied.items() if vs}
     with _WIKI_CACHE_LOCK:
@@ -277,12 +278,17 @@ def evaluate_auto_merge_risk(context,candidate:dict,*,validate_evidence=None)->t
     if candidate.get('conflicts'):return False,'has_conflicts'
     if p.get('conflict_status') not in ('none','',None):return False,'conflict_status_not_none'
     if p.get('uncertainties'):return False,'has_uncertainties'
-    # 6. No supersedes, not superseded, not historical_record
+    # 6. Historical pages also require review when patched directly.
     if candidate.get('supersedes'):return False,'has_supersedes'
     from .knowledge_entities import KnowledgeEntities
-    doc_info=KnowledgeEntities(context).document_info(norm_target)
+    # A filename-only fallback cannot establish the role of an unindexed page.
+    doc_info=KnowledgeEntities(context).documents.get(norm_target)
+    if doc_info is None:return False,'target_role_unverified'
     if doc_info.get('superseded_by') is not None:return False,'target_superseded'
-    if doc_info.get('page_role')=='historical_record' or doc_info.get('document_role')=='historical_record':
+    declared_role=str(doc_info.get('document_role') or '').strip().casefold()
+    if target_file.name.casefold()=='演进历史.md' or 'evolution_log' in (doc_info.get('page_role'),declared_role):
+        return False,'target_evolution_log'
+    if 'historical_record' in (doc_info.get('page_role'),declared_role):
         return False,'target_historical_record'
     return True,'low_risk_patch_section'
 

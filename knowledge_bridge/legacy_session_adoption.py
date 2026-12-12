@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib,json,os,shutil
 from pathlib import Path
 from datetime import datetime
+from .durable_state import read_jsonl
 
 def _read(path,default):
     try:return json.loads(path.read_text('utf-8'))
@@ -69,8 +70,7 @@ def finish_adoption(store,item,plan):
             if line.strip():rows.append(json.loads(line))
     attachments=[]
     for path in snapshot.rglob('attachments.jsonl'):
-        for line in path.read_text('utf-8').splitlines():
-            if line.strip():attachments.append(json.loads(line))
+        attachments.extend(read_jsonl(path))
     for row in rows:
         mid=str(row.get('message_id') or '')
         if not mid:raise ValueError('旧会话消息缺少稳定身份')
@@ -131,7 +131,7 @@ def project_aliases(context,item,rows):
     # Preserve attachment bindings from the old message on its exact current counterpart.
     metadata=context.root/item['relative_path']/'03_元数据';ledger=metadata/'attachments.jsonl'
     historical=[]
-    if ledger.is_file():historical=[json.loads(x) for x in ledger.read_text('utf-8').splitlines() if x.strip()]
+    if ledger.is_file():historical=read_jsonl(ledger)
     latest={(str(x.get('source_message_id')),x.get('source_reference')):x for x in historical};copies=[]
     signature=lambda row:tuple(row.get(k) for k in ('status','missing','sha256','stored_path','archived_path','size_bytes','original_name','mime_type'))
     for row in list(latest.values()):

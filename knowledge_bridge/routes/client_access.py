@@ -542,7 +542,8 @@ def api_client_access_audit(request:Request):
     except Exception:raise HTTPException(403,"Owner 会话无效或已过期")
     registry,_=w._client_services(request);rows=[]
     try:
-        lines=registry.audit_path.read_text("utf-8").splitlines()[-50:]
+        with registry.audit_path.open(encoding="utf-8") as stream:
+            lines=[line for line in stream if line.strip()][-50:]
     except OSError:
         lines=[]
     for line in reversed(lines):

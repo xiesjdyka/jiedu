@@ -12,36 +12,75 @@ def atomic(path,raw):
     os.replace(temp,path)
 def save(path,data):atomic(path,json.dumps(data,ensure_ascii=False,indent=2).encode())
 
-SECTION_HEADING_FORBIDDEN=re.compile(r'(?m)^#{1,2}\s')
 VERSION_ID_RE=re.compile(r'v_[a-f0-9]{12,32}')
 MAX_SECTION_BYTES=131072
 
-def _section_pattern(section:str):
+# Match only potential ATX section boundaries and code fences. Keep the
+# original offsets so section hashes and untouched CRLF text stay byte-exact.
+_SECTION_MARKER = re.compile(
+    r'(?m)^ {0,3}(#{1,2}(?=[ \t\r\n]|\Z)|`{3,}|~{3,})([^\r\n]*)(?:\r?\n|\Z)'
+)
+
+def _section_headings(text: str):
+    # Map lone CRs to LF only for scanning, without shifting source offsets.
+    if '\r' in text:
+        text = re.sub(r'\r(?!\n)', '\n', text)
+    fence = ''
+    for match in _SECTION_MARKER.finditer(text):
+        marker, tail = match.groups()
+        if fence:
+            if marker.startswith(fence) and not tail.strip(' \t'):
+                fence = ''
+            continue
+        if marker[0] != '#':
+            if marker[0] != '`' or '`' not in tail:
+                fence = marker
+            continue
+        title = tail.rstrip(' \t')
+        # Closing hashes are optional and require a preceding space or tab.
+        unmarked = title.rstrip('#')
+        if unmarked.endswith((' ', '\t')):
+            title = unmarked
+        yield match.start(), match.end(), marker, title.strip(' \t')
+    if fence:
+        raise ValueError('代码围栏未闭合，无法确定章节边界')
+
+def _section_bounds(text: str, section: str) -> tuple[int, int]:
     if not isinstance(section,str) or not section.strip() or '\n' in section or '\r' in section:
         raise ValueError('目标章节必须为非空单行二级标题')
-    return re.compile(r'(?m)(^## '+re.escape(section)+r'[ \t]*\r?\n)([\s\S]*?)(?=^#{1,2} |\Z)')
+    start = end = None
+    for line_start, line_end, marker, title in _section_headings(text):
+        if start is not None and end is None:
+            end = line_start
+        if marker == '##' and title == section:
+            if start is not None:
+                raise ValueError('目标章节不存在或重复')
+            start = line_end
+    if start is None:
+        raise ValueError('目标章节不存在或重复')
+    return start, len(text) if end is None else end
 
 def extract_section(text:str,section:str)->str:
-    matches=list(_section_pattern(section).finditer(text))
-    if len(matches)!=1:raise ValueError('目标章节不存在或重复')
-    return matches[0][2].strip()
+    start, end = _section_bounds(text, section)
+    return text[start:end].strip()
 
 def section_hash(text:str,section:str)->str:
     return sha(extract_section(text,section).encode('utf-8'))
 
 def section_hash_matches(text:str,section:str,expected:str)->bool:
-    matches=list(_section_pattern(section).finditer(text))
-    if len(matches)!=1:raise ValueError('目标章节不存在或重复')
-    raw_body=matches[0][2]
+    start, end = _section_bounds(text, section)
+    raw_body = text[start:end]
     return expected in {sha(raw_body.strip().encode('utf-8')),sha(raw_body.encode('utf-8'))}
 
 def replace_section(old:str,section:str,body:str)->str:
     if not isinstance(body,str) or not body.strip():raise ValueError('章节正文不能为空')
-    if SECTION_HEADING_FORBIDDEN.search(body):raise ValueError('章节正文不能注入一级或二级标题')
-    matches=list(_section_pattern(section).finditer(old))
-    if len(matches)!=1:raise ValueError('目标章节不存在或重复')
-    m=matches[0];newline='\r\n' if '\r\n' in old else '\n'
-    return old[:m.start()]+m[1]+body.strip().replace('\r\n','\n').replace('\n',newline)+newline+newline+old[m.end():]
+    body = body.strip().replace('\r\n', '\n').replace('\r', '\n')
+    if any(_section_headings(body)):
+        raise ValueError('章节正文不能注入一级或二级标题')
+    start, end = _section_bounds(old, section)
+    newline = '\r\n' if '\r\n' in old else '\n'
+    separator = '' if old[start - 1] in '\r\n' else newline
+    return old[:start] + separator + body.replace('\n', newline) + newline * 2 + old[end:]
 
 def _format_evolution_entry(relative_target:str,section:str,old_section:str,reason:str|None,evidence:list[dict],timestamp:str)->str:
     refs=[]

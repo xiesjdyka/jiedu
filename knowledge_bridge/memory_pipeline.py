@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .core import ROOT, VAULT
+from .durable_state import read_jsonl
 from .workspace import active_workspace
 
 RUNTIME_ROOT=active_workspace().state/"memory-control"
@@ -77,10 +78,7 @@ def _append_jsonl(path:Path,payload:dict):
         handle.write(line); handle.flush(); os.fsync(handle.fileno())
 def _read_jsonl(path:Path):
     if not path.exists(): return []
-    rows=[]
-    for line in path.read_text("utf-8").splitlines():
-        if line.strip(): rows.append(json.loads(line))
-    return rows
+    return read_jsonl(path)
 def _audit(action:str,subject_id:str,detail:dict|None=None):
     _append_jsonl(_workspace_path('AUDIT_EVENTS'),{"at":utcnow(),"action":action,"subject_id":subject_id,"detail":detail or {}})
 

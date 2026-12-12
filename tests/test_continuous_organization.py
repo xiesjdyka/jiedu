@@ -40,6 +40,11 @@ class ContinuousTests(unittest.TestCase):
   self.configure();key,plan=self.plan();result=self.service.propose(key,'fixture',plan,{},lambda c:None);self.assertEqual('written',result['status'])
   again=self.service.propose(key,'fixture',plan,{},lambda c:None);self.assertEqual(result['targets'],again['targets']);self.assertEqual(2,len(memory.list_candidates()))
   for target in self.targets:self.assertIn('## 人工备注\n保留架位。',(self.context.root/target).read_text('utf-8'))
+ def test_continuous_patch_preserves_indented_notes_after_fenced_code(self):
+  notes='  ## 人工备注\n保留架位。\n'
+  old='## 当前进度\n~~~python\n# 示例\n~~~\n\n'+notes
+  result=self.service.replace_sections(old,{'当前进度':'已完成。'},['当前进度'])
+  self.assertEqual('## 当前进度\n已完成。\n\n'+notes,result)
  def test_partial_failure_resumes_only_remaining(self):
   self.configure();key,plan=self.plan();original=Writer.apply;calls=[]
   def failing(writer,preview,*args,**kwargs):

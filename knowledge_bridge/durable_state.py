@@ -10,6 +10,12 @@ class StateCorruptError(ValueError):
     pass
 
 
+def read_jsonl(path: Path) -> list[dict]:
+    # str.splitlines() also splits U+0085, U+2028 and U+2029 inside JSON strings.
+    with Path(path).open(encoding="utf-8") as stream:
+        return [json.loads(line) for line in stream if line.strip()]
+
+
 def read_object(path, default=None):
     path = Path(path)
     try:
