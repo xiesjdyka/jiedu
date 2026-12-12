@@ -58,6 +58,7 @@ docs/changes-1.2.20.md
 docs/changes-1.2.22.md
 docs/changes-1.2.23.md
 docs/changes-1.2.24.md
+docs/changes-1.2.25.md
 docs/changes-20261024.md
 docs/dependencies.json
 docs/design-philosophy.md
