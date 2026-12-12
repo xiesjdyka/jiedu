@@ -1,8 +1,10 @@
 (() => {
   const settings = document.getElementById('protection'), main = document.querySelector('body > main');
   if (!settings || !main) return;
-  const card = document.createElement('section');
-  card.className = 'card software-update-card';
+  /* 1.2.25：设置页的「关于界渡与更新」卡片已静态写在 index.html（含品牌标与「本次更新」），这里只往里填版本与更新操作 */
+  const staticCard = document.getElementById('softwareUpdateCard');
+  const card = staticCard || document.createElement('section');
+  if (!staticCard) card.className = 'card software-update-card';
   const heading = document.createElement('h2'); heading.textContent = '关于界渡与更新';
   const version = document.createElement('p'), message = document.createElement('p');
   message.setAttribute('role', 'status'); message.setAttribute('aria-live', 'polite');
@@ -11,7 +13,7 @@
   const actions = document.createElement('div'); actions.className = 'ui-update-notice__actions';
   const help = document.createElement('p'); help.className = 'software-update-help';
   help.textContent = '启动后会在后台检查。更新会先核验来源，等当前任务安全完成，再安装并重新打开界渡。';
-  card.append(heading, version, message, detail, actions, help); settings.prepend(card);
+  if (staticCard) { const tail = document.getElementById('updateNoticeSettings'); if (tail && tail.parentElement === card) tail.before(heading, version, message, detail, actions, help); else card.append(heading, version, message, detail, actions, help); } else { card.append(heading, version, message, detail, actions, help); settings.prepend(card); }
   const notice = document.createElement('aside'); notice.className = 'ui-update-notice'; notice.hidden = true;
   notice.setAttribute('aria-label', '软件更新');
   const noticeTitle = document.createElement('h2'), noticeMessage = document.createElement('p');

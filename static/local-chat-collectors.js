@@ -93,6 +93,8 @@
       fourSources.has(id) ?
       '真实读取后采集本机可读聊天；只保存已完成轮次的用户正文和最终答复。' :
       '仅覆盖本机当前可读缓存，不能代表云端全部历史。';
+    /* 卡片配色直接取本卡结构化状态：保存中（未连 AI）→ local，已连接 → ok，需处理 → warn，其余 → idle */
+    card.dataset.tone = unified.state === 'warn' ? 'warn' : unified.state === 'ok' ? (mcpLocalOnly ? 'local' : 'ok') : 'idle';
     card.innerHTML =
       '<div class="local-chat-card-head"><h3>' + config.label + (isAntigravity ? ' 本地聊天' : '') + '</h3><strong>' +
       safe(stateLabel) + '</strong></div>' +
@@ -128,7 +130,7 @@
           '<button type="button" class="primary" data-enable="' + id + '">' +
           (enabled ? '更新采集范围' : wasConnected && isAntigravity ? '恢复采集' : '开始归档') + '</button>' : '<p>没有可选择的会话。</p>') +
         '</div>' : '') +
-      '<p class="local-chat-feedback" role="status"></p>';
+      '<p class="local-chat-feedback" role="status"></p>';window.jieduUi?.enhanceSelects?.(card);
     card.querySelector('[data-discover]')?.addEventListener('click', async buttonEvent => {
       const button = buttonEvent.currentTarget; button.disabled = true;
       const profile = card.querySelector('[data-profile]')?.value || selectedProfile;
