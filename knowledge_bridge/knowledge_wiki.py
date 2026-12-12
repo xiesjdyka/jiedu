@@ -110,6 +110,37 @@ def _parse_timestamp(value)->datetime|None:
             return None
     return None
 
+MAX_TAIL_SCAN_BYTES=2*1024*1024
+
+def _tail_message_rows(path:Path,*,max_bytes:int=MAX_TAIL_SCAN_BYTES):
+    # Keep the usual 32 KiB lookup. If no newer row supplied a timestamp,
+    # finish the one row crossing the start of the window before decoding UTF-8,
+    # bounded by max_bytes (2 MiB) so an oversized corrupt line cannot stall polling.
+    block=32768
+    cap=max(block,int(max_bytes))
+    with path.open('rb') as stream:
+        end=stream.seek(0,os.SEEK_END)
+        first_size=min(end,block)
+        offset=end-first_size
+        stream.seek(offset)
+        lines=stream.read(first_size).split(b'\n')
+        yield from reversed(lines[1:])
+        fragments=[lines[0]]
+        scanned=first_size
+        completed=(offset==0)
+        while offset>0 and scanned<cap:
+            size=min(offset,block,cap-scanned)
+            offset-=size
+            stream.seek(offset)
+            _,newline,fragment=stream.read(size).rpartition(b'\n')
+            fragments.append(fragment)
+            scanned+=size
+            if newline:
+                completed=True
+                break
+        if completed or offset==0:
+            yield b''.join(reversed(fragments))
+
 def _tail_message_timestamp(messages_path:Path)->datetime|None:
     sig=_stat_sig(messages_path)
     if sig is None or sig[1]==0:return None
@@ -121,13 +152,7 @@ def _tail_message_timestamp(messages_path:Path)->datetime|None:
             return _parse_timestamp(hit[2]) if hit[2] else None
     found:datetime|None=None
     try:
-        read_len=min(size,32768)
-        with messages_path.open('rb') as stream:
-            stream.seek(0,os.SEEK_END)
-            end_pos=stream.tell()
-            stream.seek(max(0,end_pos-read_len),os.SEEK_SET)
-            chunk=stream.read(read_len)
-        for raw_line in reversed(chunk.splitlines()):
+        for raw_line in _tail_message_rows(messages_path):
             if not raw_line.strip():continue
             try:row=json.loads(raw_line.decode('utf-8'))
             except (UnicodeDecodeError,ValueError):continue

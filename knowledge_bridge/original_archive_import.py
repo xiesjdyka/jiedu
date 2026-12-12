@@ -22,6 +22,8 @@ ARCHIVE_ROOT = active_workspace().raw_archive
 STATE_PATH = active_workspace().state / "original-archive-imports.json"
 SOURCE_PATTERN = re.compile(r"^(ChatGPT|Hermes|Codex)[_-](.+)\.md$", re.I)
 SOURCE_FOLDERS = {"chatgpt": "chatgpt", "hermes": "hermes", "codex": "codex"}
+# Stored attachments and internal copies are not independent Markdown masters.
+_ARCHIVE_INTERNAL_DIRS = {"attachments", "01_图片附件", "02_附件", "00_原始数据", "03_元数据"}
 ROLE_HEADING = re.compile(
     r"(?mi)^(?:#{1,6}\s*)?(?:\[?MESSAGE\s+([^\]\s｜|]+)\]?\s*[｜|:-]?\s*)?\[?(USER|ASSISTANT|SYSTEM)\]?\s*$"
 )
@@ -155,8 +157,8 @@ def scan(root: Path = ARCHIVE_ROOT, state_path: Path = STATE_PATH) -> dict:
         for path in sorted(root.rglob("*.md")):
             if path.name.casefold() == "conversation.md":
                 continue
-            relative_parts = [part.casefold() for part in path.resolve().relative_to(root.resolve()).parts]
-            if "attachments" in relative_parts:
+            relative_path = path.resolve().relative_to(root.resolve())
+            if any(part.casefold() in _ARCHIVE_INTERNAL_DIRS for part in relative_path.parts[:-1]):
                 continue
             try:
                 text = path.read_text(encoding="utf-8-sig")
@@ -166,7 +168,7 @@ def scan(root: Path = ARCHIVE_ROOT, state_path: Path = STATE_PATH) -> dict:
             if not identified:
                 continue
             source, title = identified
-            relative = path.resolve().relative_to(root.resolve()).as_posix()
+            relative = relative_path.as_posix()
             session_id = f"{source}:md:{hashlib.sha256(relative.casefold().encode()).hexdigest()[:16]}"
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             messages = parse_messages(text, session_id)

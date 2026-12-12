@@ -134,6 +134,21 @@ def _window_context(row,source_passages,remaining):
     return {'kind':'section_window','sections':sections,'window':{'before':1,'after':1},
             'omitted':{'passages_outside_window':max(0,len(source_passages)-len(window)),'characters_due_to_budget':truncated}},used
 
+def project_prefixes(project, project_entity, routing):
+    if not project:
+        return ()
+    if not project_entity:
+        return ('02_项目/'+project,)
+    return (*routing.get('expanded_paths',[]), *routing.get('one_hop_paths',[]),
+            '02_项目/'+project_entity['name'], '02_项目/'+project)
+
+
+def matches_path(relative, folder, prefixes):
+    if folder and not relative.startswith(folder+'/'):
+        return False
+    return not prefixes or any(relative==p or relative.startswith(p.rstrip('/')+'/') for p in prefixes)
+
+
 def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budget=6000,folder=None,project=None,source_type=None,vector_hits=(),requested_mode='keyword',entities=None):
     started=time.perf_counter();query=query.strip()
     if not query or len(query)>500:raise ValueError('查询须为 1–500 个字符')
@@ -146,6 +161,7 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
         entities=KnowledgeEntities(context)
     routing=entities.expand_routing(project=project,query=query) if scope=='formal' else {'matched_entity':None,'expanded_aliases':[],'expanded_paths':[],'one_hop_paths':[]}
     project_entity=entities.resolve(name=project) if project and scope=='formal' else None
+    prefixes=project_prefixes(project,project_entity,routing) if scope=='formal' else ()
     base_qt=terms(query)
     alias_qt=[]
     if scope=='formal' and routing.get('expanded_aliases'):
@@ -165,13 +181,7 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
                 if first.casefold() in {name.casefold() for name in RESERVED_ROOTS}:continue
                 if any(part.startswith('.') or part.casefold() in EXCLUDED_PARTS for part in relative.split('/')[:-1]):continue
             elif first not in ({'00_系统','01_当前状态','02_项目','03_知识'} if scope=='formal' else {'90_原始档案'} if scope=='evidence' else {'99_收件箱'}):continue
-            if folder and not relative.startswith(folder+'/'):continue
-            if project and scope=='formal':
-                if project_entity:
-                    prefixes=list(dict.fromkeys([*routing.get('expanded_paths',[]),*routing.get('one_hop_paths',[]),'02_项目/'+project_entity['name'],'02_项目/'+project]))
-                else:
-                    prefixes=['02_项目/'+project]
-                if not any(relative==prefix or relative.startswith(prefix.rstrip('/')+'/') for prefix in prefixes):continue
+            if not matches_path(relative,folder,prefixes):continue
             if file_count>=MAX_FILES or bytes_read>=MAX_SCAN_BYTES or time.perf_counter()-started>3:
                 skipped['scan_budget']+=1;break
             stat=path.stat();version=file_version(stat)
@@ -203,7 +213,7 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
                 declared_role=meta.get('document_role','');known_roles={'current_snapshot','historical_record','dated_review','source','evidence','stable_definition'}
                 role=declared_role if declared_role in known_roles else 'source' if scope in {'evidence','workspace'} else declared_role
                 old=role in {'history','historical_record','dated_review'} or bool(meta.get('superseded_by')) or bool(re.search('历史|旧方案|此前|已被.*取代|暂停点',section))
-                temporal='current_authoritative' if role=='current_snapshot' and not meta.get('valid_until') else 'historical_explicit' if old else 'source_record' if role in {'source','evidence'} else 'unspecified'
+                temporal='current_authoritative' if role=='current_snapshot' and not meta.get('valid_until') and not meta.get('superseded_by') else 'historical_explicit' if old else 'source_record' if role in {'source','evidence'} else 'unspecified'
                 dates=re.findall(r'20\d{2}-\d{2}-\d{2}',section)
                 vector_hit=vector_hits[vector_rank-1] if vector_rank else {}
                 doc_rows.append({**p,'role':p.get('message_role'),'source_path':relative,'document_title':path.stem,'title':path.stem,'scope':scope,'project':meta.get('project') or (Path(relative).parts[1] if relative.startswith('02_项目/') else None),'source_type':kind,'version':version,'source_version':vector_hit.get('source_version') or digest,'session_id':vector_hit.get('session_id'),'sha256':digest,'chunk_id':f'p1-{version}-{byte_start}','position':{'byte_start':byte_start,'byte_end':byte_end,'line_start':p['line_start'],'line_end':p['line_end']},'document_date':meta.get('updated') or meta.get('date'),'section_dates':dates,'document_role':role or None,'validity':{k:meta.get(k) for k in ('valid_from','valid_until','superseded_by','supersedes','source_version') if meta.get(k)},'temporal_status':temporal,'source':{k:v for k,v in meta.items() if k.startswith('source_')},'verification':'ocr_unverified' if kind=='derived_document' and ('OCR' in text[:begin+1500] or 'ocr' in text[:begin+1500]) else 'unconfirmed_inbox' if scope=='inbox' else 'raw_evidence' if scope in {'evidence','workspace'} else 'source_statement','_present':present,'_folded':folded,'_vector_rank':vector_rank})

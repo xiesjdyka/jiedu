@@ -59,6 +59,7 @@ from .core_bootstrap import current as current_core,read_status as core_status,v
 from .provider_config import status as provider_status,save as save_provider,save_ai_chat as save_ai_chat_provider
 
 from .production_writer import preview as production_preview,apply as production_apply,undo as production_undo
+from .writer_core import WriterCommitError
 
 from .live_acceptance import load as live_acceptance
 

@@ -212,6 +212,9 @@ def api_writer_version_undo(version:str,request:Request):
                 except ValueError:pass
             _web._WIKI_SNAPSHOT.invalidate()
             return result|({'candidate_id':cid} if cid else {})
+        except _web.WriterCommitError as e:
+            _web._WIKI_SNAPSHOT.invalidate()
+            raise HTTPException(500,str(e))
         except FileNotFoundError as e:raise HTTPException(404,str(e))
         except PermissionError as e:raise HTTPException(403,str(e))
         except ValueError as e:raise HTTPException(409,str(e))
@@ -631,6 +634,7 @@ def api_candidate_writer_preview(candidate_id:str,http_request:Request):
         c=w.candidate_source(candidate_id)
         if c["status"] not in {"pending","approved_staging"}: raise HTTPException(409,"候选当前不能生成正式写入差异")
         return w._candidate_preview(c)
+    except w.WriterCommitError as e: w._WIKI_SNAPSHOT.invalidate(); raise HTTPException(500,str(e))
     except w.CandidateAuthorizationError as e:raise HTTPException(403,e.detail())
     except PermissionError as e:raise HTTPException(403,{'code':'candidate_source_access_changed','message':str(e),'candidate_retained':True,'requires_resubmission':True})
     except ValueError as e: raise HTTPException(400,str(e))
@@ -657,6 +661,7 @@ def api_candidate_writer_apply(candidate_id:str,request:CandidateWriteApplyReque
         meta=w.production_apply(request.preview,request.owner_confirmed,"production",validate=lambda _: w._validate_candidate_evidence(c))
         w.mark_candidate_written(candidate_id,meta["version"]);w.update_review_state(candidate_id);w._WIKI_SNAPSHOT.invalidate()
         return {"written":True,"candidate_id":candidate_id,"version":meta["version"],"target":meta["target"],"diff":meta.get("diff")}
+    except w.WriterCommitError as e: w._WIKI_SNAPSHOT.invalidate(); raise HTTPException(500,str(e))
     except w.CandidateAuthorizationError as e:raise HTTPException(403,e.detail())
     except PermissionError as e: raise HTTPException(403,str(e))
     except ValueError as e: raise HTTPException(400,str(e))
@@ -673,6 +678,7 @@ def api_candidate_writer_undo(candidate_id:str,request:CandidateWriteRequest,htt
         result=w.production_undo(version,request.owner_confirmed,"production")
         w.revert_candidate_written(candidate_id,version);w.update_review_state(candidate_id);w._WIKI_SNAPSHOT.invalidate()
         return {"undone":True,"candidate_id":candidate_id,"version":version,"target":result["target"]}
+    except w.WriterCommitError as e: w._WIKI_SNAPSHOT.invalidate(); raise HTTPException(500,str(e))
     except PermissionError as e: raise HTTPException(403,str(e))
     except ValueError as e: raise HTTPException(400,str(e))
 

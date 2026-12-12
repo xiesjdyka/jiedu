@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .workspace import WorkspaceContext, require_active_workspace
+from .attachment_integrity import session_attachment
 from .durable_state import read_jsonl, read_object, write_object, StateCorruptError
 
 
@@ -497,6 +498,9 @@ class ArchiveStore:
             row = None
             if previous and not previous.get('missing') and previous.get('sha256') and previous.get('stored_path'):
                 # A captured historical entity cannot be replaced by a later file at the same path.
+                previous = session_attachment(self.context.root, ledger.parent.parent, previous)
+                if previous.get('missing'):
+                    raise OSError('改名后的归档附件不存在或 SHA256 校验失败；保留原件等待核查')
                 archived = (self.context.root / previous['stored_path']).resolve()
                 if self.context.raw_archive.resolve() not in archived.parents:
                     raise ValueError('附件归档路径越界')
@@ -509,9 +513,11 @@ class ArchiveStore:
                 row = dict(previous, status=previous.get('status') or 'available',
                            missing=False, size_bytes=previous.get('size_bytes') or archived.stat().st_size)
             review = reviews.get(review_key(session_key, message_id, spec.reference), {})
-            if row is None and previous and review.get('decision') == 'unresolved' and spec.inline_data is None:
-                # A reviewed historical gap needs identity evidence, not mere path reappearance.
-                continue
+            if row is None and previous and spec.inline_data is None:
+                if review.get('decision') == 'unresolved' or (spec.reference or '').startswith('delivery:'):
+                    # A reviewed historical gap or previously missing delivery link needs explicit
+                    # review evidence via attachment_reference_review.apply_review, not path reappearance.
+                    continue
             if row is None:
                 row = self._archive_normalized_attachment(item, spec, message_id)
             original = first.get((message_id, spec.reference))
@@ -578,7 +584,8 @@ class ArchiveStore:
             latest={}
             for row in self._message_rows(ledger):
                 latest[(row.get('source_message_id'),row.get('source_reference'))]=row
-            result[session_key]=list(latest.values())
+            result[session_key]=[session_attachment(self.context.root, ledger.parent.parent, row)
+                                 for row in latest.values()]
         return result
 
     @serialized_archive

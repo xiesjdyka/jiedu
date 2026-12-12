@@ -266,6 +266,9 @@ def api_external_organizer(action:str,request:Request,payload:dict):
                                     }
                                     preview=w._candidate_preview(c,extra_context=extra_ctx)
                                     meta=w.production_apply(preview,True,'production',validate=lambda _:w._validate_candidate_evidence(c))
+                            except w.WriterCommitError as exc:
+                                w._WIKI_SNAPSHOT.invalidate()
+                                raise HTTPException(500,str(exc)) from exc
                             except Exception:
                                 meta=None
                             if meta is not None:

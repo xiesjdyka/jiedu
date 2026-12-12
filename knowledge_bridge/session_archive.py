@@ -4,6 +4,7 @@ import hashlib,json,os,re,shutil,threading,uuid
 from datetime import datetime,timezone
 from pathlib import Path
 from .durable_state import read_jsonl
+from .attachment_integrity import session_attachment
 from .session_manager import ARCHIVE_ROOT,SESSIONS_PATH,_archive_path
 from .core import ROOT,VAULT
 from .workspace import active_workspace
@@ -12,6 +13,8 @@ CANONICAL_ROOT=active_workspace().raw_archive
 ATTACHMENT_MANIFEST=active_workspace().state/"attachments"/"manifest.jsonl"
 DISPLAY_CACHE=active_workspace().cache/"archive-display.json"
 CLIENT_NAMES={"chatgpt":"ChatGPT","hermes":"Hermes","codex":"ChatGPT","cursor":"Cursor"}
+# Expand UI filters only. Codex shares the ChatGPT folder but has a separate source identity.
+_ARCHIVE_FILTER_KEYS = {"chatgpt": ("chatgpt", "chatgpt_web"), "doubao": ("doubao", "doubao_work")}
 STANDARD_MESSAGE_HEADING=re.compile(r"(?m)^## MESSAGE\s+([^\s｜|]+)\s*[｜|]\s*(USER|ASSISTANT|SYSTEM)\s*$")
 GENERIC_ARCHIVE_TITLE=re.compile(r"^(?:未命名对话(?:\s+\d{4}-\d{2}-\d{2}(?:\s+\d{4})?)?(?:\s+\[[0-9a-f]{8}\])?|[AB]|[0-9a-f]{12}|(?:hermes|chatgpt)(?:\s*[·_-].*)?)$",re.I)
 def _read_json(path,default):
@@ -260,7 +263,8 @@ def _archive_summary_stats(metadata_folder):
  messages_path=metadata_folder/"messages.jsonl"
  if not messages_path.is_file():messages_path=metadata_folder/"messages.json"
  attachments_path=metadata_folder/"attachments.jsonl"
- signatures={"messages":_file_signature(messages_path),"attachments":_file_signature(attachments_path)}
+ signatures={"messages":_file_signature(messages_path),"attachments":_file_signature(attachments_path),
+             "session_folder":metadata_folder.parent.name}
  cache_path=metadata_folder/"archive-summary.json"
  cached=_read_json(cache_path,{})
  if cached.get("version")==8 and cached.get("signatures")==signatures:
@@ -306,9 +310,10 @@ def _archive_summary_stats(metadata_folder):
   latest=inline_latest
   all_entity_candidates={str(row.get("archived_path") or row.get("stored_path")) for row in latest.values() if row.get("archived_path") or row.get("stored_path")}
  if signatures['messages'] is not None and not message_errors:latest={key:row for key,row in latest.items() if str(key[0]) in visible_message_ids}
+ workspace_root=active_workspace().root.resolve()
+ latest={key:session_attachment(workspace_root,metadata_folder.parent,row) for key,row in latest.items()}
  all_entity_candidates={str(row.get('archived_path') or row.get('stored_path')) for row in latest.values() if row.get('archived_path') or row.get('stored_path')}
  entity_paths=set()
- workspace_root=active_workspace().root.resolve()
  for stored in all_entity_candidates:
   candidate=Path(stored);candidate=candidate if candidate.is_absolute() else workspace_root/candidate
   try:
@@ -599,7 +604,9 @@ def list_all_archive_summaries()->list[dict]:
 def filter_archive_summaries(items:list[dict],*,offset=0,limit=50,client=None,status=None,query=None)->dict:
  result=items
  client=str(client or "").strip().casefold();status=str(status or "").strip().casefold();query=str(query or "").strip().casefold()
- if client and client!="all":result=[item for item in result if str(item.get("client") or "").casefold()==client]
+ if client and client!="all":
+  keys=_ARCHIVE_FILTER_KEYS.get(client,(client,))
+  result=[item for item in result if str(item.get("client") or "").casefold() in keys]
  def is_complete(item):
   return (item.get("message_count",0)>0 and item.get("missing_attachment_count",0)==0
           and item.get("completeness") in {"已归档","完整"}
@@ -627,7 +634,10 @@ def _attachment_ledger(metadata):
 def _message_attachments(metadata, row, latest=None):
  if latest is None:latest=_attachment_ledger(metadata) if metadata is not None else {}
  message_id=str(row.get('message_id') or row.get('source_message_id') or '')
- return [a for (mid,_),a in latest.items() if mid==message_id] or row.get('attachments') or []
+ items=[a for (mid,_),a in latest.items() if mid==message_id] or row.get('attachments') or []
+ if metadata is None or not items:return items
+ root=active_workspace().root
+ return [session_attachment(root,metadata.parent,a) if isinstance(a,dict) else a for a in items]
 
 def materialize_page(session_id,before=None,limit=20,include_attachments=False):
  from .legacy_session_adoption import resolve_session

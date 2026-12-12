@@ -5,7 +5,47 @@ import hashlib
 import io
 import os
 import tempfile
+from functools import lru_cache
 from pathlib import Path
+
+
+@lru_cache(maxsize=512)
+def _sha256(path: Path, signature: tuple) -> str:
+    # Status polling must not reread a large moved attachment on every tick.
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def session_attachment(root: Path, folder: Path, row: dict) -> dict:
+    """Project a title-dependent ledger path without rewriting historical rows."""
+    stored = row.get('stored_path')
+    digest = row.get('sha256')
+    if not isinstance(stored, str) or not digest or row.get('missing') or row.get('archived_path'):
+        return row
+    path = Path(stored)
+    if path.is_absolute() or path.parent.name != '02_附件':
+        return row
+    resolved_root = Path(root).resolve()
+    resolved_folder = Path(folder).resolve()
+    if not resolved_folder.is_relative_to(resolved_root):
+        return row
+    current = resolved_folder.relative_to(resolved_root)
+    old_folder = path.parent.parent
+    if old_folder == current or old_folder.parent != current.parent:
+        return row
+    # A different session may already occupy the old title. Only consider
+    # the exact entity in this session's folder, verified by its full digest.
+    candidate = resolved_folder / '02_附件' / path.name
+    try:
+        resolved = candidate.resolve()
+        if resolved == resolved_folder / '02_附件' / path.name and resolved.is_relative_to(resolved_root):
+            stat = resolved.stat()
+            sig = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            if _sha256(resolved, sig) == digest:
+                return dict(row, stored_path=resolved.relative_to(resolved_root).as_posix())
+    except OSError:
+        pass
+    return dict(row, status='missing', missing=True, stored_path=None)
 
 
 def store_verified(folder: Path, name_for_digest, *, source=None, data=None,

@@ -31,7 +31,7 @@ from knowledge_bridge.organizer import Organizer
 from knowledge_bridge.passage_search import file_version
 from knowledge_bridge.retrieval import RetrievalService
 from knowledge_bridge.workspace import initialize_workspace
-from knowledge_bridge.writer_core import section_hash, sha
+from knowledge_bridge.writer_core import Writer, WriterCommitError, section_hash, sha
 
 
 def _iso(dt: datetime) -> str:
@@ -178,6 +178,41 @@ class Phase3WikiAutomationTests(unittest.TestCase):
     # =========================================================================
     # 1. Cooldown reads messages.jsonl tail timestamp & preserves search/archive visibility
     # =========================================================================
+
+    def test_cooldown_reads_a_single_long_final_message_across_blocks_and_respects_2mib_cap(self):
+        now = datetime.now(timezone.utc)
+        old = _iso(now - timedelta(days=30))
+        recent = _iso(now - timedelta(hours=1))
+        for stamp, fallback, cooling in ((old, recent, False), (recent, old, True)):
+            with self.subTest(cooling=cooling):
+                doc = self._create_session(
+                    f"ChatGPT/长消息{cooling}", title="历史补档", source_key="codex",
+                    session_key=f"long-{cooling}", manifest_extra={"updated_at": fallback},
+                    messages=[
+                        {"role": "user", "content": "请总结讨论。", "timestamp": old},
+                        {"role": "assistant", "content": "这是多字节回复。" * 4000,
+                         "source_position": {"event_timestamp": stamp}},
+                    ],
+                )
+                path = doc.parent.parent / "03_元数据" / "messages.jsonl"
+                path.write_bytes(path.read_bytes().rstrip() + b'\r\n{"unfinished":')
+                wiki = KnowledgeWiki(self.context)
+                rel = self.context.relative(doc)
+                result = wiki._scan_evidence_admission(wiki.policy(), evidence_files=[(doc, rel)])
+                self.assertEqual(int(cooling), result["cooling_down_count"])
+                self.assertEqual(not cooling, bool(result["admitted"]))
+
+        # Oversized corrupt single line exceeding 2 MiB hard cap stops safely & falls back to manifest
+        huge_doc = self._create_session(
+            "ChatGPT/超长损坏行", title="超长损坏行", source_key="codex",
+            session_key="huge-corrupt", manifest_extra={"updated_at": recent},
+            messages=[{"role": "user", "content": "短消息", "timestamp": old}],
+        )
+        huge_path = huge_doc.parent.parent / "03_元数据" / "messages.jsonl"
+        huge_path.write_bytes(b'{"role":"assistant","content":"' + (b"x" * (2 * 1024 * 1024 + 65536)))
+        rows = list(knowledge_wiki._tail_message_rows(huge_path))
+        self.assertEqual([], rows)
+        self.assertIsNone(knowledge_wiki._tail_message_timestamp(huge_path))
 
     def test_cooldown_uses_messages_tail_timestamp_ignores_backfill_mtime_and_keeps_visibility(self):
         now_dt = datetime.now(timezone.utc)
@@ -873,6 +908,56 @@ class Phase3WikiAutomationTests(unittest.TestCase):
         r_undo_blocked = self.http.post(f"/api/memory/writer/versions/{v2}/undo")
         self.assertEqual(409, r_undo_blocked.status_code, r_undo_blocked.text)
         self.assertEqual(manual_text, doc.read_text("utf-8"))
+
+    def test_writer_commit_error_propagates_500_on_auto_merge_and_undo_and_recovers_prepared_audit(self):
+        ev = self._evidence_for(self._write_md("90_原始档案/提交审计证据.md", "验证 WriterCommitError 与恢复审计。\n"))
+        rel = "03_知识/提交审计.md"
+        doc = self._write_md(rel, "## 当前进展\n\n旧内容。\n")
+        self.assertEqual(200, self.http.post("/api/wiki/policy", json={"auto_merge_low_risk": True}).status_code)
+
+        # 1. Post-write audit failure during auto-merge MUST propagate HTTP 500 (never silently report pending)
+        with patch.object(Writer, "_audit", side_effect=OSError("disk audit full")):
+            r_err = self.http.post(
+                "/api/client-access/organizer/submit",
+                headers=self._auth_headers(),
+                json={
+                    "target_path": rel, "action": "patch_section", "section": "当前进展",
+                    "expected_section_hash": section_hash(doc.read_text("utf-8"), "当前进展"),
+                    "proposed_content": "已落盘但审计失败。", "reason": "审计异常测试",
+                    "evidence": [ev], "request_id": "req-writer-commit-err",
+                },
+            )
+        self.assertEqual(500, r_err.status_code, r_err.text)
+        self.assertIn("已写入版本 v_", r_err.json()["detail"])
+        self.assertIn("已落盘但审计失败。", doc.read_text("utf-8"))
+
+        # 2. Prepared recovery in apply() & undo_prepared recovery in undo() both complete audit,
+        #    and torn audit.jsonl trailing line is preserved cleanly with a newline separator.
+        w = production_writer.writer("production")
+        audit_path = w.versions / "audit.jsonl"
+        audit_path.parent.mkdir(parents=True, exist_ok=True)
+        audit_path.write_bytes(b'{"partial_torn":')
+        rel2 = "03_知识/恢复审计.md"
+        preview = w.preview(rel2, "恢复", "恢复正文。", action="create")
+        with patch.object(w, "_finish_apply", side_effect=WriterCommitError("模拟 prepared 阶段中断")):
+            with self.assertRaises(WriterCommitError):
+                w.apply(preview, True)
+        manifest_path = w.versions / ("v_" + preview["preview_id"]) / "manifest.json"
+        self.assertEqual("prepared", json.loads(manifest_path.read_text("utf-8"))["state"])
+        recovered = w.apply(preview, True)
+        self.assertEqual("applied", recovered["state"])
+
+        # 3. Post-restore audit failure during undo() raises WriterCommitError -> HTTP 500 on route
+        with patch.object(Writer, "_audit", side_effect=OSError("undo audit failed")):
+            r_undo_err = self.http.post(f"/api/memory/writer/versions/{recovered['version']}/undo")
+        self.assertEqual(500, r_undo_err.status_code, r_undo_err.text)
+        self.assertIn("已撤销版本", r_undo_err.json()["detail"])
+
+        # Verify torn line preserved and recovered apply audit written on its own valid JSON line
+        audit_lines = audit_path.read_text("utf-8").splitlines()
+        self.assertEqual('{"partial_torn":', audit_lines[0])
+        self.assertEqual(recovered["version"], json.loads(audit_lines[1])["version"])
+        self.assertEqual("apply", json.loads(audit_lines[1])["action"])
 
 
 if __name__ == "__main__":
