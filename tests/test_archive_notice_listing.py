@@ -9,6 +9,18 @@ from knowledge_bridge.inbox_capture import capture
 class ArchiveNoticeListingTests(unittest.TestCase):
  setUp=Fixture.setUp
  legacy=Fixture.legacy
+ def test_product_filter_includes_source_variants_before_pagination(self):
+  sources=['codex','chatgpt','chatgpt_web','doubao','doubao_work','custom_doubao']
+  rows=[{'client':key,'session_title':'example'} for key in sources]
+  for key,expected in [('chatgpt',['chatgpt','chatgpt_web']),('doubao',['doubao','doubao_work']),
+                       ('codex',['codex']),('chatgpt_web',['chatgpt_web']),('custom_doubao',['custom_doubao'])]:
+   with self.subTest(client=key):
+    result=sa.filter_archive_summaries(rows,client=key,query='example')
+    self.assertEqual(expected,[row['client'] for row in result['items']])
+  page=sa.filter_archive_summaries(rows,client='DOUBAO',offset=1,limit=1)
+  self.assertEqual(2,page['total'])
+  self.assertEqual('doubao_work',page['items'][0]['client'])
+  self.assertEqual(sources,[row['client'] for row in rows])
  def adopted(self,system=False):
   folder,rows=self.legacy('hermes:listing',1);item=self.store.ensure_session(source_key='hermes',source_session_id='hermes:listing',source_instance='desktop',title='fixture');provenance={'adapter':'hermes_sqlite_readonly','source_role':'user','display_semantics':'system_notice','knowledge_eligible':False} if system else {}
   self.store.append_normalized_message(item['session_key'],NormalizedMessage(message_id='current-0',role='system' if system else 'user',content=rows[0]['original_text'],timestamp=rows[0]['timestamp'],provenance=provenance),materialize=False);self.store.materialize_session(item['session_key']);return folder,item
