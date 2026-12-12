@@ -27,11 +27,6 @@
           "basis": "implementation_inspected"
         },
         {
-          "path": "knowledge_bridge/workspace_migration.py",
-          "sha256": "15375208c6080ff0eff942c25663de93f3e5fed61c9e9a6a0c57e0361ed921bf",
-          "basis": "implementation_inspected"
-        },
-        {
           "path": "knowledge_bridge/package_layout.py",
           "sha256": "18c3514a6cd837bab04c4c6b014192385dd9ada2866f3936fa2d5a55922c438d",
           "basis": "implementation_inspected"
