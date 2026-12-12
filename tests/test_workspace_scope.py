@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import knowledge_bridge
 from knowledge_bridge.workspace import initialize_workspace, load_workspace
-from knowledge_bridge.search_scopes import files_for_scope, rebuild_scope_stable
+from knowledge_bridge.search_scopes import files_for_scope, rebuild_scope_stable, scope_health, workspace_candidates
 from knowledge_bridge.retrieval import RetrievalService
 from knowledge_bridge.client_access import (KnowledgeScope, ClientIdentityRegistry,
     ClientPermissionService, ClientAccessGate, PolicyDecision, resolve_document_target)
@@ -18,6 +18,50 @@ from knowledge_bridge.source_reading import read_source
 
 
 class WorkspaceScopeTests(unittest.TestCase):
+    def test_zero_cache_age_rechecks_even_within_one_clock_tick(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ctx = initialize_workspace(Path(temporary)/'vault')
+            note = ctx.root/'note.md'
+            note.write_bytes(b'original')
+            rebuild_scope_stable('workspace', ctx)
+            with patch('knowledge_bridge.search_scopes.time.monotonic', return_value=10):
+                self.assertTrue(scope_health(ctx)['workspace']['manifest_fresh'])
+                note.write_bytes(b'updated contents')
+                self.assertFalse(scope_health(ctx, max_age_seconds=0)['workspace']['manifest_fresh'])
+
+    def test_mid_scan_edit_keeps_prior_index_until_stable_retry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ctx = initialize_workspace(Path(temporary)/'vault')
+            first, second = ctx.root/'a.md', ctx.root/'b.md'
+            first.write_bytes(b'OldNote')
+            second.write_bytes(b'Other')
+            prior = rebuild_scope_stable('workspace', ctx)
+            manifest = ctx.index_root('workspace')/'manifest.json'
+            database = manifest.with_name('documents.sqlite3')
+            before = manifest.read_bytes(), database.read_bytes()
+            original_read = Path.read_bytes
+
+            def edit_when_reading_second(path):
+                if path == second and original_read(first) != b'ChangedNote':
+                    first.write_bytes(b'ChangedNote')
+                return original_read(path)
+
+            with patch.object(Path, 'read_bytes', edit_when_reading_second):
+                changed = rebuild_scope_stable('workspace', ctx, attempts=1)
+            self.assertFalse(changed['stable_snapshot'])
+            self.assertEqual(prior['file_count'], changed['file_count'])
+            self.assertEqual(prior['generation'], changed['generation'])
+            self.assertEqual(before, (manifest.read_bytes(), database.read_bytes()))
+            self.assertFalse(scope_health(ctx)['workspace']['manifest_fresh'])
+            self.assertFalse(list(database.parent.glob('.documents-*')))
+            first.write_bytes(b'AnotherNote')
+            with patch.object(Path, 'read_bytes', edit_when_reading_second):
+                rebuilt = rebuild_scope_stable('workspace', ctx)
+            self.assertTrue(rebuilt['stable_snapshot'])
+            self.assertEqual(2, rebuilt['attempts'])
+            self.assertNotEqual(prior['generation'], rebuilt['generation'])
+            self.assertEqual([first], workspace_candidates(ctx,'ChangedNote'))
+
     def test_ordinary_markdown_search_returns_source_and_original_without_modifying_notes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)/'Obsidian';root.mkdir()

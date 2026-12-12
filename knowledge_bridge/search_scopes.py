@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from collections import Counter
+from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -214,21 +215,8 @@ def evidence_selection_status(context: WorkspaceContext | None = None) -> dict:
     context=context or active_workspace();return _canonical_evidence_selection(context)[1]
 
 
-def rebuild_scope(scope: str, context: WorkspaceContext | None = None) -> dict:
-    context = context or active_workspace()
-    files = files_for_scope(context, scope)
+def _scope_records(context, scope, files, database):
     records = []
-    chunk_count = 0
-    generation = uuid.uuid4().hex if scope == 'workspace' else None
-    database_path = context.index_root('workspace') / 'documents.sqlite3'
-    temporary_db = database_path.with_name(f'.documents-{generation}.sqlite3') if generation else None
-    if temporary_db:
-        temporary_db.parent.mkdir(parents=True, exist_ok=True)
-    database = sqlite3.connect(temporary_db) if temporary_db else None
-    if database:
-        database.execute('CREATE TABLE documents(path TEXT PRIMARY KEY, content TEXT NOT NULL)')
-        database.execute('CREATE TABLE metadata(generation TEXT NOT NULL)')
-        database.execute('INSERT INTO metadata VALUES (?)', (generation,))
     for path in files:
         raw = path.read_bytes()
         text = raw.decode("utf-8-sig", errors="replace")
@@ -238,23 +226,60 @@ def rebuild_scope(scope: str, context: WorkspaceContext | None = None) -> dict:
             from .passage_search import metadata,passages
             _,begin=metadata(text);chunks=len(list(passages(text,begin)))
         else:chunks = max(1, len([x for x in re.split(r"\n\s*\n", text) if x.strip()])) if text.strip() else 0
-        chunk_count += chunks
         records.append({
             "path": context.relative(path), "sha256": hashlib.sha256(raw).hexdigest(),
             "bytes": len(raw), "chunks": chunks,
             "modified_at": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(),
         })
+    return records
+
+
+def rebuild_scope(scope: str, context: WorkspaceContext | None = None) -> dict:
+    context = context or active_workspace()
+    files = files_for_scope(context, scope)
+    # Take the baseline before reading any content. A later edit to a file
+    # already indexed must not make its stale text look current.
+    fingerprint = _filesystem_fingerprint(context, files)
+    generation = uuid.uuid4().hex if scope == 'workspace' else None
+    database_path = context.index_root('workspace') / 'documents.sqlite3'
+    temporary_db = database_path.with_name(f'.documents-{generation}.sqlite3') if generation else None
+    if temporary_db:
+        temporary_db.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        connection = closing(sqlite3.connect(temporary_db)) if temporary_db else nullcontext()
+        with connection as database:
+            if database:
+                database.execute('CREATE TABLE documents(path TEXT PRIMARY KEY, content TEXT NOT NULL)')
+                database.execute('CREATE TABLE metadata(generation TEXT NOT NULL)')
+                database.execute('INSERT INTO metadata VALUES (?)', (generation,))
+            try:
+                records = _scope_records(context, scope, files, database)
+            except FileNotFoundError:
+                records = None
+            if database and records is not None:
+                database.commit()
+        if records is None or fingerprint != _filesystem_fingerprint(context, files_for_scope(context, scope)):
+            with _STATUS_LOCK:_STATUS_CACHE.pop(context.workspace_id, None)
+            # Report the last published counts, never those of the discarded scan.
+            prior = scope_status(context)[scope]
+            if not isinstance(prior,dict) or prior.get('workspace_id') != context.workspace_id:
+                prior = {'scope':scope, 'workspace_id':context.workspace_id, 'file_count':0,
+                         'chunk_count':0, 'files':[], 'layers':{}}
+            return prior | {'stable_snapshot': False}
+        if temporary_db:
+            os.replace(temporary_db, database_path)
+    finally:
+        if temporary_db:
+            temporary_db.unlink(missing_ok=True)
     result = {
         "scope": scope, "workspace_id": context.workspace_id, "format": "jiedu-scope-index-v1",
-        "file_count": len(records), "chunk_count": chunk_count,
+        "file_count": len(records), "chunk_count": sum(row['chunks'] for row in records),
         "layers": dict(Counter(Path(x["path"]).parts[0] for x in records)),
         "files": records, "rebuilt_at": datetime.now(timezone.utc).isoformat(),
-        "filesystem_fingerprint": _filesystem_fingerprint(context, files),
+        "filesystem_fingerprint": fingerprint,
         "rebuildable": True,
     }
-    if database:
-        database.commit();database.close()
-        os.replace(temporary_db, database_path)
+    if generation:
         result['generation'] = generation
         result['retrieval_mode'] = 'keyword'
         result['vector_count'] = 0
@@ -264,7 +289,7 @@ def rebuild_scope(scope: str, context: WorkspaceContext | None = None) -> dict:
     temporary.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, target)
     with _STATUS_LOCK:_STATUS_CACHE.pop(context.workspace_id, None)
-    return result
+    return result | {'stable_snapshot': True}
 
 
 def workspace_candidates(context: WorkspaceContext, query: str, limit: int = 256) -> list[Path]:
@@ -325,9 +350,7 @@ def rebuild_scope_stable(scope: str, context: WorkspaceContext | None = None, at
     context=context or active_workspace();result={}
     for attempt in range(max(1,int(attempts))):
         result=rebuild_scope(scope,context)
-        files=files_for_scope(context,scope)
-        stable=result.get('file_count')==len(files) and result.get('filesystem_fingerprint')==_filesystem_fingerprint(context,files)
-        if stable:return result|{'stable_snapshot':True,'attempts':attempt+1}
+        if result['stable_snapshot']:return result|{'attempts':attempt+1}
     return result|{'stable_snapshot':False,'attempts':max(1,int(attempts))}
 
 
@@ -357,7 +380,7 @@ def scope_health(context: WorkspaceContext | None = None, *, max_age_seconds: fl
     context=context or active_workspace();now=time.monotonic()
     with _STATUS_LOCK:
         cached=_STATUS_CACHE.get(context.workspace_id)
-        if cached and now-cached['at']<=max(0,float(max_age_seconds)):
+        if cached and 0 <= now-cached['at'] < float(max_age_seconds):
             return cached['value']
     manifests=scope_status(context);result={}
     for scope in ('formal','evidence','inbox','workspace'):
@@ -414,15 +437,18 @@ def search_scope(query: str, scope: str = "formal", limit: int = 10,
     context = context or active_workspace()
     if scope not in SCOPES:raise ValueError('无效检索范围')
     from .passage_search import search
-    if scope=='workspace':
-        allowed={context.relative(path):path for path in files_for_scope(context,'workspace')}
-        semantic=[allowed[row['source_path']] for row in options.get('vector_hits',())
-                  if row.get('source_path') in allowed]
-        files=list(dict.fromkeys(semantic+workspace_candidates(context,query)))
-    else:files=files_for_scope(context,scope)
+    files=files_for_scope(context,scope)
     redirects=[]
     if scope=='formal' and not any(options.get(key) for key in ('folder','project','source_type')):
         files,redirects=_formal_compatibility_selection(context,files)
+    semantic=[]
+    if scope in {'formal','evidence','workspace'} and options.get('vector_hits'):
+        # Reorder only the already selected files. Never add stale, excluded
+        # or compatibility-only documents from the vector index.
+        allowed={path.relative_to(context.root).as_posix():path for path in files}
+        semantic=[allowed[row['source_path']] for row in options['vector_hits'] if row.get('source_path') in allowed]
+    if scope=='workspace':files=workspace_candidates(context,query)
+    if semantic:files=list(dict.fromkeys(semantic+files))
     result=search(query,scope,context,files,limit=max(1,min(int(limit),50)),**options)
     if redirects:result['compatibility_redirects']=redirects
     return result
