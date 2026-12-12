@@ -33,6 +33,7 @@ ARCHIVE_POLICIES = {"selected", "all", "paused"}
 DEFAULT_BACKGROUND_BATCH_SIZE = 6
 DEFAULT_MANUAL_BATCH_SIZE = 8
 VISIBLE_ASSISTANT_PHASES = {"commentary", "final_answer", "final"}
+DELIVERY_DIGEST = re.compile(r'[ \t]*\n[ \t]*SHA-?256[ \t]*[:：][ \t]*([a-f0-9]{64})[ \t]*(?=\n|$)', re.I)
 ATTACHMENT_TYPES = {"input_image", "input_file", "image", "file", "local_image", "attachment"}
 KNOWN_RESPONSE_INTERNAL = {"reasoning", "custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"}
 KNOWN_TOP_LEVEL_INTERNAL = {"session_meta", "event_msg", "world_state", "turn_context", "compacted"}
@@ -983,8 +984,11 @@ class CodexSourceAdapter:
             path = self._resolve_attachment(locator)
             if path is None or path.suffix.casefold() not in allowed or str(path) in seen:continue
             seen.add(str(path))
-            result.append(self._attachment({'type':'file','local_path':str(path),'name':path.name,
-                          'id':'delivery:'+hashlib.sha256(str(path).encode('utf-8')).hexdigest()}))
+            spec = self._attachment({'type':'file','local_path':str(path),'name':path.name,
+                                     'id':'delivery:'+hashlib.sha256(str(path).encode('utf-8')).hexdigest()})
+            # Bind only an explicit digest immediately following this link.
+            digest = DELIVERY_DIGEST.match(text, match.end())
+            result.append(replace(spec, expected_sha256=digest[1].lower()) if digest else spec)
         return result
 
     def _review_file_deliveries(self, eligible_ids):
