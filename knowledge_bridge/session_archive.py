@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib,json,os,re,shutil,threading,uuid
 from datetime import datetime,timezone
 from pathlib import Path
+from .durable_state import read_jsonl
 from .session_manager import ARCHIVE_ROOT,SESSIONS_PATH,_archive_path
 from .core import ROOT,VAULT
 from .workspace import active_workspace
@@ -166,15 +167,15 @@ def _read_message_page(path:Path,before=None,limit=20):
   return all_rows[start:end],start,end,total
 
 def _read_message_rows(path):
- text=path.read_text("utf-8")
  if path.suffix.casefold()==".json":
-  value=json.loads(text);return value if isinstance(value,list) else []
+  value=json.loads(path.read_text("utf-8"));return value if isinstance(value,list) else []
  rows=[]
- for line in text.splitlines():
-  if not line.strip():continue
-  try:row=json.loads(line)
-  except ValueError:continue
-  if isinstance(row,dict):rows.append(row)
+ with path.open(encoding="utf-8") as stream:
+  for line in stream:
+   if not line.strip():continue
+   try:row=json.loads(line)
+   except ValueError:continue
+   if isinstance(row,dict):rows.append(row)
  return rows
 def _standardized_rows(files,session_id):
  rows=[]
@@ -660,7 +661,7 @@ def materialize_page(session_id,before=None,limit=20,include_attachments=False):
   if not metadata:raise ValueError("会话不存在")
   source=_archive_path(session_id,ARCHIVE_ROOT)
   if not source.is_file():raise ValueError("会话原文不存在")
-  rows=[json.loads(line) for line in source.read_text("utf-8").splitlines() if line.strip()]
+  rows=read_jsonl(source)
   item={"session_id":session_id,"session_title":metadata.get("session_title"),
         "client":metadata.get("client_id"),"source":metadata.get("source"),
         "started_at":metadata.get("started_at"),"updated_at":metadata.get("last_activity_at"),
@@ -755,7 +756,7 @@ def _materialize_locked(session_id,source_latest=None):
  if imported:return imported
  sessions=_read_json(SESSIONS_PATH,{"sessions":{}}).get("sessions",{});item=sessions.get(session_id)
  if not item:raise ValueError("会话不存在")
- source=_archive_path(session_id,ARCHIVE_ROOT); rows=[json.loads(x) for x in source.read_text("utf-8").splitlines() if x.strip()]
+ source=_archive_path(session_id,ARCHIVE_ROOT); rows=read_jsonl(source)
  # New archives use a stable source identity and an owner-facing title folder.
  # Legacy classified/hash archives above remain read-only compatible.
  if CANONICAL_ROOT.resolve()==active_workspace().raw_archive.resolve() and SESSIONS_PATH.resolve()==active_workspace().sessions_state.resolve():

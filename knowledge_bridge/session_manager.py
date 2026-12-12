@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .durable_state import read_jsonl
 from .workspace import active_workspace
 
 
@@ -70,7 +71,7 @@ def _archive_path(session_id: str, root: Path = ARCHIVE_ROOT) -> Path:
 def _read_archive(path: Path) -> list[dict]:
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text("utf-8").splitlines() if line.strip()]
+    return read_jsonl(path)
 
 
 def _append_archive(path: Path, record: dict) -> None:

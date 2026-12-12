@@ -24,6 +24,36 @@ class RepairTests(unittest.TestCase):
         self.root=Path(self.tmp.name);self.context=initialize_workspace(self.root/'workspace')
         self.store=ArchiveStore(self.context,recover=False)
 
+    def test_jsonl_fallback_preserves_unicode_separators_and_skips_only_bad_rows(self):
+        path = self.root / "messages.jsonl"
+        rows = [{"content": "甲\u2028乙\u2029丙\u0085丁"}, {"content": "后续"}]
+        encoded = [json.dumps(row, ensure_ascii=False) for row in rows]
+        path.write_bytes((encoded[0] + "\r\n\r\n{broken\n" + encoded[1]).encode("utf-8"))
+        with self.assertRaises(json.JSONDecodeError):
+            self.store._message_rows(path)
+        self.assertEqual(rows, archive._read_message_rows(path))
+        self.assertEqual((rows, 0, 2, 2), archive._read_message_page(path))
+
+    def test_live_session_unicode_separators_survive_replay_and_projection(self):
+        from knowledge_bridge import manual_extraction
+        sid = "codex:unicode"
+        text = "甲\u2028乙\u2029丙\u0085丁"
+        sessions = self.context.sessions_state
+        raw = self.context.raw_message_store
+        paths = {"state_path": sessions, "archive_root": raw}
+        manager.session_start(sid, "codex", "fixture", "full", **paths)
+        args = (sid, "m1", "user", text, "2026-01-01T00:00:00Z")
+        self.assertTrue(manager.session_append(*args, **paths)["saved"])
+        self.assertTrue(manager.session_append(*args, **paths)["duplicate"])
+        self.assertEqual(text, manual_extraction._messages(sid, raw)[0]["original_text"])
+        with patch.object(archive, "active_workspace", return_value=self.context), \
+             patch.multiple(archive, SESSIONS_PATH=sessions, ARCHIVE_ROOT=raw,
+                            CANONICAL_ROOT=self.context.raw_archive, ATTACHMENT_MANIFEST=self.root / "absent.jsonl"), \
+             patch("knowledge_bridge.original_archive_import.get_session", return_value=None):
+            self.assertEqual(text, archive.materialize_page(sid)["messages"][0]["original_text"])
+            archive.materialize(sid)
+            self.assertEqual(text, archive.read_message("m1", sid)["content"])
+
     def test_identical_conversation_render_keeps_source_version(self):
         from knowledge_bridge.passage_search import file_version
         session=self.store.ensure_session(source_key='codex',source_session_id='stable-render',title='fixture')
