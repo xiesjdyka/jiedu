@@ -180,6 +180,95 @@ class CodexSourceAdapterTests(unittest.TestCase):
         self.assertEqual("改名后的会话", updated["title"]); self.assertEqual(2, len(updated["title_history"]))
         self.assertEqual(one, updated["source_session_id"])
 
+    def test_renamed_archive_rebinds_attachments_without_rewriting_evidence(self):
+        from knowledge_bridge import session_archive
+        from knowledge_bridge.search_scopes import files_for_scope
+        sid = "renamed-delivery"
+        data = b"# Original\n\nunique-attachment-text"
+        (self.codex / "attachments" / "note.md").write_bytes(data)
+        msg = _message("m01", "user", "attached", attachments=[
+            {"type": "input_file", "name": "note.md", "path": "note.md"}])
+        source = self._source(sid, [msg])
+        self._index([(sid, "Before")])
+        adapter = self._adapter()
+        self._authorize(adapter, sid)
+        self.assertEqual(1, adapter.sync(manual=True)["saved_messages"])
+        session, = adapter.store._registry()["sessions"].values()
+        key = session["session_key"]
+        old = self.workspace.root / adapter.store.attachment_status(key)[0]["stored_path"]
+        ledger = Path("03_元数据/attachments.jsonl")
+        original = (self.workspace.root / session["relative_path"] / ledger).read_bytes()
+        self._index([(sid, "After")])
+        adapter.sync(manual=True)
+        folder = Path(adapter.store.session(key)["archive_path"])
+        self.assertEqual("After", folder.name)
+        current = folder / "02_附件" / old.name
+        self.assertEqual(data, current.read_bytes())
+        # Another session can reuse the old title. Never read its file.
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"unrelated")
+        self.assertEqual(self.workspace.relative(current), adapter.store.attachment_status(key)[0]["stored_path"])
+        with mock.patch.object(session_archive, "active_workspace", return_value=self.workspace), \
+             mock.patch.object(session_archive, "CANONICAL_ROOT", self.workspace.raw_archive):
+            page = session_archive.materialize_page(key, include_attachments=True)
+            self.assertEqual(self.workspace.relative(current), page["messages"][0]["attachments"][0]["stored_path"])
+        self.assertIn(current, files_for_scope(self.workspace, "evidence"))
+        replacement = source.with_suffix(".replacement")
+        replacement.write_bytes(source.read_bytes() + _line(_message("m02", "user", "next")))
+        os.replace(replacement, source)
+        self.assertEqual(1, adapter.sync(manual=True)["saved_messages"])
+        self.assertEqual(original, (folder / ledger).read_bytes())
+        current.write_bytes(b"corrupt")
+        self.assertTrue(adapter.store.attachment_status(key)[0]["missing"])
+        self.assertNotIn(current, files_for_scope(self.workspace, "evidence"))
+
+    def test_missing_delivery_retry_requires_evidence_and_preserves_cursor(self):
+        sid = "missing-delivery"
+        report = self.base / "result.txt"
+        other = self.base / "other.txt"
+        digest = hashlib.sha256(b"correct version").hexdigest()
+        text = f"[Report](<{report}>)\nSHA-256: {digest}\n\n[Other](<{other}>)"
+        source = self._source(sid, [_message("m01", "assistant", text, phase="final_answer")])
+        self._index([(sid, "Reports")])
+        adapter = self._adapter()
+        self._authorize(adapter, sid)
+        self.assertEqual(1, adapter.sync(manual=True)["saved_messages"])
+        session, = adapter.store._registry()["sessions"].values()
+        key = session["session_key"]
+        self.assertEqual(2, sum(r["missing"] for r in adapter.store.attachment_status(key)))
+        report.write_bytes(b"unrelated")
+        other.write_bytes(b"correct version")
+        with source.open("ab") as stream:
+            stream.write(_line(_message("m02", "user", "next")))
+        self.assertEqual(1, adapter.sync(manual=True)["saved_messages"])
+        self.assertEqual(2, sum(r["missing"] for r in adapter.store.attachment_status(key)))
+        report.write_bytes(b"correct version")
+        adapter = self._adapter()
+        adapter.sync(manual=True)
+        rows = {r["original_name"]: r for r in adapter.store.attachment_status(key)}
+        self.assertTrue(rows["other.txt"]["missing"])
+        self.assertEqual(digest, rows["result.txt"]["sha256"])
+        self.assertEqual(source.stat().st_size, adapter.status()["current_cursors"][sid]["confirmed_offset"])
+
+    def test_delivery_digest_mismatch_on_first_sync_does_not_block_messages(self):
+        sid = "wrong-delivery"
+        report = self.base / "report.txt"
+        report.write_bytes(b"newer file")
+        digest = hashlib.sha256(b"old file").hexdigest()
+        self._source(sid, [
+            _message("m01", "assistant", f"[Report](<{report}>)\nSHA256：{digest}", phase="final_answer"),
+            _message("m02", "user", "next"),
+        ])
+        self._index([(sid, "Reports")])
+        adapter = self._adapter()
+        self._authorize(adapter, sid)
+        self.assertEqual(2, adapter.sync(manual=True)["saved_messages"])
+        session, = adapter.store._registry()["sessions"].values()
+        row, = adapter.store.attachment_status(session["session_key"])
+        self.assertTrue(row["missing"])
+        self.assertIsNone(row["stored_path"])
+        self.assertEqual([], list((self.workspace.root / session["relative_path"] / "02_附件").iterdir()))
+
     def test_attachment_copy_collision_missing_and_retry_without_absolute_manifest_path(self):
         sid = "attachment-session"
         first = self.codex / "attachments" / "one" / "same.bin"; first.parent.mkdir(); first.write_bytes(b"one")

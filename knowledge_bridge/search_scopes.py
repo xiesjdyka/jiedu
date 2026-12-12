@@ -16,6 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .workspace import WorkspaceContext, active_workspace
+from .attachment_integrity import session_attachment
 from .conversation_visibility import EXCLUDED_ROLES, exclusion_aliases, exclusion_reason, _content_digest
 
 
@@ -172,6 +173,10 @@ def _canonical_evidence_selection(context: WorkspaceContext) -> tuple[list[Path]
                 # but don't walk Windows filesystem ancestry for every image,
                 # video and installer in the attachment ledger on every tick.
                 if candidate.suffix.casefold()!='.md' and not candidate.is_symlink():continue
+                if not spec.get('archived_path'):
+                    stored=session_attachment(context.root,archive,spec).get('stored_path')
+                    if not stored:continue
+                    candidate=context.root/stored
                 try:resolved=candidate.resolve();resolved.relative_to(resolved_root)
                 except (OSError,ValueError):continue
                 # Plain-text RAW_SOURCE exports are conversation containers and

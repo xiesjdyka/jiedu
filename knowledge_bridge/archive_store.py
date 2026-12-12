@@ -13,11 +13,12 @@ import threading
 from contextlib import contextmanager
 from functools import wraps
 from filelock import FileLock
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .workspace import WorkspaceContext, require_active_workspace
+from .attachment_integrity import SourceMismatchError, session_attachment
 from .durable_state import read_jsonl, read_object, write_object, StateCorruptError
 
 
@@ -497,6 +498,9 @@ class ArchiveStore:
             row = None
             if previous and not previous.get('missing') and previous.get('sha256') and previous.get('stored_path'):
                 # A captured historical entity cannot be replaced by a later file at the same path.
+                previous = session_attachment(self.context.root, ledger.parent.parent, previous)
+                if previous.get('missing'):
+                    raise OSError('改名后的归档附件不存在或 SHA256 校验失败；保留原件等待核查')
                 archived = (self.context.root / previous['stored_path']).resolve()
                 if self.context.raw_archive.resolve() not in archived.parents:
                     raise ValueError('附件归档路径越界')
@@ -509,15 +513,23 @@ class ArchiveStore:
                 row = dict(previous, status=previous.get('status') or 'available',
                            missing=False, size_bytes=previous.get('size_bytes') or archived.stat().st_size)
             review = reviews.get(review_key(session_key, message_id, spec.reference), {})
-            if row is None and previous and review.get('decision') == 'unresolved' and spec.inline_data is None:
-                # A reviewed historical gap needs identity evidence, not mere path reappearance.
-                continue
+            if row is None and previous and spec.inline_data is None:
+                if review.get('decision') == 'unresolved':
+                    continue
+                # Delivery links point to mutable paths, unlike late uploads.
+                # A previously missing delivery requires proof of its version.
+                if (spec.reference or '').startswith('delivery:'):
+                    expected = previous.get('expected_sha256') or spec.expected_sha256
+                    if not expected:
+                        continue
+                    spec = replace(spec, expected_sha256=expected)
             if row is None:
                 row = self._archive_normalized_attachment(item, spec, message_id)
             original = first.get((message_id, spec.reference))
             if original and original.get("sha256") == row.get("sha256"):
                 row["duplicate"] = bool(original.get("duplicate"))
             signature = lambda value: ((value or {}).get("status"), (value or {}).get("sha256"),
+                                       (value or {}).get("expected_sha256"),
                                        (value or {}).get("stored_path"), (value or {}).get("size_bytes"),
                                        (value or {}).get("mime_type"),
                                        (value or {}).get("original_name_source"),
@@ -550,13 +562,20 @@ class ArchiveStore:
             "status": "missing", "missing": True, "duplicate": False,
             "checked_at": _now(),
         }
+        if (spec.reference or '').startswith('delivery:') and spec.expected_sha256:
+            row['expected_sha256'] = spec.expected_sha256
         if spec.inline_data is None and (source is None or not source.is_file()):
             return row
         from .attachment_integrity import store_verified
         folder = self.context.root / item["relative_path"] / "02_附件"; folder.mkdir(parents=True, exist_ok=True)
-        destination, digest, size, duplicate = store_verified(
-            folder, lambda sha: f'{sha}{extension}', source=source, data=spec.inline_data,
-            expected_sha256=spec.expected_sha256, expected_size=spec.expected_size)
+        try:
+            destination, digest, size, duplicate = store_verified(
+                folder, lambda sha: f'{sha}{extension}', source=source, data=spec.inline_data,
+                expected_sha256=spec.expected_sha256, expected_size=spec.expected_size)
+        except SourceMismatchError:
+            if 'expected_sha256' not in row:
+                raise
+            return row
         row.update({"sha256": digest, "stored_path": self.context.relative(destination),
                     "size_bytes": size, "status": "available", "missing": False,
                     "duplicate": duplicate})
@@ -578,7 +597,8 @@ class ArchiveStore:
             latest={}
             for row in self._message_rows(ledger):
                 latest[(row.get('source_message_id'),row.get('source_reference'))]=row
-            result[session_key]=list(latest.values())
+            result[session_key]=[session_attachment(self.context.root, ledger.parent.parent, row)
+                                 for row in latest.values()]
         return result
 
     @serialized_archive
