@@ -763,6 +763,29 @@ class Phase3WikiAutomationTests(unittest.TestCase):
         self.assertIn("已写入版本 v_", r_post_fail.json()["detail"])
         self.assertIn("写盘后记账失败绝不静默伪报未写入。", know_doc.read_text("utf-8"))
 
+    def test_direct_patch_of_evolution_log_requires_review(self):
+        ev = self._evidence_for(self._write_md("90_原始档案/进度.md", "本轮验收已完成。"))
+        self.assertEqual(200, self.http.post("/api/wiki/policy", json={"auto_merge_low_risk": True}).status_code)
+        for index, (path, header) in enumerate([
+            ("02_项目/演示/演进历史.md", ""),
+            ("03_知识/更新记录.md", "---\ndocument_role: evolution_log\n---\n"),
+            ("02_项目/副本/演进历史.md", "---\ndocument_role: current_snapshot\n---\n"),
+            # Oversized pages are omitted from the ontology's document index.
+            ("03_知识/长期记录.md", "---\ndocument_role: evolution_log\n---\n" + "x" * (1024 * 1024) + "\n"),
+        ]):
+            with self.subTest(path=path):
+                doc = self._write_md(path, header + "# 记录\n\n## 当前进展\n\n等待验收。\n")
+                before = doc.read_bytes()
+                response = self.http.post("/api/client-access/organizer/submit", headers=self._auth_headers(), json={
+                    "target_path": path, "action": "patch_section", "section": "当前进展",
+                    "expected_target_hash": sha(before), "proposed_content": "本轮验收已完成。",
+                    "reason": "补充进度", "evidence": [ev], "request_id": f"direct-evolution-{index}",
+                })
+                self.assertEqual(200, response.status_code, response.text)
+                self.assertEqual("pending", response.json()["status"])
+                self.assertFalse(response.json()["formal_write_performed"])
+                self.assertEqual(before, doc.read_bytes())
+
     # =========================================================================
     # 6. GET /api/wiki/auto-merges & one-click undo (with manual-edit protection)
     # =========================================================================
