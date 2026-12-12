@@ -11,7 +11,7 @@ from .conversation_visibility import visibility_operation, visibility_snapshot, 
 from .organizer import evidence_checked,reject_protected,submit
 from .client_access import resolve_document_target
 from .passage_search import file_version
-from .writer_core import Writer,save,sha
+from .writer_core import Writer,extract_section,replace_section,save,sha
 
 def now():return datetime.now(timezone.utc).isoformat()
 
@@ -215,10 +215,7 @@ class ContinuousOrganizer:
                     'model_deliverable_bytes':0,'model_actually_consumed':False}
         target=self.context.root/target_rule['path'];raw=target.read_bytes()
         if len(raw)>131072:raise ValueError('目标文件超过128KiB读取预算')
-        body=raw.decode('utf-8');pattern=re.compile(r'(?m)^## '+re.escape(section)+r'\r?\n([\s\S]*?)(?=^#{1,2} |\Z)')
-        sections=list(pattern.finditer(body))
-        if len(sections)!=1:raise ValueError('目标章节不存在或重复')
-        current_section=sections[0][1].strip()
+        current_section=extract_section(raw.decode('utf-8'),section)
         if len(current_section.encode())>32768:raise ValueError('目标章节超过32KiB模型输入预算')
         data=self.load_project(project)
         pending=[row for row in data['messages'].values() if row.get('source_id')==source_path and row.get('session_id')==session_id
@@ -265,10 +262,7 @@ class ContinuousOrganizer:
         if not callable(authorize_source):raise PermissionError('需要逐项来源读取权限检查')
         target=self.context.root/target_rule['path'];raw=target.read_bytes()
         if len(raw)>131072:raise ValueError('目标文件超过128KiB读取预算')
-        pattern=re.compile(r'(?m)^## '+re.escape(section)+r'\r?\n([\s\S]*?)(?=^#{1,2} |\Z)')
-        sections=list(pattern.finditer(raw.decode('utf-8')))
-        if len(sections)!=1:raise ValueError('目标章节不存在或重复')
-        current_section=sections[0][1].strip()
+        current_section=extract_section(raw.decode('utf-8'),section)
         if len(current_section.encode())>32768:raise ValueError('目标章节超过32KiB模型输入预算')
         with self.lock():
             state=self._project_state();data=state.setdefault('projects',{}).setdefault(project,{'messages':{},'issues':{},'source_versions':{},'archive_cursors':{}})
@@ -522,12 +516,7 @@ class ContinuousOrganizer:
     def replace_sections(old,changes,sections):
         if not changes or set(changes)-set(sections):raise PermissionError('结果超出允许更新的章节')
         for heading,body in changes.items():
-            if not isinstance(body,str) or re.search(r'(?m)^#{1,2}\s',body):raise ValueError('章节正文不能注入一级或二级标题')
-            pattern=re.compile(r'(?m)(^## '+re.escape(heading)+r'\r?\n)([\s\S]*?)(?=^#{1,2} |\Z)')
-            matches=list(pattern.finditer(old))
-            if len(matches)!=1:raise ValueError('允许章节不存在或重复，需人工核对')
-            m=matches[0];newline='\r\n' if '\r\n' in old else '\n'
-            old=old[:m.start()]+m[1]+body.strip().replace('\r\n','\n').replace('\n',newline)+newline+newline+old[m.end():]
+            old=replace_section(old,heading,body)
         return old
     def validate_project_review_content(self,candidate,content):
         """A review edit may change only the already authorized target section."""
@@ -536,9 +525,8 @@ class ContinuousOrganizer:
         if not content.strip() or len(content.encode('utf-8'))>131072:raise ValueError('审核改稿为空或超过128KiB')
         target=self.context.root/p['target_path'];raw=target.read_bytes()
         if sha(raw)!=p.get('expected_target_hash'):raise ValueError('项目目标基线已变化')
-        section=receipt['section'];pattern=re.compile(r'(?m)^## '+re.escape(section)+r'\r?\n([\s\S]*?)(?=^#{1,2} |\Z)')
-        matches=list(pattern.finditer(content))
-        if len(matches)!=1 or self.replace_sections(target.read_text('utf-8'),{section:matches[0][1]},[section]).rstrip()!=content.rstrip():
+        section=receipt['section']
+        if replace_section(target.read_text('utf-8'),section,extract_section(content,section)).rstrip()!=content.rstrip():
             raise ValueError('审核改稿只能修改已授权目标章节')
     @visibility_operation
     def validate_candidate(self,candidate):
