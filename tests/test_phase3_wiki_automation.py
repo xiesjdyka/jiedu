@@ -31,7 +31,7 @@ from knowledge_bridge.organizer import Organizer
 from knowledge_bridge.passage_search import file_version
 from knowledge_bridge.retrieval import RetrievalService
 from knowledge_bridge.workspace import initialize_workspace
-from knowledge_bridge.writer_core import section_hash, sha
+from knowledge_bridge.writer_core import Writer, section_hash, sha
 
 
 def _iso(dt: datetime) -> str:
@@ -178,6 +178,30 @@ class Phase3WikiAutomationTests(unittest.TestCase):
     # =========================================================================
     # 1. Cooldown reads messages.jsonl tail timestamp & preserves search/archive visibility
     # =========================================================================
+
+    def test_cooldown_reads_a_single_long_final_message_across_blocks(self):
+        now = datetime.now(timezone.utc)
+        old = _iso(now - timedelta(days=30))
+        recent = _iso(now - timedelta(hours=1))
+        for stamp, fallback, cooling in ((old, recent, False), (recent, old, True)):
+            with self.subTest(cooling=cooling):
+                doc = self._create_session(
+                    f"ChatGPT/长消息{cooling}", title="历史补档", source_key="codex",
+                    session_key=f"long-{cooling}", manifest_extra={"updated_at": fallback},
+                    messages=[
+                        {"role": "user", "content": "请总结讨论。", "timestamp": old},
+                        {"role": "assistant", "content": "这是多字节回复。" * 4000,
+                         "source_position": {"event_timestamp": stamp}},
+                    ],
+                )
+                path = doc.parent.parent / "03_元数据" / "messages.jsonl"
+                # CRLF, a truncated trailing row, and no final newline.
+                path.write_bytes(path.read_bytes().rstrip() + b'\r\n{"unfinished":')
+                wiki = KnowledgeWiki(self.context)
+                rel = self.context.relative(doc)
+                result = wiki._scan_evidence_admission(wiki.policy(), evidence_files=[(doc, rel)])
+                self.assertEqual(int(cooling), result["cooling_down_count"])
+                self.assertEqual(not cooling, bool(result["admitted"]))
 
     def test_cooldown_uses_messages_tail_timestamp_ignores_backfill_mtime_and_keeps_visibility(self):
         now_dt = datetime.now(timezone.utc)
@@ -762,6 +786,68 @@ class Phase3WikiAutomationTests(unittest.TestCase):
         self.assertEqual(500, r_post_fail.status_code, r_post_fail.text)
         self.assertIn("已写入版本 v_", r_post_fail.json()["detail"])
         self.assertIn("写盘后记账失败绝不静默伪报未写入。", know_doc.read_text("utf-8"))
+
+    def test_audit_failure_after_auto_merge_reports_written_and_replays_only_audit(self):
+        ev = self._evidence_for(self._write_md("90_原始档案/进度.md", "本轮验收完成。"))
+        rel = "03_知识/更新.md"
+        doc = self._write_md(rel, "## 当前进展\n\n待验收。\n")
+        self.assertEqual(200, self.http.post("/api/wiki/policy", json={"auto_merge_low_risk": True}).status_code)
+        payload = {
+            "target_path": rel, "action": "patch_section", "section": "当前进展",
+            "expected_target_hash": sha(doc.read_bytes()), "proposed_content": "本轮验收完成。",
+            "reason": "更新进度", "evidence": [ev], "request_id": "audit-retry",
+        }
+        def submit():
+            return self.http.post("/api/client-access/organizer/submit", headers=self._auth_headers(), json=payload)
+
+        with patch.object(Writer, "_audit", side_effect=OSError("audit temporarily unavailable")):
+            first = submit()
+            still_pending = submit()
+        self.assertEqual(200, first.status_code, first.text)
+        result = first.json()
+        self.assertTrue(result["formal_write_performed"])
+        self.assertTrue(result["audit_pending"])
+        self.assertEqual("written", result["status"])
+        self.assertEqual(200, still_pending.status_code, still_pending.text)
+        self.assertTrue(still_pending.json()["audit_pending"])
+        self.assertEqual("written", still_pending.json()["status"])
+        self.assertEqual(result["writer_version"], memory.candidate_source(result["candidate_id"])["writer_version"])
+        self.assertIn("本轮验收完成。", doc.read_text("utf-8"))
+        self.assertEqual(1, knowledge_wiki._recent_auto_merges_count(self.context))
+
+        edited = doc.read_bytes() + "人工新增。\n".encode()
+        doc.write_bytes(edited)
+        for _ in range(2):
+            retry = submit()
+            self.assertEqual(200, retry.status_code, retry.text)
+            self.assertEqual("written", retry.json()["status"])
+        self.assertEqual(edited, doc.read_bytes())
+        audit = self.context.versions / "formal-memory" / "audit.jsonl"
+        with audit.open(encoding="utf-8") as stream:
+            self.assertEqual([result["writer_version"]], [json.loads(line)["version"] for line in stream])
+        self.assertEqual(1, knowledge_wiki._recent_auto_merges_count(self.context))
+        self.assertEqual(409, self.http.post("/api/memory/writer/versions/" + result["writer_version"] + "/undo").status_code)
+
+    def test_retry_after_audit_flush_error_does_not_duplicate_or_rewrite(self):
+        writer = production_writer.writer("production")
+        rel = "03_知识/进度.md"
+        preview = writer.preview(rel, "进度", "进度已确认。", action="create")
+        real_audit = writer._audit
+        def fail_after_append(action, payload):
+            real_audit(action, payload)
+            raise OSError("flush failed")
+        with patch.object(writer, "_audit", side_effect=fail_after_append):
+            applied = writer.apply(preview, True)
+        self.assertTrue(applied["audit_pending"])
+        self.assertEqual(applied["version"], writer.apply(preview, True)["version"])
+        with patch.object(writer, "_audit", side_effect=OSError("unavailable during undo")):
+            self.assertTrue(writer.undo(applied["version"], True)["audit_pending"])
+        self.assertEqual({}, knowledge_wiki._formal_version_counts(self.context))
+        self.assertTrue(writer.undo(applied["version"], True)["undone"])
+        self.assertFalse((self.context.root / rel).exists())
+        with (writer.versions / "audit.jsonl").open(encoding="utf-8") as stream:
+            self.assertEqual(["apply", "undo"], [json.loads(line)["action"] for line in stream])
+        self.assertEqual({}, knowledge_wiki._formal_version_counts(self.context))
 
     def test_direct_patch_of_evolution_log_requires_review(self):
         ev = self._evidence_for(self._write_md("90_原始档案/进度.md", "本轮验收已完成。"))

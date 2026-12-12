@@ -205,6 +205,7 @@ def api_external_wiki(action:str,request:Request,payload:dict):
 def api_external_organizer(action:str,request:Request,payload:dict):
     from .. import web as w
     from ..organizer import Organizer,submit,reject_protected
+    from ..writer_core import WriterCommitError
     registry,permissions=w._client_services(request);manager=w._protection_manager(request)
     # All external organization goes through the same authenticated Console gate.
     with manager._lock,permissions._lock,registry._lock:
@@ -245,6 +246,13 @@ def api_external_organizer(action:str,request:Request,payload:dict):
                 if any(_prior_auth_expired(c) for c in prior):
                     service.require_current_delivery(client,authorization['revision'],payload.get('evidence'),payload['target_path'])
                 submit_result=submit(w.active_workspace(),client,payload['target_path'],payload['proposed_content'],payload['reason'],payload.get('evidence'),authorization=authorization,**{k:payload[k] for k in ['action','expected_target_hash','request_id','conflict_status','uncertainties','job_id','section','expected_section_hash','archive_previous_to','merge_key'] if k in payload})
+                if isinstance(submit_result,dict) and submit_result.get('status') == 'written':
+                    # The same request ID can retry a deferred audit without a new preview.
+                    from ..production_writer import writer
+                    try:
+                        writer('production').flush_pending_audit()
+                    except OSError:
+                        submit_result['audit_pending'] = True
                 if isinstance(submit_result,dict) and submit_result.get('candidate_id') and submit_result.get('status')=='pending':
                     cid=submit_result['candidate_id']
                     if wiki.policy().get('auto_merge_low_risk'):
@@ -266,6 +274,9 @@ def api_external_organizer(action:str,request:Request,payload:dict):
                                     }
                                     preview=w._candidate_preview(c,extra_context=extra_ctx)
                                     meta=w.production_apply(preview,True,'production',validate=lambda _:w._validate_candidate_evidence(c))
+                            except WriterCommitError as exc:
+                                w._WIKI_SNAPSHOT.invalidate()
+                                raise HTTPException(500, str(exc)) from exc
                             except Exception:
                                 meta=None
                             if meta is not None:
@@ -284,6 +295,8 @@ def api_external_organizer(action:str,request:Request,payload:dict):
                                     writer_version=meta['version'],
                                     formal_write_performed=True,
                                 )
+                                if meta.get('audit_pending'):
+                                    submit_result['audit_pending'] = True
                 return submit_result
             if action=='start':
                 allow(payload['scope'],'search',{'folder':payload['folder']});allow(payload['scope'],'read',{'folder':payload['folder']})

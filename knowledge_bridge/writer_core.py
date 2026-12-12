@@ -14,6 +14,23 @@ def save(path,data):atomic(path,json.dumps(data,ensure_ascii=False,indent=2).enc
 
 VERSION_ID_RE=re.compile(r'v_[a-f0-9]{12,32}')
 MAX_SECTION_BYTES=131072
+PENDING_AUDIT = 'audit.pending.jsonl'
+
+class WriterCommitError(OSError):
+    """The document was replaced, but version bookkeeping failed."""
+
+def audit_rows(path: Path):
+    try:
+        with path.open('rb') as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    yield row
+    except FileNotFoundError:
+        return
 
 # Match only potential ATX section boundaries and code fences. Keep the
 # original offsets so section hashes and untouched CRLF text stay byte-exact.
@@ -174,6 +191,7 @@ class Writer:
         if not owner_confirmed:raise PermissionError('正式写入需要 Owner 确认')
         with self.lock():
             item=self.saved_preview(preview);path=self.target(item['relative_target'])
+            self._flush_pending_audit()
             sec=item.get('secondary')
             sec_path=self.target(sec['relative_target']) if sec else None
             version='v_'+item['preview_id'];manifest=self.versions/version/'manifest.json'
@@ -184,7 +202,8 @@ class Writer:
                 sec_meta=meta.get('secondary')
                 sec_done=(not sec_meta) or (sec_path is not None and sec_path.exists() and sha(sec_path.read_bytes())==sec_meta['after_hash'])
                 if primary_done and sec_done:
-                    if meta['state']!='applied':meta['state']='applied';save(manifest,meta)
+                    if meta['state']=='prepared':
+                        return self._finish_apply(manifest, meta)
                     return meta
                 if meta['state']=='applied':raise ValueError('写入已完成，但目标随后发生变化；不会重复覆盖')
             if validate:validate(item)
@@ -214,16 +233,25 @@ class Writer:
                     if existed:atomic(path,before)
                     else:path.unlink(missing_ok=True)
                     raise
-            meta['state']='applied';save(manifest,meta)
-            ctx=meta.get('context') or {}
-            audit_payload={'version':version,'target':meta['target'],'auto_merged':ctx.get('authorization_kind')=='low_risk_auto_merge'}
-            if sec_meta is not None:audit_payload['secondary_target']=sec_meta['target']
-            self._audit('apply',audit_payload)
-            return meta
+            return self._finish_apply(manifest, meta)
+
+    def _finish_apply(self, manifest, meta):
+        meta['state'] = 'applied'
+        try:
+            save(manifest, meta)
+            payload = {'version': meta['version'], 'target': meta['target'],
+                       'auto_merged': (meta.get('context') or {}).get('authorization_kind') == 'low_risk_auto_merge'}
+            if meta.get('secondary'):
+                payload['secondary_target'] = meta['secondary']['target']
+            return meta | self._record_audit('apply', payload)
+        except Exception as exc:
+            raise WriterCommitError(f"已写入版本 {meta['version']}，版本或审计记录保存失败，请核对后再操作") from exc
+
     def undo(self,version,owner_confirmed=False,validate=None):
         if not owner_confirmed:raise PermissionError('撤销需要 Owner 确认')
         if not VERSION_ID_RE.fullmatch(version):raise ValueError('版本无效')
         with self.lock():
+            self._flush_pending_audit()
             manifest=self.versions/version/'manifest.json';meta=json.loads(manifest.read_text('utf-8'));path=self.target(meta['target'])
             sec_meta=meta.get('secondary')
             sec_path=self.target(sec_meta['target']) if sec_meta else None
@@ -234,7 +262,7 @@ class Writer:
                 meta['state']='undone';save(manifest,meta)
                 result={'undone':True,'version':version,'target':meta['target'],'restored_hash':meta['before_hash'] if meta['existed'] else None}
                 if sec_meta:result['secondary_target']=sec_meta['target']
-                return result
+                return result | self._record_audit('undo', result)
             if meta.get('state')=='undo_prepared' and primary_restored and sec_meta and not sec_restored:
                 if not sec_path.exists() or sha(sec_path.read_bytes())!=sec_meta['after_hash']:
                     raise ValueError('写入后演进目标已变化，拒绝覆盖用户修改')
@@ -245,7 +273,7 @@ class Writer:
                 else:sec_path.unlink(missing_ok=True)
                 meta['state']='undone';save(manifest,meta)
                 result={'undone':True,'restored_hash':meta['before_hash'] if meta['existed'] else None,'target':meta['target'],'version':version,'secondary_target':sec_meta['target']}
-                self._audit('undo',result);return result
+                return result | self._record_audit('undo', result)
             if not path.exists() or sha(path.read_bytes())!=meta['after_hash']:raise ValueError('写入后目标已变化，拒绝覆盖用户修改')
             if sec_meta and (not sec_path.exists() or sha(sec_path.read_bytes())!=sec_meta['after_hash']):
                 raise ValueError('写入后演进目标已变化，拒绝覆盖用户修改')
@@ -266,7 +294,7 @@ class Writer:
             meta['state']='undone';save(manifest,meta)
             result={'undone':True,'restored_hash':sha(before) if meta['existed'] else None,'target':meta['target'],'version':version}
             if sec_meta:result['secondary_target']=sec_meta['target']
-            self._audit('undo',result);return result
+            return result | self._record_audit('undo', result)
     def _current_file_hash(self,relative_target:str,cache:dict):
         if relative_target not in cache:
             try:
@@ -361,5 +389,43 @@ class Writer:
             raise FileNotFoundError('版本不存在')
         meta=json.loads(manifest.read_text('utf-8'))
         return self._format_version(meta,{},include_detail=True)
-    def _audit(self,action,payload):
-        with (self.versions/'audit.jsonl').open('a',encoding='utf-8') as stream:stream.write(json.dumps({'action':action,**payload},ensure_ascii=False)+'\n');stream.flush();os.fsync(stream.fileno())
+    def _record_audit(self, action, payload):
+        # All writers flush the previous receipt while holding writer.lock.
+        # Keep at most one committed event pending, without rewriting a page.
+        try:
+            self._audit(action, payload)
+        except OSError:
+            atomic(self.versions / PENDING_AUDIT, json.dumps({'action': action, **payload}).encode() + b'\n')
+            return {'audit_pending': True}
+        return {}
+
+    def flush_pending_audit(self):
+        with self.lock():
+            self._flush_pending_audit()
+
+    def _flush_pending_audit(self):
+        pending = self.versions / PENDING_AUDIT
+        if not pending.exists():
+            return
+        event = json.loads(pending.read_text('utf-8'))
+        # The original append may have completed before flush/fsync failed.
+        path = self.versions / 'audit.jsonl'
+        if event in audit_rows(path):
+            with path.open('ab') as stream:
+                os.fsync(stream.fileno())
+        else:
+            action = event.pop('action')
+            self._audit(action, event)
+        pending.unlink()
+
+    def _audit(self, action, payload):
+        line = json.dumps({'action': action, **payload}, ensure_ascii=False).encode('utf-8')
+        with (self.versions / 'audit.jsonl').open('a+b') as stream:
+            # Preserve a torn final record, but never append to its partial JSON.
+            if stream.tell():
+                stream.seek(-1, os.SEEK_END)
+                if stream.read(1) != b'\n':
+                    stream.write(b'\n')
+            stream.write(line + b'\n')
+            stream.flush()
+            os.fsync(stream.fileno())

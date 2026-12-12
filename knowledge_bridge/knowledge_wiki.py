@@ -4,7 +4,7 @@ from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from filelock import FileLock
 from .organizer import Organizer
-from .writer_core import save
+from .writer_core import PENDING_AUDIT, audit_rows, save
 from .organization_review import _fingerprint,load_receipt,_complete
 from .conversation_visibility import read_json,visibility_operation,source_exclusion_reason,knowledge_message
 from .search_scopes import files_for_scope
@@ -18,8 +18,8 @@ PROTECTED_SECTION_KEYWORDS=('人工备注','核心规则','长期画像','人工
 
 _WIKI_CACHE_LOCK=threading.RLock()
 _FINGERPRINT_CACHE:dict[str,tuple[int,int,str]]={}
-_VERSION_COUNT_CACHE:dict[str,tuple[tuple[int,int]|None,dict[str,int]]]={}
-_AUTO_MERGE_COUNT_CACHE:dict[str,tuple[tuple[int,int]|None,int]]={}
+_VERSION_COUNT_CACHE:dict[str,tuple[tuple,dict[str,int]]]={}
+_AUTO_MERGE_COUNT_CACHE:dict[str,tuple[tuple,int]]={}
 _TAIL_TS_CACHE:dict[str,tuple[int,int,str|None]]={}
 _SHORT_SHELL_CACHE:dict[str,tuple[int,int,bool]]={}
 _STATUS_CACHE:dict[str,tuple[tuple,float,dict]]={}
@@ -42,33 +42,33 @@ def _cached_fingerprint(path:Path):
         _FINGERPRINT_CACHE[key]=(sig[0],sig[1],digest)
     return (size,digest)
 
+def _audit_signature(context):
+    root = context.versions / 'formal-memory'
+    return _stat_sig(root / 'audit.jsonl'), _stat_sig(root / PENDING_AUDIT)
+
 def _formal_version_counts(context)->dict[str,int]:
     audit_path=context.versions/'formal-memory'/'audit.jsonl'
-    sig=_stat_sig(audit_path)
+    sig=_audit_signature(context)
     key=str(audit_path.resolve())
     with _WIKI_CACHE_LOCK:
         hit=_VERSION_COUNT_CACHE.get(key)
         if hit and hit[0]==sig:return hit[1]
     applied:dict[str,set[str]]={}
     auto_applied:set[str]=set()
-    if sig is not None:
+    for path in (audit_path, audit_path.with_name(PENDING_AUDIT)):
         try:
-            with audit_path.open(encoding='utf-8') as stream:
-                for line in stream:
-                    if not line.strip():continue
-                    try:row=json.loads(line)
-                    except ValueError:continue
-                    action=row.get('action');version=row.get('version')
-                    if not version:continue
-                    targets=[t for t in (row.get('target'),row.get('secondary_target')) if isinstance(t,str) and t]
-                    if action=='apply':
-                        for t in targets:applied.setdefault(t,set()).add(version)
-                        if row.get('auto_merged') is True:
-                            auto_applied.add(version)
-                    elif action=='undo':
-                        for t in targets:
-                            if t in applied:applied[t].discard(version)
-                        auto_applied.discard(version)
+            for row in audit_rows(path):
+                action=row.get('action');version=row.get('version')
+                if not version:continue
+                targets=[t for t in (row.get('target'),row.get('secondary_target')) if isinstance(t,str) and t]
+                if action=='apply':
+                    for t in targets:applied.setdefault(t,set()).add(version)
+                    if row.get('auto_merged') is True:
+                        auto_applied.add(version)
+                elif action=='undo':
+                    for t in targets:
+                        if t in applied:applied[t].discard(version)
+                    auto_applied.discard(version)
         except OSError:pass
     counts={t:len(vs) for t,vs in applied.items() if vs}
     with _WIKI_CACHE_LOCK:
@@ -80,7 +80,7 @@ def _formal_version_counts(context)->dict[str,int]:
 
 def _recent_auto_merges_count(context)->int:
     audit_path=context.versions/'formal-memory'/'audit.jsonl'
-    sig=_stat_sig(audit_path)
+    sig=_audit_signature(context)
     key=str(audit_path.resolve())
     with _WIKI_CACHE_LOCK:
         hit=_AUTO_MERGE_COUNT_CACHE.get(key)
@@ -110,6 +110,26 @@ def _parse_timestamp(value)->datetime|None:
             return None
     return None
 
+def _tail_message_rows(path: Path):
+    # Keep the usual 32 KiB lookup. If no newer row supplied a timestamp,
+    # finish the one row crossing the start of the window before decoding UTF-8.
+    block = 32768
+    with path.open('rb') as stream:
+        offset = max(0, stream.seek(0, os.SEEK_END) - block)
+        stream.seek(offset)
+        lines = stream.read(block).split(b'\n')
+        yield from reversed(lines[1:])
+        fragments = [lines[0]]
+        while offset:
+            size = min(offset, block)
+            offset -= size
+            stream.seek(offset)
+            _, newline, fragment = stream.read(size).rpartition(b'\n')
+            fragments.append(fragment)
+            if newline:
+                break
+        yield b''.join(reversed(fragments))
+
 def _tail_message_timestamp(messages_path:Path)->datetime|None:
     sig=_stat_sig(messages_path)
     if sig is None or sig[1]==0:return None
@@ -121,13 +141,7 @@ def _tail_message_timestamp(messages_path:Path)->datetime|None:
             return _parse_timestamp(hit[2]) if hit[2] else None
     found:datetime|None=None
     try:
-        read_len=min(size,32768)
-        with messages_path.open('rb') as stream:
-            stream.seek(0,os.SEEK_END)
-            end_pos=stream.tell()
-            stream.seek(max(0,end_pos-read_len),os.SEEK_SET)
-            chunk=stream.read(read_len)
-        for raw_line in reversed(chunk.splitlines()):
+        for raw_line in _tail_message_rows(messages_path):
             if not raw_line.strip():continue
             try:row=json.loads(raw_line.decode('utf-8'))
             except (UnicodeDecodeError,ValueError):continue
@@ -545,7 +559,7 @@ class KnowledgeWiki:
             tuple(job_sigs),
             tuple(source_sigs),
             tuple(evidence_sigs),
-            _stat_sig(self.context.versions/'formal-memory'/'audit.jsonl'),
+            _audit_signature(self.context),
             _stat_sig(self.context.state/'memory-control'/'candidate-events.jsonl'),
             _stat_sig(self.context.state/'wiki-daily-runs.json'),
             _stat_sig(self.context.state/'organization-review-receipt.json'),
@@ -627,7 +641,7 @@ class KnowledgeWiki:
             for row in candidates if row.get('status')=='written'
         )
         pages_sig=(
-            _stat_sig(self.context.versions/'formal-memory'/'audit.jsonl'),
+            _audit_signature(self.context),
             _stat_sig(self.context.root/'.jiedu/state/knowledge-entities.json'),
             written_sig,
             tuple(file_sigs),
