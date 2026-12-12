@@ -12,6 +12,8 @@ CANONICAL_ROOT=active_workspace().raw_archive
 ATTACHMENT_MANIFEST=active_workspace().state/"attachments"/"manifest.jsonl"
 DISPLAY_CACHE=active_workspace().cache/"archive-display.json"
 CLIENT_NAMES={"chatgpt":"ChatGPT","hermes":"Hermes","codex":"ChatGPT","cursor":"Cursor"}
+# Expand UI filters only. Codex shares the ChatGPT folder but has a separate source identity.
+_ARCHIVE_FILTER_KEYS = {"chatgpt": ("chatgpt", "chatgpt_web"), "doubao": ("doubao", "doubao_work")}
 STANDARD_MESSAGE_HEADING=re.compile(r"(?m)^## MESSAGE\s+([^\s｜|]+)\s*[｜|]\s*(USER|ASSISTANT|SYSTEM)\s*$")
 GENERIC_ARCHIVE_TITLE=re.compile(r"^(?:未命名对话(?:\s+\d{4}-\d{2}-\d{2}(?:\s+\d{4})?)?(?:\s+\[[0-9a-f]{8}\])?|[AB]|[0-9a-f]{12}|(?:hermes|chatgpt)(?:\s*[·_-].*)?)$",re.I)
 def _read_json(path,default):
@@ -599,7 +601,9 @@ def list_all_archive_summaries()->list[dict]:
 def filter_archive_summaries(items:list[dict],*,offset=0,limit=50,client=None,status=None,query=None)->dict:
  result=items
  client=str(client or "").strip().casefold();status=str(status or "").strip().casefold();query=str(query or "").strip().casefold()
- if client and client!="all":result=[item for item in result if str(item.get("client") or "").casefold()==client]
+ if client and client!="all":
+  keys=_ARCHIVE_FILTER_KEYS.get(client,(client,))
+  result=[item for item in result if str(item.get("client") or "").casefold() in keys]
  def is_complete(item):
   return (item.get("message_count",0)>0 and item.get("missing_attachment_count",0)==0
           and item.get("completeness") in {"已归档","完整"}

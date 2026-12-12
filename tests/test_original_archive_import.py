@@ -55,6 +55,25 @@ class OriginalArchiveImportTests(unittest.TestCase):
             self.assertEqual(item["source_sha256"], before)
             self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), before)
 
+    def test_scan_does_not_import_archive_attachments_or_internal_copies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "90_原始档案"
+            state = Path(temp) / "state.json"
+            folder = root / "ChatGPT" / "Session"
+            folder.mkdir(parents=True)
+            master = folder / "个人记录.md"
+            master.write_text("## USER\n原文", encoding="utf-8")
+            for name in ("02_附件", "01_图片附件", "ATTACHMENTS", "00_原始数据/旧结构原件", "03_元数据"):
+                directory = folder / name
+                directory.mkdir(parents=True)
+                (directory / "ChatGPT_note.md").write_text("## USER\n附件示例", encoding="utf-8")
+            files = {path: path.read_bytes() for path in root.rglob("*.md")}
+            result = scan(root, state)
+            self.assertEqual([master.relative_to(root).as_posix()], [r["relative_path"] for r in result["records"]])
+            self.assertEqual(["个人记录"], [r["session_title"] for r in session_records(state)])
+            for path, content in files.items():
+                self.assertEqual(content, path.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()
