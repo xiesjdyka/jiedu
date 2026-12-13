@@ -116,7 +116,7 @@ class HermesHealthAndLegacyControlsTests(unittest.TestCase):
             now = datetime.now(timezone.utc)
             for alive, stamp, expected in [(True, now-timedelta(seconds=121), 'degraded'),
                                            (False, now, 'error'), (True, now, 'automatic')]:
-                with patch.object(ha, 'DEFAULT_DB', database), patch.object(ha, 'status', return_value={
+                with patch.object(ha, 'DEFAULT_DB', database), patch.object(ha, 'selected_db_path', return_value=database), patch.object(ha, 'status', return_value={
                         'status': 'watching', 'last_sync': stamp.isoformat(), 'worker_alive': alive}):
                     self.assertEqual(expected, adapters._hermes_probe()['state'])
 

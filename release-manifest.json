@@ -1928,8 +1928,8 @@
     },
     {
       "path": "tests/test_hermes_worker_recovery.py",
-      "bytes": 26482,
-      "sha256": "2aea4662dd1ed4fe13a2ffafb8f2e5646f357deea5a35c5357f29e8d39d1addd"
+      "bytes": 26543,
+      "sha256": "38670ba98204ad2a91cdb2e14416571e0cc970af0eb28c7c2c4ac5cb935154d2"
     },
     {
       "path": "tests/test_history_tool_audit.py",
