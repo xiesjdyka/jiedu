@@ -189,6 +189,52 @@ def daily_schedule_setup_prompt(context: WorkspaceContext) -> str:
     )
 
 
+def project_audit_merge_prompt(context: WorkspaceContext) -> dict:
+    """Two-stage workspace-bound prompt for project audit, merge review, and single-project cleanup."""
+    binding = _wiki_workspace_binding(context)
+    stage1 = (
+        "【阶段一：项目目录体检与归并建议（只读盘点，严禁通读 90_原始档案/，不修改任何文件）】\n"
+        + binding
+        + "默认优先通过统一整理入口 knowledge_organize(action, payload) 核对工作区与整理状态（若客户端处于 organizer/full 档也可直调同名独立工具）："
+          "先调用 knowledge_organize(action='knowledge_wiki_status', payload={}) 核对 workspace_id 与 workspace_root。\n"
+        + "本阶段只允许只读扫描 02_项目/ 目录结构、各项目简短状态（如 当前状态.md / 项目总览.md 的摘要或首屏状态）及 00_系统/项目总索引.md（可配合 context_state、get_project_state、get_document、knowledge_search 的只读目录查询）；"
+          "严禁通读 90_原始档案/，严禁拉取长篇原始聊天记录，严禁提前调用 request_knowledge_change 或自行合并、重命名、删除任何目录。\n"
+        + "请输出「项目体检与归并建议表」，逐行列出：现有项目目录/名称、当前状态、发现的问题（如同名分散、旧称碎片、长期空壳、状态冲突或与索引脱节）、建议动作（保留 / 归并目标 / 冻结归档 / 待确认）及简短依据。\n"
+        + "【强制停顿】输出体检与归并建议表后必须立即停顿，明确等待我逐项确认：\n"
+        + "1. 哪些项目目录需要归并、改名或保持原样；\n"
+        + "2. 本次只精洗哪 1 个指定项目。\n"
+        + "在我明确回复确认合并项与单个目标项目之前，严禁自行进入阶段二或提交任何候选。"
+    )
+    stage2 = (
+        "【阶段二：单项目跨全端定向精洗与待审候选提交（仅限用户确认指定的 1 个项目）】\n"
+        + binding
+        + "默认优先通过统一整理入口 knowledge_organize(action, payload) 执行整理状态与批次检查（若客户端处于 organizer/full 档也可直调同名独立工具），"
+          "并结合已授权只读检索工具（knowledge_search / hybrid_search / keyword_search / get_document / get_raw_message）"
+          "仅针对我刚刚指定的这 1 个项目（以及我明确同意归并的旧称/别名），跨全端来源定向检索相关原始对话与现有正式知识；"
+          "严禁顺手通读其他无关项目或整库 90_原始档案/。\n"
+        + "整理与提交候选须严格遵循以下门禁：\n"
+        + "- 用户原话锚点：凡涉及项目目标、关键决策、状态切换、边界变更或归并结论，必须附有效 user 原话证据锚点（真实 source_path、message_id 与原文摘录），禁止把 AI 建议或事后转述冒充用户已拍板事实。\n"
+        + "- ## 待确认 留白：未拍板、证据不足、时间冲突或仅 AI 单方提议的条目，必须写入目标页的 ## 待确认 章节留白，严禁完形填空或猜测补齐。\n"
+        + "- 03_知识/ 实战方法卡：若从该项目的排障、选型、架构或工作流对话中发现可跨项目复用的经验，单独整理为 03_知识/ 实战方法卡（写清适用场景、操作步骤、避坑要点、适用边界），与 02_项目/ 项目流水明确区分。\n"
+        + "- 只提待审候选：通过 request_knowledge_change 提交待 Owner 审核的候选（附完整拟议目标正文、真实来源引用与 expected_target_hash），不得直接写正式文件或自动批准。\n"
+        + _CLASSIFICATION + "\n"
+        + "收尾请汇总：本单项目已提交的待审候选清单、归并前后路径对应关系、新增的 03_知识/ 实战方法卡及仍留在 ## 待确认 的条目；"
+          "并明确提醒我：如需继续清洗下一个项目，建议新开一个干净的对话窗口，防止前序检索上下文膨胀与跨项目串项污染。"
+    )
+    combined = (
+        "【项目体检与归并重整｜两阶段工作流】\n"
+        "请严格按阶段一 → 强制停顿等我确认 → 阶段二执行，绝不跳过停顿确认。\n\n"
+        + stage1
+        + "\n\n---\n\n"
+        + stage2
+    )
+    return {
+        "stage1": stage1,
+        "stage2": stage2,
+        "combined": combined,
+    }
+
+
 def startup_prompt_from_formal(workspace_root: Path) -> dict:
     """Build a bounded new-session prompt from only this workspace's formal files.
 

@@ -1,16 +1,20 @@
 """Session archives, local sources, local chat collectors and Codex/Hermes archive routes."""
 from pathlib import Path
 from typing import Literal
+import asyncio
 import base64
 import hashlib
 import json
 import re
 import sqlite3
+import tempfile
 from functools import wraps
 
 from fastapi import Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, SecretStr, StrictBool, StrictInt
+from pydantic import BaseModel, Field, SecretStr, StrictBool, StrictInt, ValidationError
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 from ..protected_storage import ProtectedIntegrityError
 from ..storage import StorageUnavailableError
@@ -23,6 +27,177 @@ class SessionAppendRequest(BaseModel): message_id:str; role:str; content:str; ti
 
 
 class OriginalArchiveStateRequest(BaseModel):status:str
+
+
+class OfficialExportRequest(BaseModel):
+    path: str
+    platform: Literal["auto", "chatgpt", "claude"] = "auto"
+    convert_attachments: StrictBool = False
+
+
+class _OfficialExportUploadTooLarge(Exception):
+    def __init__(self, max_bytes: int, received_bytes: int):
+        super().__init__("upload_too_large")
+        self.max_bytes = max_bytes
+        self.received_bytes = received_bytes
+
+
+def _upload_too_large_response(exc: _OfficialExportUploadTooLarge) -> JSONResponse:
+    limit_mib = max(1, exc.max_bytes // (1024 * 1024)) if exc.max_bytes >= 1024 * 1024 else 0
+    limit_label = f"{limit_mib} MiB" if limit_mib else f"{exc.max_bytes} 字节"
+    return JSONResponse(
+        status_code=413,
+        content={
+            "error": "upload_too_large",
+            "max_bytes": exc.max_bytes,
+            "received_bytes": exc.received_bytes,
+            "detail": f"单次网页上传超过 {limit_label} 上限；大体积导出包（含图片/音视频原件）请改用本地文件路径（JSON path 字段）直接扫描与导入",
+        },
+    )
+
+
+async def _resolve_official_export_request(request: Request) -> tuple[Path, str, bool, Path | None]:
+    from .. import official_export_import as oei
+
+    max_bytes = int(oei.MAX_MULTIPART_UPLOAD_BYTES)
+    content_type = (request.headers.get("content-type") or "").lower()
+    media_type = content_type.split(";", 1)[0].strip()
+
+    if media_type == "application/json":
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(400, f"JSON 请求体格式无效：{exc}") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(400, "请求体必须为 JSON 对象")
+        try:
+            parsed = OfficialExportRequest(**body)
+        except ValidationError as exc:
+            raise HTTPException(400, f"请求参数无效：{exc.errors()[0].get('msg', '参数错误')}") from exc
+        raw_path = parsed.path.strip()
+        if not raw_path:
+            raise HTTPException(400, "本地导出包路径 path 不能为空")
+        if "\x00" in raw_path:
+            raise HTTPException(400, "本地导出包路径不能包含空字节")
+        candidate = Path(raw_path)
+        if not candidate.is_absolute():
+            raise HTTPException(400, "本地导出包路径 path 必须为绝对路径")
+        if candidate.suffix.casefold() != ".zip":
+            raise HTTPException(400, "本地导出包文件后缀必须为 .zip")
+        try:
+            if not candidate.exists() or not candidate.is_file():
+                raise HTTPException(400, "本地导出包文件不存在或不是普通文件")
+        except OSError as exc:
+            raise HTTPException(400, f"本地导出包路径无法访问：{exc}") from exc
+        return candidate, parsed.platform, bool(parsed.convert_attachments), None
+
+    raw_cl = request.headers.get("content-length")
+    if raw_cl is not None:
+        try:
+            declared = int(raw_cl)
+        except ValueError as exc:
+            raise HTTPException(400, "请求长度无效") from exc
+        if declared < 0:
+            raise HTTPException(400, "请求长度无效")
+        if declared > max_bytes:
+            raise _OfficialExportUploadTooLarge(max_bytes, declared)
+
+    if media_type == "multipart/form-data":
+        received = 0
+
+        async def _bounded_stream():
+            nonlocal received
+            async for chunk in request.stream():
+                received += len(chunk)
+                if received > max_bytes:
+                    raise _OfficialExportUploadTooLarge(max_bytes, received)
+                yield chunk
+
+        parser = MultiPartParser(
+            request.headers,
+            _bounded_stream(),
+            max_files=2,
+            max_fields=10,
+            max_part_size=1024 * 1024,
+        )
+        form = None
+        temp_path: Path | None = None
+        try:
+            try:
+                form = await parser.parse()
+            except MultiPartException as exc:
+                raise HTTPException(400, f"上传表单解析失败：{exc}") from exc
+
+            upload = form.get("file")
+            if not isinstance(upload, UploadFile):
+                upload = next(
+                    (value for _, value in form.multi_items() if isinstance(value, UploadFile)),
+                    None,
+                )
+            if not isinstance(upload, UploadFile):
+                raise HTTPException(400, "请上传 .zip 官方导出包文件（表单字段名 file）")
+
+            platform = str(form.get("platform") or "auto").strip().casefold()
+            if platform not in {"auto", "chatgpt", "claude"}:
+                raise HTTPException(400, f"不支持的平台参数：{platform}")
+            convert_raw = str(form.get("convert_attachments") or "").strip().casefold()
+            convert_attachments = convert_raw in {"1", "true", "yes", "on"}
+
+            with tempfile.NamedTemporaryFile(
+                prefix="jiedu-official-export-",
+                suffix=".zip",
+                delete=False,
+            ) as tmp:
+                temp_path = Path(tmp.name)
+                written = 0
+                while True:
+                    chunk = await upload.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise _OfficialExportUploadTooLarge(max_bytes, written)
+                    tmp.write(chunk)
+            if written == 0:
+                raise HTTPException(400, "上传的导出包文件为空")
+            return temp_path, platform, convert_attachments, temp_path
+        except BaseException:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+            raise
+        finally:
+            if form is not None:
+                await form.close()
+
+    if media_type in {"application/zip", "application/x-zip-compressed", "application/octet-stream"}:
+        platform = str(request.query_params.get("platform") or "auto").strip().casefold()
+        if platform not in {"auto", "chatgpt", "claude"}:
+            raise HTTPException(400, f"不支持的平台参数：{platform}")
+        convert_raw = str(request.query_params.get("convert_attachments") or "").strip().casefold()
+        convert_attachments = convert_raw in {"1", "true", "yes", "on"}
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix="jiedu-official-export-",
+                suffix=".zip",
+                delete=False,
+            ) as tmp:
+                temp_path = Path(tmp.name)
+                written = 0
+                async for chunk in request.stream():
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise _OfficialExportUploadTooLarge(max_bytes, written)
+                    tmp.write(chunk)
+            if written == 0:
+                raise HTTPException(400, "上传的导出包文件为空")
+            return temp_path, platform, convert_attachments, temp_path
+        except BaseException:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+            raise
+
+    raise HTTPException(415, "仅支持 JSON 本地路径或 multipart/zip 文件上传")
 
 
 class CodexArchiveConfigRequest(BaseModel):
@@ -52,6 +227,65 @@ def api_original_archive_state(session_id:str,payload:OriginalArchiveStateReques
     w._same_origin(request);w._owner(request,refresh=True)
     try:return w.set_original_archive_status(session_id,payload.status)
     except ValueError as e:raise HTTPException(400,str(e))
+
+
+async def api_original_archive_official_export_preview(request: Request):
+    from .. import web as w
+    from ..official_export_import import OfficialExportError, preview_official_export
+
+    w._same_origin(request, allow_zip_upload=True)
+    w._owner(request, refresh=True)
+    cleanup_temp: Path | None = None
+    try:
+        zip_path, platform, _, cleanup_temp = await _resolve_official_export_request(request)
+        context = w.active_workspace(required=True)
+        return await asyncio.to_thread(preview_official_export, zip_path, context, platform=platform)
+    except _OfficialExportUploadTooLarge as exc:
+        return _upload_too_large_response(exc)
+    except OfficialExportError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        if cleanup_temp is not None:
+            cleanup_temp.unlink(missing_ok=True)
+
+
+async def api_original_archive_official_export_import(request: Request):
+    from .. import web as w
+    from ..official_export_import import OfficialExportError, import_official_export
+
+    w._same_origin(request, allow_zip_upload=True)
+    w._owner(request, refresh=True)
+    cleanup_temp: Path | None = None
+    try:
+        zip_path, platform, convert_attachments, cleanup_temp = await _resolve_official_export_request(request)
+        context = w.active_workspace(required=True)
+        result = await asyncio.to_thread(
+            import_official_export,
+            zip_path,
+            context,
+            platform=platform,
+            convert_attachments=convert_attachments,
+        )
+        w._STATUS_CACHE.invalidate(prefix='session_archives')
+        w._STATUS_CACHE.invalidate(prefix='knowledge_base')
+        w._STATUS_CACHE.invalidate(prefix='local_sources')
+        w._WIKI_SNAPSHOT.invalidate()
+        return result
+    except _OfficialExportUploadTooLarge as exc:
+        return _upload_too_large_response(exc)
+    except OfficialExportError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        if cleanup_temp is not None:
+            cleanup_temp.unlink(missing_ok=True)
 
 
 def _build_local_sources_status_snapshot(registry, permissions, manager, ws_key: str, *, force_refresh: bool = False, min_ts: float | None = None) -> dict:
@@ -380,6 +614,8 @@ def api_session_refresh(session_id:str):
 def register(w):
     w.app.get('/api/original-archives')(api_original_archives)
     w.app.post('/api/original-archives/refresh')(api_original_archives_refresh)
+    w.app.post('/api/original-archives/official-export/preview')(api_original_archive_official_export_preview)
+    w.app.post('/api/original-archives/official-export/import')(api_original_archive_official_export_import)
     w.app.post('/api/original-archives/{session_id}/state')(api_original_archive_state)
     w.app.get('/api/local-sources/status')(api_local_sources_status)
     w.app.post('/api/local-sources/{source_id}/retry')(api_local_sources_retry)
@@ -409,9 +645,12 @@ def register(w):
         ("SessionStartRequest", SessionStartRequest),
         ("SessionAppendRequest", SessionAppendRequest),
         ("OriginalArchiveStateRequest", OriginalArchiveStateRequest),
+        ("OfficialExportRequest", OfficialExportRequest),
         ("CodexArchiveConfigRequest", CodexArchiveConfigRequest),
         ("api_original_archives", api_original_archives),
         ("api_original_archives_refresh", api_original_archives_refresh),
+        ("api_original_archive_official_export_preview", api_original_archive_official_export_preview),
+        ("api_original_archive_official_export_import", api_original_archive_official_export_import),
         ("api_original_archive_state", api_original_archive_state),
         ("_build_local_sources_status_snapshot", _build_local_sources_status_snapshot),
         ("api_local_sources_status", api_local_sources_status),

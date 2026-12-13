@@ -14,8 +14,8 @@ ATTACHMENT_MANIFEST=active_workspace().state/"attachments"/"manifest.jsonl"
 DISPLAY_CACHE=active_workspace().cache/"archive-display.json"
 CLIENT_NAMES={"chatgpt":"ChatGPT","hermes":"Hermes","codex":"ChatGPT","cursor":"Cursor"}
 # Expand UI filters only. Codex shares the ChatGPT folder but has a separate source identity.
-_ARCHIVE_FILTER_KEYS = {"chatgpt": ("chatgpt", "chatgpt_web"), "doubao": ("doubao", "doubao_work")}
-STANDARD_MESSAGE_HEADING=re.compile(r"(?m)^## MESSAGE\s+([^\s｜|]+)\s*[｜|]\s*(USER|ASSISTANT|SYSTEM)\s*$")
+_ARCHIVE_FILTER_KEYS = {"chatgpt": ("chatgpt", "chatgpt_web"), "claude": ("claude", "claude_web"), "doubao": ("doubao", "doubao_work")}
+STANDARD_MESSAGE_HEADING=re.compile(r"(?m)^## MESSAGE\s+([^\s｜|]+)\s*[｜|]\s*(USER|ASSISTANT|SYSTEM|TOOL)\s*$")
 GENERIC_ARCHIVE_TITLE=re.compile(r"^(?:未命名对话(?:\s+\d{4}-\d{2}-\d{2}(?:\s+\d{4})?)?(?:\s+\[[0-9a-f]{8}\])?|[AB]|[0-9a-f]{12}|(?:hermes|chatgpt)(?:\s*[·_-].*)?)$",re.I)
 def _read_json(path,default):
  try:return json.loads(path.read_text("utf-8"))

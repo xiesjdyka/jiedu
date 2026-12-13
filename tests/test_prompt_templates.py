@@ -8,6 +8,7 @@ from knowledge_bridge.prompt_templates import (
     daily_schedule_setup_prompt,
     knowledge_wiki_guide,
     mother_distillation_prompt,
+    project_audit_merge_prompt,
     startup_prompt_from_formal,
 )
 from knowledge_bridge.workspace import initialize_workspace
@@ -147,6 +148,67 @@ class PromptTemplateTests(unittest.TestCase):
             ):
                 self.assertIn("knowledge_organize", prompt_text)
                 self.assertIn("organizer/full", prompt_text)
+
+    def test_project_audit_merge_prompt_two_stage_rules_and_wiki_guide_api(self):
+        from unittest.mock import patch
+        from fastapi.testclient import TestClient
+        from knowledge_bridge import web
+
+        with tempfile.TemporaryDirectory() as temporary:
+            context = initialize_workspace(Path(temporary) / "audit-vault")
+            bundle = project_audit_merge_prompt(context)
+            self.assertEqual({"stage1", "stage2", "combined"}, set(bundle.keys()))
+
+            stage1 = bundle["stage1"]
+            stage2 = bundle["stage2"]
+            combined = bundle["combined"]
+
+            for item in (
+                context.workspace_id,
+                "knowledge_organize(action, payload)",
+                "organizer/full",
+                "02_项目/",
+                "严禁通读 90_原始档案/",
+                "项目体检与归并建议表",
+                "强制停顿",
+                "1 个指定项目",
+            ):
+                self.assertIn(item, stage1)
+
+            for item in (
+                context.workspace_id,
+                "knowledge_organize(action, payload)",
+                "organizer/full",
+                "1 个项目",
+                "user 原话",
+                "## 待确认",
+                "完形填空",
+                "03_知识/",
+                "实战方法卡",
+                "request_knowledge_change",
+                "干净的对话窗口",
+                "上下文膨胀",
+            ):
+                self.assertIn(item, stage2)
+
+            self.assertIn(stage1, combined)
+            self.assertIn(stage2, combined)
+            self.assertRaises(ValueError, project_audit_merge_prompt, "unbound")
+
+            # Verify GET /api/wiki/guide preserves existing keys and exposes new read-only fields.
+            with patch.object(web, "active_workspace", return_value=context), \
+                 patch.object(web, "_owner_read", return_value=None), \
+                 patch.object(web.app.state, "knowledge_objects", object(), create=True), \
+                 patch.object(web.app.state, "update_coordinator", None, create=True):
+                client = TestClient(web.app, base_url="http://127.0.0.1:8765")
+                resp = client.get("/api/wiki/guide")
+            self.assertEqual(200, resp.status_code, resp.text)
+            payload = resp.json()
+            for legacy_key in ("guide", "workspace_id", "workspace_root", "daily_prompt", "schedule_setup_prompt"):
+                self.assertIn(legacy_key, payload)
+            self.assertEqual(context.workspace_id, payload["workspace_id"])
+            self.assertEqual(combined, payload["project_audit_prompt"])
+            self.assertEqual({"stage1": stage1, "stage2": stage2}, payload["project_audit_prompts"])
 
 
 if __name__ == "__main__":

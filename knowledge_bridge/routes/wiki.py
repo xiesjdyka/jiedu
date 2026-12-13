@@ -19,11 +19,19 @@ from . import OwnerConfirmRequest
 def api_knowledge_wiki_guide(request:Request):
     from .. import web as w
     w._owner_read(request)
-    from ..prompt_templates import knowledge_wiki_guide,daily_organization_prompt,daily_schedule_setup_prompt
+    from ..prompt_templates import (
+        knowledge_wiki_guide,
+        daily_organization_prompt,
+        daily_schedule_setup_prompt,
+        project_audit_merge_prompt,
+    )
     context=w.active_workspace(required=True)
+    project_audit=project_audit_merge_prompt(context)
     return {'guide':knowledge_wiki_guide(),'workspace_id':context.workspace_id,'workspace_root':str(context.root),
             'daily_prompt':daily_organization_prompt(context),
-            'schedule_setup_prompt':daily_schedule_setup_prompt(context)}
+            'schedule_setup_prompt':daily_schedule_setup_prompt(context),
+            'project_audit_prompt':project_audit['combined'],
+            'project_audit_prompts':{'stage1':project_audit['stage1'],'stage2':project_audit['stage2']}}
 
 
 def _organization_auth_revision(client,scopes):

@@ -93,6 +93,7 @@ class SourceRegistry:
         "hermes": ("Hermes", "Hermes", "desktop_agent"),
         "dsh": ("DSH", "DSH", "desktop_agent"),
         "claude": ("Claude", "Claude", "desktop_agent"),
+        "claude_web": ("Claude", "Claude Web", "web"),
         "cursor": ("Cursor", "Cursor", "desktop_agent"),
         "antigravity": ("Antigravity", "Antigravity", "desktop_agent"),
         "workbuddy": ("WorkBuddy", "WorkBuddy", "desktop_agent"),

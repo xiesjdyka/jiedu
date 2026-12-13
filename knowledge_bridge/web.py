@@ -581,6 +581,9 @@ async def workspace_boundary(request:Request,call_next):
         elif path.startswith(('/api/sessions','/api/session-archives','/api/original-archives','/api/memory/raw-conversations')):
             _STATUS_CACHE.invalidate(prefix='session_archives')
             _STATUS_CACHE.invalidate(prefix='knowledge_base')
+            if path.startswith('/api/original-archives/official-export/import'):
+                _STATUS_CACHE.invalidate(prefix='local_sources')
+                _WIKI_SNAPSHOT.invalidate()
         elif path.startswith(('/api/memory/writer','/api/memory/candidates','/api/memory/manual-extraction','/api/memory/automatic-extraction','/api/memory/core-bootstrap','/api/prompt-workflow/startup','/api/knowledge-objects','/api/wiki')):
             _STATUS_CACHE.invalidate(prefix='knowledge_base')
         if path.startswith(('/api/wiki','/api/memory/candidates','/api/memory/writer','/api/memory/projects','/api/protection','/api/client-access')):
@@ -689,14 +692,16 @@ def _protection_manager(request:Request):
     if not manager:raise HTTPException(409,"保护层需要已加载的工作区")
     return manager
 
-def _same_origin(request:Request,*,allow_image_upload:bool=False):
+def _same_origin(request:Request,*,allow_image_upload:bool=False,allow_zip_upload:bool=False):
     origin=(request.headers.get("origin") or "").rstrip("/")
     expected=f"{request.url.scheme}://{request.headers.get('host','')}"
     if request.url.hostname not in {"127.0.0.1","localhost","::1"} or origin!=expected:
         raise HTTPException(403,"请求来源未通过本机同源校验")
     content_type=(request.headers.get("content-type") or "").lower()
-    binary_image=allow_image_upload and content_type.split(';',1)[0].strip() in {'image/png','image/jpeg','image/gif','image/webp','application/octet-stream'}
-    if not content_type.startswith("application/json") and not binary_image:
+    media_type=content_type.split(';',1)[0].strip()
+    binary_image=allow_image_upload and media_type in {'image/png','image/jpeg','image/gif','image/webp','application/octet-stream'}
+    zip_upload=allow_zip_upload and media_type in {'multipart/form-data','application/zip','application/x-zip-compressed','application/octet-stream'}
+    if not content_type.startswith("application/json") and not binary_image and not zip_upload:
         raise HTTPException(415,"保护操作只接受 JSON 请求")
     if request.headers.get('sec-fetch-site') not in {None, 'same-origin'}:
         raise HTTPException(403,'请求不是本机页面的同源操作')
