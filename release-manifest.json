@@ -23,13 +23,13 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 27426,
-      "sha256": "5c20464a938fa757a1bdc6b3e334f2b76cdbac7ff4cffc4bf737472ffbf7987e"
+      "bytes": 27477,
+      "sha256": "8f4a1a5f719867a51860e7f49cfe2355d24ffd9ae036641890a1539634e96ab8"
     },
     {
       "path": "CONTRIBUTING.md",
-      "bytes": 1064,
-      "sha256": "075fecfa1110019f087b5e94fea1bc31b53b0c9f85ecc2e90ea5711276b3eeea"
+      "bytes": 1186,
+      "sha256": "35af8a8bfee1d5c8cc2b71aa15358536ca4462541cb0873670faa5a13ec5fb1d"
     },
     {
       "path": "LICENSE",
@@ -43,8 +43,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 18709,
-      "sha256": "08d85fd6ab53480fef79cf5af67389c71391c15722e0ed20d342506ad7d23cb8"
+      "bytes": 18965,
+      "sha256": "0187d5231cca74d869ab5be3a492564b8e91e08f8b286712ece3ccded21ebf04"
     },
     {
       "path": "RELEASE_NOTES.md",
@@ -53,8 +53,8 @@
     },
     {
       "path": "SECURITY.md",
-      "bytes": 1078,
-      "sha256": "51faedce30c6c40681e0e3c747a5892a91b90c92a18e8cdfcad86e06ace526b4"
+      "bytes": 1130,
+      "sha256": "1196f42b3be683b2f996f19e59f1aa03a46591ace6ba3b1d76cd5c28cc9e7808"
     },
     {
       "path": "THIRD_PARTY_NOTICES.txt",
@@ -168,13 +168,13 @@
     },
     {
       "path": "docs/api.md",
-      "bytes": 19039,
-      "sha256": "4a612cb282ab1ceb2c2da73a1a7dc33af6368bb47c6eba998a8b27c03dbe5bf5"
+      "bytes": 19182,
+      "sha256": "ad12a62c3936c7541ec45af00baad038aed8f2ba31b17aad97af74ce809be751"
     },
     {
       "path": "docs/architecture.md",
-      "bytes": 22732,
-      "sha256": "5e7cbd020096340db4012fdb2647929370589c8c6d6db6276b62c2881a952fbf"
+      "bytes": 22729,
+      "sha256": "08beff519a88f57f92ed359583441c5e56dd71a9b5bc9855fb230e680d906204"
     },
     {
       "path": "docs/archive-recovery.md",
@@ -328,8 +328,8 @@
     },
     {
       "path": "docs/development.md",
-      "bytes": 2936,
-      "sha256": "e9419412bf3d775a4fa929073293e7e40142aa4e99a78b40d3715acbab288232"
+      "bytes": 2976,
+      "sha256": "530be8123c865d40defa9faa0cdace3a82bd31418f6594a9eacc8ad6d5815f8a"
     },
     {
       "path": "docs/device-access.md",
@@ -1138,8 +1138,8 @@
     },
     {
       "path": "llms.txt",
-      "bytes": 6207,
-      "sha256": "756f1639a42a71a0a90a11dc526e7574706fd578dec0dead010693a888f89728"
+      "bytes": 6549,
+      "sha256": "fddefde94b26c8c1e74763d3e7b77fe847efec0d4cf7ae4ffaeb8b4c610f69f7"
     },
     {
       "path": "memory_compiler/__init__.py",

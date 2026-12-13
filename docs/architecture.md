@@ -21,7 +21,7 @@ flowchart TD
   end
 
   subgraph GATE["接入与权限门禁层"]
-    ADAPTER["协议适配层<br/>mcp_server (3 档位瘦身) / mcp_protocol / claude_extension / web + routes (8 模块)"]
+    ADAPTER["协议适配层<br/>mcp_server (3 档位瘦身) / mcp_protocol / claude_extension / web + routes (7 业务模块)"]
     PERM["统一权限裁决引擎 (client_access)<br/>全局 × 客户端身份 × 工具/范围 三级判定 + 审计脱敏"]
     COLLECT["只读采集器矩阵<br/>source_adapters / codex / hermes / claude / antigravity / cursor / doubao / four_local_collectors"]
   end
@@ -108,7 +108,7 @@ flowchart TD
    - `writer_core.py` 支持面向大文档的**章节级局部更新**（突破整文件 128 KiB 重写限制），强化 ATX 标题与 Markdown 代码围栏边界解析（与 `continuous_organization.py` 共用），引入 `WriterCommitError` 异常上报与 `audit.jsonl` 末尾换行防撕裂保护；
    - 支持按工作区隔离的整理策略（出厂默认关闭，由用户自主开启）：仅对已有项目/知识页的无冲突局部章节补全允许自动合流并写入原子前快照，同时在「最近自动更新」时间轴提供逐行 Diff 查看与防手动覆盖的一键无损撤销；
    - 新建、整改、`00_系统` 核心规则、受保护关键词章节（`人工备注`/`核心规则`/`长期画像`/`人工安排`/`红线`/`禁区`/`历史`）、`evolution_log` 演进历史页、未入索引大文件以及缺少有效 `user` 原话锚点的聊天来源规范/决定建议均继续强制拦截待人工确认。
-5. **JSONL 与状态持久化边界加固**：`durable_state.read_jsonl` 收口全仓 JSONL 行迭代读取，避免 Python `str.splitlines()` 误切 JSON 字符串内部的 Unicode 行分隔符（`U+0085`/`U+2028`/`U+2029`）并保留坏行容错；所有正式写入与状态更新均采用原子刷盘替换与 `.last-good` 备份保护。
+5. **JSONL 与状态持久化边界加固**：提供 `durable_state.read_jsonl` 基础行迭代函数，避免 `str.splitlines()` 误切 JSON 字符串内部的 Unicode 行分隔符（`U+0085`/`U+2028`/`U+2029`）；所有正式写入与状态更新均采用原子刷盘替换与 `.last-good` 备份保护。
 
 ### 3.3 反断章取义切块、混合检索与按需向量生命周期
 
@@ -143,7 +143,7 @@ flowchart TD
 ```text
 jiedu/
 ├─ knowledge_bridge/            # 核心后端服务（141 个 Python 模块）
-│  ├─ routes/                   # 8 个按业务域拆分的 HTTP/API 路由子模块
+│  ├─ routes/                   # 7 个业务域 HTTP/API 路由子模块（含 __init__.py 共 8 个文件）
 │  │  ├─ archives_sources.py    # 原始档案浏览、附件、多端来源状态与按源重试接口
 │  │  ├─ butler.py              # 智能管家对话、模型配置与工具流接口
 │  │  ├─ client_access.py       # 客户端配对、三态连接检查与权限管理接口

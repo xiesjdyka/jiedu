@@ -10,7 +10,7 @@ pwsh -NoProfile -File scripts/setup.ps1 -PythonExecutable python
 ## 目录
 
 ```text
-knowledge_bridge/   Python 核心后端（141 模块）、routes/（8 路由子模块）、MCP、权限、本体与活体 Wiki
+knowledge_bridge/   Python 核心后端（141 模块）、routes/（7 业务域路由子模块，含 __init__.py 共 8 文件）、MCP、权限、本体与活体 Wiki
 desktop/            Tauri 2 (Rust) 无边框一体化桌面外壳与安装包构建脚本
 memory_compiler/    核心背景编译器
 importers/          原始数据导入工具

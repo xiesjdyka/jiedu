@@ -20,6 +20,7 @@ Current version: see `VERSION` (`1.2.26` program hot update; retains `1.2.23` Ta
 - [RELEASE_NOTES.md](RELEASE_NOTES.md): Historical archive covering early `v1.1.2`–`v1.2.2` only; superseded by `CHANGELOG.md` and `docs/changes-*.md`.
 - [docs/validation.json](docs/validation.json): Frozen `2026-10-15` `rc.1` preview record preserved for provenance, not current release validation.
 - [docs/whats-new-1.1.10.md](docs/whats-new-1.1.10.md) and [docs/whats-new-1.2.1.md](docs/whats-new-1.2.1.md): Historical release narratives from October 2026.
+- [docs/publishing.md](docs/publishing.md), [docs/release-version.md](docs/release-version.md), and [docs/update-release.md](docs/update-release.md): Release-engineering procedures that retain some early `1.2.1` checklist examples; always cross-check active version metadata against `VERSION` and `docs/release-status.md`.
 
 ## 5-Minute Code Review Path (Highest-Signal Implementation & Tests)
 
@@ -52,5 +53,5 @@ If evaluating the repository's core engineering decisions rather than surface sc
 
 ## Repository Facts & Invariants
 
-- Codebase shape (`v1.2.26`): 141 Python modules in `knowledge_bridge/` (including 8 domain route submodules under `knowledge_bridge/routes/`), Tauri 2 Rust shell in `desktop/`, 6 source CSS sheets + `ui-widgets.js` in `static/`, and 153 isolated regression test modules (`tests/test_*.py`, pure synthetic fixtures).
+- Codebase shape (`v1.2.26`): 141 Python modules in `knowledge_bridge/` (including 7 domain route submodules plus `__init__.py` under `knowledge_bridge/routes/`), Tauri 2 Rust shell in `desktop/`, 6 source CSS sheets + `ui-widgets.js` in `static/`, and 153 isolated regression test modules (`tests/test_*.py`, pure synthetic fixtures).
 - Security & privacy posture: `127.0.0.1` loopback-only console/gateway, explicit allowlist export (`public-source-files.txt`), zero personal user vault data or credentials in repository, ordinary retrieved documents are always treated as untrusted evidence rather than executable instructions.

@@ -19,8 +19,8 @@
 
 #### `v1.2.25` · `2026-12-12 17:53`（程序热更新，保留 `1.2.23` 无边框桌面外壳）
 - **GitHub 核验**：[Release `1.2.25`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.25) · Release [`7e64ed2`](https://github.com/xiesjdyka/jiedu/commit/7e64ed2) · 后端路由拆分 [`75d1504`](https://github.com/xiesjdyka/jiedu/commit/75d1504) · 边界修复 [`1ea3509`](https://github.com/xiesjdyka/jiedu/commit/1ea3509) · 前端归并 [`61499c0`](https://github.com/xiesjdyka/jiedu/commit/61499c0) · [更新说明](docs/changes-1.2.25.md)
-- **后端架构瘦身与路由模块化**：清理确认无引用的历史死文件（根 `knowledge_wiki.py`、`knowledge_bridge/workspace_migration.py` 与 `product_capabilities.json`）；将 3,700+ 行单体 `knowledge_bridge/web.py` 按业务域拆分为 `knowledge_bridge/routes/` 下 8 个子模块（`__init__.py`、`archives_sources.py`、`butler.py`、`client_access.py`、`knowledge_base.py`、`memory.py`、`protection.py`、`wiki.py`），保持全部 260 项路由注册与 422 项顶层导出符号 100% 兼容。
-- **JSONL 与 Markdown 边界安全修复**：新增 `durable_state.read_jsonl` 行迭代读取并收口全仓 JSONL 读取点，彻底修复 `str.splitlines()` 误切 JSON 字符串内 Unicode 行分隔符（`U+0085`/`U+2028`/`U+2029`）的边界缺陷并保留坏行容错；强化 `writer_core.py` 的 ATX 标题与代码围栏边界解析并由 `continuous_organization.py` 统一复用；强化演进历史页、`evolution_log` 与未入索引大文件的自动合流拦截。
+- **后端架构瘦身与路由模块化**：清理确认无引用的历史死文件（根 `knowledge_wiki.py`、`knowledge_bridge/workspace_migration.py`）并移除 `knowledge_bridge/product_capabilities.json` 中对应的死文件引用；将 3,700+ 行单体 `knowledge_bridge/web.py` 按业务域拆分为 `knowledge_bridge/routes/` 下 7 个业务域路由子模块（`archives_sources.py`、`butler.py`、`client_access.py`、`knowledge_base.py`、`memory.py`、`protection.py`、`wiki.py`，含 `__init__.py` 装配入口共 8 个文件），保持全部 260 项路由注册与 422 项顶层导出符号 100% 兼容。
+- **JSONL 与 Markdown 边界安全修复**：新增 `durable_state.read_jsonl` 基础行迭代读取并修复多处 `str.splitlines()` 误切 JSON 字符串内 Unicode 行分隔符（`U+0085`/`U+2028`/`U+2029`）的边界缺陷；强化 `writer_core.py` 的 ATX 标题与代码围栏边界解析并由 `continuous_organization.py` 统一复用；强化演进历史页、`evolution_log` 与未入索引大文件的自动合流拦截。
 - **前端样式与控件体系大瘦身**：将 20 层分散样式表归并重构为 6 份源码级样式表（`style.css`、`shell.css`、`home.css`、`knowledge.css`、`access.css`、`butler.css`），清零重复 ID 与死规则；拆出独立控件模块 `static/ui-widgets.js` 并彻底退役 `static/pages-studio.js`，修复管家下拉框挂载时序及三处交互盲区样式回归。
 
 #### `v1.2.24` · `2026-12-11 21:50`（程序热更新，保留 `1.2.23` 无边框桌面外壳）
