@@ -23,7 +23,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/workspace.py",
-          "sha256": "44cd613eca3106e2c6688e8e19b621cedac4c97431149f3b14aba1a7725004b3",
+          "sha256": "532fa23df936f573a9e7d511428939d37719fe331f9da1429cabecf969c4d448",
           "basis": "implementation_inspected"
         },
         {
@@ -431,7 +431,7 @@
         },
         {
           "path": "knowledge_bridge/client_config.py",
-          "sha256": "4b119bc1c6a74ba4ddcabeafac75c7e449c271a660ea1e4bcf2c68454af5d455",
+          "sha256": "cbd88cd04f6eee12a67f670031cb3f620b60178a4ac9e41e29a363b9e02f82d1",
           "basis": "implementation_inspected"
         },
         {
@@ -456,7 +456,7 @@
         },
         {
           "path": "knowledge_bridge/claude_extension.py",
-          "sha256": "7301c742357b7ba4c02810f12e3c6c0006ef8649d331c02b25a77c1e88f5030a",
+          "sha256": "8a3547ae103ad2a84ddf9f4d64264951a490836e1ed9d5e9629a82d49386608e",
           "basis": "implementation_inspected"
         },
         {
@@ -582,7 +582,7 @@
         },
         {
           "path": "knowledge_bridge/client_config.py",
-          "sha256": "4b119bc1c6a74ba4ddcabeafac75c7e449c271a660ea1e4bcf2c68454af5d455",
+          "sha256": "cbd88cd04f6eee12a67f670031cb3f620b60178a4ac9e41e29a363b9e02f82d1",
           "basis": "implementation_inspected"
         },
         {
@@ -602,7 +602,7 @@
         },
         {
           "path": "knowledge_bridge/claude_extension.py",
-          "sha256": "7301c742357b7ba4c02810f12e3c6c0006ef8649d331c02b25a77c1e88f5030a",
+          "sha256": "8a3547ae103ad2a84ddf9f4d64264951a490836e1ed9d5e9629a82d49386608e",
           "basis": "implementation_inspected"
         }
       ],
@@ -1325,7 +1325,7 @@
         },
         {
           "path": "knowledge_bridge/provider_config.py",
-          "sha256": "c3c226dd00ef1aeda7fd924dde81429c10fb3eede4940835acdf6e219689e149",
+          "sha256": "2054072017f0a481e5fc77cc3b55d24ad501f5dc696583bb73df6b69805aa6e9",
           "basis": "implementation_inspected"
         },
         {

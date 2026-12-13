@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from .core import CFG, ROOT, VAULT
+from ._lazy_paths import lazy_paths
+from .core import CFG, ROOT
 from .workspace import local_path
 from .memory_control import interface_state
 from .bridge_settings import load_settings
@@ -16,12 +17,15 @@ from .chatgpt_adapter import status as chatgpt_adapter_status, TOOLS as CHATGPT_
 from .workspace import active_workspace
 from .redaction import redact,redact_text
 
-STATE_PATH=local_path("local_ai_clients.json")
+_paths=lazy_paths(globals(),{"STATE_PATH":lambda g:local_path("local_ai_clients.json")})
+_p,__getattr__,__dir__=_paths.get,_paths.module_getattr,_paths.module_dir
 def _now(): return datetime.now(timezone.utc).isoformat()
 def _state():
-    try:return json.loads(STATE_PATH.read_text("utf-8"))
+    try:return json.loads(_p("STATE_PATH").read_text("utf-8"))
     except (OSError,ValueError):return {"clients":{}}
-def _save(data): STATE_PATH.parent.mkdir(parents=True,exist_ok=True); STATE_PATH.write_text(json.dumps(data,ensure_ascii=False,indent=2)+"\n","utf-8")
+def _save(data):
+    state_path=_p("STATE_PATH")
+    state_path.parent.mkdir(parents=True,exist_ok=True); state_path.write_text(json.dumps(data,ensure_ascii=False,indent=2)+"\n","utf-8")
 def client_status():
     permissions=interface_state(); gate=permissions["mcp_enabled"]; runtime=_state().get("clients",{}); settings=load_settings(); configs={x["id"]:x for x in config_statuses()}; rows=[]
     try:

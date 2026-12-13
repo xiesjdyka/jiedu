@@ -3,20 +3,51 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 
+from ._lazy_paths import lazy_paths
 from .package_layout import component, connected_workspace, package_root
 
 PROGRAM_ROOT = Path(__file__).resolve().parents[1]
-LOCAL_DATA_ROOT = Path(os.environ.get("KNOWLEDGE_BRIDGE_LOCAL_DATA") or (component("control", PROGRAM_ROOT) or PROGRAM_ROOT / "data")).expanduser().resolve()
 STANDARD_DIRS = ("00_系统", "01_当前状态", "02_项目", "03_知识", "90_原始档案", "99_收件箱")
 FORMAL_LAYERS = STANDARD_DIRS[:4]
 FORMAT_VERSION = 1
 MANIFEST_NAME = "workspace.json"
+
+_runtime_lock = threading.RLock()
+_runtime_workspace: WorkspaceContext | None = None
+_runtime_local_data: Path | None = None
+_runtime_generation: int = 0
+_switch_hooks: list[Callable[[WorkspaceContext | None, WorkspaceContext | None, int], None]] = []
+
+_workspace_override: ContextVar[WorkspaceContext | None] = ContextVar("jiedu_workspace_override", default=None)
+_local_data_override: ContextVar[Path | None] = ContextVar("jiedu_local_data_override", default=None)
+
+
+def _resolve_local_data_root(_get=None) -> Path:
+    override = _local_data_override.get()
+    if override is not None:
+        return override
+    with _runtime_lock:
+        pinned = _runtime_local_data
+    if pinned is not None:
+        return pinned
+    env = os.environ.get("KNOWLEDGE_BRIDGE_LOCAL_DATA")
+    if env:
+        return Path(env).expanduser().resolve()
+    return Path(component("control", PROGRAM_ROOT) or (PROGRAM_ROOT / "data")).expanduser().resolve()
+
+
+_paths = lazy_paths(globals(), {"LOCAL_DATA_ROOT": _resolve_local_data_root})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
 
 
 def _now() -> str:
@@ -196,7 +227,130 @@ def is_workspace(path: str | Path) -> bool:
 
 def local_path(*parts: str) -> Path:
     """Machine-local state only (secrets, executables, recent workspace pointer)."""
-    return LOCAL_DATA_ROOT.joinpath(*parts)
+    return Path(_p("LOCAL_DATA_ROOT")).joinpath(*parts)
+
+
+def workspace_generation() -> int:
+    with _runtime_lock:
+        return _runtime_generation
+
+
+def runtime_workspace() -> WorkspaceContext | None:
+    """Return the pinned process-level runtime workspace, or None if unpinned."""
+    with _runtime_lock:
+        return _runtime_workspace
+
+
+def on_workspace_switch(
+    hook: Callable[[WorkspaceContext | None, WorkspaceContext | None, int], None],
+) -> Callable[[], None]:
+    """Register a callback invoked as hook(previous, current, generation) on runtime switch."""
+    with _runtime_lock:
+        if hook not in _switch_hooks:
+            _switch_hooks.append(hook)
+
+    def _unregister() -> None:
+        with _runtime_lock:
+            if hook in _switch_hooks:
+                _switch_hooks.remove(hook)
+
+    return _unregister
+
+
+def switch_runtime_workspace(
+    context: WorkspaceContext | None,
+    *,
+    local_data: Path | str | None = None,
+    notify: bool = True,
+) -> int:
+    """Atomically replace the process-level loaded workspace pointer and advance generation."""
+    global _runtime_workspace, _runtime_local_data, _runtime_generation
+    resolved_local = Path(local_data).expanduser().resolve() if local_data is not None else None
+    with _runtime_lock:
+        previous = _runtime_workspace
+        _runtime_workspace = context
+        if local_data is not None:
+            _runtime_local_data = resolved_local
+        elif context is None:
+            _runtime_local_data = None
+        _runtime_generation += 1
+        generation = _runtime_generation
+        hooks = list(_switch_hooks)
+    if notify:
+        for hook in hooks:
+            hook(previous, context, generation)
+    return generation
+
+
+@contextmanager
+def workspace_override(context: WorkspaceContext | None):
+    """ContextVar-scoped workspace override for tests and local scopes (single-thread)."""
+    token = _workspace_override.set(context)
+    try:
+        yield context
+    finally:
+        _workspace_override.reset(token)
+
+
+@contextmanager
+def local_data_override(path: Path | str | None):
+    """ContextVar-scoped LOCAL_DATA_ROOT override for tests and local scopes."""
+    resolved = Path(path).expanduser().resolve() if path is not None else None
+    token = _local_data_override.set(resolved)
+    try:
+        yield resolved
+    finally:
+        _local_data_override.reset(token)
+
+
+@contextmanager
+def runtime_workspace_override(
+    context: WorkspaceContext | None,
+    *,
+    local_data: Path | str | None = None,
+    notify: bool = False,
+):
+    """Pin the process-level runtime workspace pointer for a block and always restore it."""
+    global _runtime_workspace, _runtime_local_data, _runtime_generation
+    resolved_local = Path(local_data).expanduser().resolve() if local_data is not None else None
+    with _runtime_lock:
+        prev_ws = _runtime_workspace
+        prev_local = _runtime_local_data
+        _runtime_workspace = context
+        if local_data is not None:
+            _runtime_local_data = resolved_local
+        _runtime_generation += 1
+        generation = _runtime_generation
+        hooks = list(_switch_hooks)
+    if notify:
+        for hook in hooks:
+            hook(prev_ws, context, generation)
+    try:
+        yield context
+    finally:
+        with _runtime_lock:
+            current_ws = _runtime_workspace
+            _runtime_workspace = prev_ws
+            _runtime_local_data = prev_local
+            _runtime_generation += 1
+            restore_gen = _runtime_generation
+            restore_hooks = list(_switch_hooks)
+        if notify:
+            for hook in restore_hooks:
+                hook(current_ws, prev_ws, restore_gen)
+
+
+def _reset_runtime_for_tests(*, clear_hooks: bool = False) -> None:
+    """Reset runtime pointers and ContextVars to unpinned state for test isolation."""
+    global _runtime_workspace, _runtime_local_data, _runtime_generation
+    with _runtime_lock:
+        _runtime_workspace = None
+        _runtime_local_data = None
+        _runtime_generation = 0
+        if clear_hooks:
+            _switch_hooks.clear()
+    _workspace_override.set(None)
+    _local_data_override.set(None)
 
 
 def resolve_workspace_root(program_root: Path, local_data: Path, *, override: str | None = None) -> Path:
@@ -236,12 +390,31 @@ def resolve_workspace_root(program_root: Path, local_data: Path, *, override: st
 
 
 def configured_workspace_root() -> Path:
-    return resolve_workspace_root(PROGRAM_ROOT, LOCAL_DATA_ROOT,
+    return resolve_workspace_root(PROGRAM_ROOT, Path(_p("LOCAL_DATA_ROOT")),
                                   override=os.environ.get('KNOWLEDGE_BRIDGE_VAULT'))
 
 
 def active_workspace(*, initialize: bool = False, required: bool = False) -> WorkspaceContext:
-    """Return the two-phase runtime context without creating anything implicitly."""
+    """Return the two-phase runtime context without creating anything implicitly.
+
+    Resolution order: ContextVar override -> pinned runtime pointer -> configured root.
+    Once pinned, active_workspace() never silently re-reads knowledge-base.json.
+    """
+    override = _workspace_override.get()
+    if override is not None:
+        if initialize and not override.initialized:
+            return initialize_workspace(override.root)
+        if required and not override.initialized:
+            raise ValueError("尚未选择或初始化工作区")
+        return override
+    with _runtime_lock:
+        pinned = _runtime_workspace
+    if pinned is not None:
+        if initialize and not pinned.initialized:
+            return initialize_workspace(pinned.root)
+        if required and not pinned.initialized:
+            raise ValueError("尚未选择或初始化工作区")
+        return pinned
     root = configured_workspace_root()
     if initialize:
         return initialize_workspace(root)

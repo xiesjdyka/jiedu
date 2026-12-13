@@ -7,15 +7,21 @@ from pathlib import Path
 import tomllib
 import yaml
 
-from .core import ROOT, VAULT
+from ._lazy_paths import lazy_paths
+from . import core as _core
+from .core import ROOT
 from .workspace import local_path
 from .package_layout import python_executable, component, package_root, connected_workspace
 from .redaction import redact_text
 
-DATA = local_path("client-config")
-BACKUPS = DATA / "backups"
-AUDIT = DATA / "audit.jsonl"
-PENDING = DATA / "pending.json"
+_paths = lazy_paths(globals(), {
+    "DATA": lambda g: local_path("client-config"),
+    "BACKUPS": lambda g: g("DATA") / "backups",
+    "AUDIT": lambda g: g("DATA") / "audit.jsonl",
+    "PENDING": lambda g: g("DATA") / "pending.json",
+    "VAULT": lambda g: _core.VAULT,
+})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
 NAME = "knowledge_bridge"
 _EPHEMERAL_PENDING: dict[str, dict] = {}
 _EPHEMERAL_LOCK = threading.RLock()
@@ -33,7 +39,7 @@ def _command(client_id="other", secret: str | None = None):
         return locator_configuration(client_id, secret)
     env={"KNOWLEDGE_BRIDGE_CLIENT_ID":client_id,
          "PYTHONIOENCODING":"utf-8",
-         "KNOWLEDGE_BRIDGE_VAULT":str(VAULT.resolve()),
+         "KNOWLEDGE_BRIDGE_VAULT":str(_p("VAULT").resolve()),
          "KNOWLEDGE_BRIDGE_LOCAL_DATA":str(local_path().resolve())}
     if secret:env["KNOWLEDGE_BRIDGE_CLIENT_SECRET"]=secret
     python = python_executable(ROOT) if packaged else _python()
@@ -317,7 +323,7 @@ def statuses():
             "declared_identity":identity,"credential_present":credential_present,
             "identity_configured":identity==key,"identity_upgrade_available":bool(entry and valid and identity!=key),
             "config_state":state,"bridge_path":str(ROOT),"python_path":str(_python()),
-            "vault_path":str(VAULT),"transport":"stdio","restart_required":key in {"codex","claude"}})
+            "vault_path":str(_p("VAULT")),"transport":"stdio","restart_required":key in {"codex","claude"}})
     return rows
 def _masked(value: str, secret: str | None) -> str:
     return value.replace(secret,"<配对秘密：确认时安全写入>") if secret else value
@@ -347,7 +353,7 @@ def preview(client,action="install",*,client_id: str | None = None,
         controlled=json.dumps(bridge,ensure_ascii=False)
         if "0.0.0.0" in controlled or "http://" in controlled or "https://" in controlled:
             raise ValueError("安全策略拒绝非本机配置")
-    token=uuid.uuid4().hex; DATA.mkdir(parents=True,exist_ok=True)
+    token=uuid.uuid4().hex; _p("DATA").mkdir(parents=True,exist_ok=True)
     pending={"token":token,"client":client,"action":action,"path":str(path),"old":old,"new":new,"created_at":_now(),"ephemeral":ephemeral}
     with _EPHEMERAL_LOCK:_EPHEMERAL_PENDING[token]=pending
     diff="\n".join(difflib.unified_diff(old.splitlines(),new.splitlines(),fromfile=str(path)+"（当前）",tofile=str(path)+"（预览）",lineterm=""))
@@ -355,15 +361,16 @@ def preview(client,action="install",*,client_id: str | None = None,
             "diff":redact_text(_masked(diff or "没有变化",secret)),
             "config":redact_text(_masked(new,secret)),
             "changed":old!=new,"requires_confirmation":True,
-            "backup_directory":str(BACKUPS),"rollback":"应用失败时自动恢复修改前配置；应用后可使用备份文件恢复。",
+            "backup_directory":str(_p("BACKUPS")),"rollback":"应用失败时自动恢复修改前配置；应用后可使用备份文件恢复。",
             "restart_required":client in {"codex","claude"}}
 
 def cancel(token: str) -> bool:
     with _EPHEMERAL_LOCK:
         if _EPHEMERAL_PENDING.pop(token,None) is not None:return True
     try:
-        pending=json.loads(PENDING.read_text("utf-8"))
-        if pending.get("token")==token:PENDING.unlink(missing_ok=True);return True
+        pending_path=_p("PENDING")
+        pending=json.loads(pending_path.read_text("utf-8"))
+        if pending.get("token")==token:pending_path.unlink(missing_ok=True);return True
     except (OSError,ValueError):pass
     return False
 
@@ -371,14 +378,14 @@ def _take_pending(token: str) -> dict:
     with _EPHEMERAL_LOCK:
         pending=_EPHEMERAL_PENDING.pop(token,None)
     if pending is not None:return pending
-    pending=json.loads(PENDING.read_text("utf-8"))
+    pending=json.loads(_p("PENDING").read_text("utf-8"))
     if pending.get("token")!=token:raise ValueError("预览已失效，请重新生成")
     return pending
 def apply(token):
     p=_take_pending(token)
     a=ADAPTERS[p["client"]]; path=Path(p["path"]);before=path.read_bytes() if path.exists() else b"";current=before.decode("utf-8")
     if current!=p["old"]: raise ValueError("客户端配置已被其他程序修改，请重新预览")
-    BACKUPS.mkdir(parents=True,exist_ok=True); stamp=datetime.now().strftime("%Y%m%d-%H%M%S"); backup=BACKUPS/f'{p["client"]}-{stamp}-{uuid.uuid4().hex[:6]}.bak'
+    backups=_p("BACKUPS"); backups.mkdir(parents=True,exist_ok=True); stamp=datetime.now().strftime("%Y%m%d-%H%M%S"); backup=backups/f'{p["client"]}-{stamp}-{uuid.uuid4().hex[:6]}.bak'
     backup.write_bytes(before); path.parent.mkdir(parents=True,exist_ok=True)
     temporary=path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
@@ -389,14 +396,16 @@ def apply(token):
         elif path.exists():path.unlink()
         raise
     after=path.read_bytes(); record={"at":_now(),"client":p["client"],"action":p["action"],"path":str(path),"backup":str(backup),"before_sha256":_sha(before),"after_sha256":_sha(after)}
-    with AUDIT.open("a",encoding="utf-8") as f:f.write(json.dumps(record,ensure_ascii=False)+"\n")
-    if not p.get("ephemeral"):PENDING.unlink(missing_ok=True)
+    audit_path=_p("AUDIT"); audit_path.parent.mkdir(parents=True,exist_ok=True)
+    with audit_path.open("a",encoding="utf-8") as f:f.write(json.dumps(record,ensure_ascii=False)+"\n")
+    if not p.get("ephemeral"):_p("PENDING").unlink(missing_ok=True)
     return {"applied":True,"backup":str(backup),**record}
 def rollback(result):
     path=Path(result["path"]); backup=Path(result["backup"]); raw=backup.read_bytes()
     if raw:path.write_bytes(raw)
     elif path.exists():path.unlink()
-    with AUDIT.open("a",encoding="utf-8") as f:f.write(json.dumps({"at":_now(),"client":result["client"],"action":"automatic_rollback","path":str(path),"restored_sha256":_sha(raw)},ensure_ascii=False)+"\n")
+    audit_path=_p("AUDIT"); audit_path.parent.mkdir(parents=True,exist_ok=True)
+    with audit_path.open("a",encoding="utf-8") as f:f.write(json.dumps({"at":_now(),"client":result["client"],"action":"automatic_rollback","path":str(path),"restored_sha256":_sha(raw)},ensure_ascii=False)+"\n")
     return {"rolled_back":True,"restored_sha256":_sha(raw)}
 
 

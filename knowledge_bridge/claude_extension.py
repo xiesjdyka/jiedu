@@ -14,11 +14,13 @@ import zipfile
 import zlib
 from pathlib import Path
 
+from ._lazy_paths import lazy_paths
 from .client_config import _command
 from .workspace import local_path
 
 
-BUNDLE = local_path("client-config") / "jiedu-claude.mcpb"
+_paths = lazy_paths(globals(), {"BUNDLE": lambda g: local_path("client-config") / "jiedu-claude.mcpb"})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
 VERSION = "1.1.10"
 ENTRY_POINT = "server/index.js"
 MAX_BUNDLE_BYTES = 512 * 1024
@@ -186,17 +188,18 @@ def _manifest(client_id: str, secret: str) -> dict:
 
 
 def identity_bundle_path(internal_id: str) -> Path:
-    return BUNDLE.parent / "claude-identities" / str(uuid.UUID(internal_id)) / BUNDLE.name
+    bundle = _p("BUNDLE")
+    return bundle.parent / "claude-identities" / str(uuid.UUID(internal_id)) / bundle.name
 
 
 def delivery_path(internal_id: str) -> Path:
     scoped = identity_bundle_path(internal_id)
-    return scoped if scoped.exists() else BUNDLE
+    return scoped if scoped.exists() else _p("BUNDLE")
 
 
 def read_bundle(path: Path | None = None) -> bytes | None:
     try:
-        with (path or BUNDLE).open("rb") as handle:
+        with (path or _p("BUNDLE")).open("rb") as handle:
             data = handle.read(MAX_BUNDLE_BYTES + 1)
     except FileNotFoundError:
         return None
@@ -208,7 +211,7 @@ def read_bundle(path: Path | None = None) -> bytes | None:
 def inspect_bundle(path: Path | None = None, *, data: bytes | None = None,
                    identity_only: bool = False) -> dict | None:
     """Verify the launchable package, or read only its old identity for repair."""
-    path = path or BUNDLE
+    path = path or _p("BUNDLE")
     try:
         if data is None:
             data = read_bundle(path)
@@ -255,7 +258,7 @@ def build_bundle(client_id: str, secret: str) -> bytes:
 
 def replace_bundle(data: bytes | None, previous: bytes | None, path: Path | None = None) -> Path:
     """Publish verified bytes atomically. Previous bytes also permit rollback."""
-    path = path or BUNDLE
+    path = path or _p("BUNDLE")
     if read_bundle(path) != previous:
         raise ValueError("Claude 扩展包已变化，请重新预览或准备")
     if data is None:

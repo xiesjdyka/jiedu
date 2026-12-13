@@ -5,10 +5,12 @@ import os
 import socket
 from pathlib import Path
 
+from ._lazy_paths import lazy_paths
 from .workspace import local_path
 
 
-SETTINGS_PATH = local_path("bridge-settings.json")
+_paths = lazy_paths(globals(), {"SETTINGS_PATH": lambda g: local_path("bridge-settings.json")})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
 DEFAULTS = {
     "console": {"host": "127.0.0.1", "port": 8765},
     "mcp": {"mode": "stdio", "host": "127.0.0.1", "port": 8766},
@@ -31,8 +33,9 @@ def _merge(base: dict, update: dict) -> dict:
     return result
 
 
-def load_settings(path: Path = SETTINGS_PATH) -> dict:
-    try: return _merge(DEFAULTS, json.loads(path.read_text("utf-8")))
+def load_settings(path: Path | None = None) -> dict:
+    target = Path(path) if path is not None else _p("SETTINGS_PATH")
+    try: return _merge(DEFAULTS, json.loads(target.read_text("utf-8")))
     except (OSError, ValueError): return _merge(DEFAULTS, {})
 
 
@@ -61,11 +64,12 @@ def validate_settings(data: dict, check_port: bool = False) -> None:
             except OSError as exc: raise ValueError(f"端口 {port} 已被占用") from exc
 
 
-def save_settings(update: dict, path: Path = SETTINGS_PATH, check_port: bool = False, owner_confirmed: bool = False) -> dict:
-    old = load_settings(path); candidate = _merge(old, update); validate_settings(candidate, check_port)
-    path.parent.mkdir(parents=True, exist_ok=True); tmp = path.with_suffix(".tmp")
+def save_settings(update: dict, path: Path | None = None, check_port: bool = False, owner_confirmed: bool = False) -> dict:
+    target = Path(path) if path is not None else _p("SETTINGS_PATH")
+    old = load_settings(target); candidate = _merge(old, update); validate_settings(candidate, check_port)
+    target.parent.mkdir(parents=True, exist_ok=True); tmp = target.with_suffix(".tmp")
     try:
-        tmp.write_text(json.dumps(candidate, ensure_ascii=False, indent=2) + "\n", "utf-8"); os.replace(tmp, path)
+        tmp.write_text(json.dumps(candidate, ensure_ascii=False, indent=2) + "\n", "utf-8"); os.replace(tmp, target)
     except Exception:
         if tmp.exists(): tmp.unlink()
         raise
