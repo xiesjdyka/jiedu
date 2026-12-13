@@ -38,7 +38,7 @@ function mdList(lines,start){
   return [`<${tag}${ordered&&from!==1?` start="${from}"`:''}>${items.map(item).join('')}</${tag}>`,i];
 }
 function renderRichMarkdown(value,{headingOffset=0}={}){
-  const lines=String(value??'').replace(/\r\n?/g,'\n').split('\n'),out=[];let i=0;
+  const lines=String(value??'').replace(/\r\n?/g,'\n').split('\n'),out=[];let i=0,pendingLevel=0;
   while(i<lines.length){
     const line=lines[i];
     const fence=line.match(MD_FENCE);
@@ -47,7 +47,7 @@ function renderRichMarkdown(value,{headingOffset=0}={}){
     if(!line.trim()){i++;continue}
     if(MD_HR.test(line)){out.push('<hr>');i++;continue}
     const heading=line.match(MD_HEADING);
-    if(heading){const level=Math.min(6,heading[1].length+headingOffset);out.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);i++;continue}
+    if(heading){const raw=heading[1].length,level=Math.min(6,raw+headingOffset),gap=mdIsPendingHeading(heading[2]);if(pendingLevel&&raw<=pendingLevel){out.push('</div>');pendingLevel=0}if(gap&&!pendingLevel){out.push('<div class="md-pending-section" role="group" aria-label="待确认">');pendingLevel=raw}out.push(`<h${level}${gap?' class="md-pending-title"':''}>${renderInlineMarkdown(heading[2])}</h${level}>`);i++;continue}
     if(MD_QUOTE.test(line)){const quote=[];while(i<lines.length&&lines[i].trim()&&MD_QUOTE.test(lines[i])){quote.push(lines[i].replace(/^\s{0,3}>\s?/,''));i++}out.push(`<blockquote>${renderRichMarkdown(quote.join('\n'),{headingOffset})}</blockquote>`);continue}
     if(line.includes('|')&&i+1<lines.length&&MD_TABLE_RULE.test(lines[i+1])&&lines[i+1].includes('-')){
       const cells=row=>row.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(cell=>cell.trim());
@@ -58,8 +58,11 @@ function renderRichMarkdown(value,{headingOffset=0}={}){
     while(i<lines.length&&lines[i].trim()&&(para.length===0||!mdStartsBlock(lines[i]))){para.push(lines[i].trim());i++}
     out.push('<p>'+para.map(renderInlineMarkdown).join('<br>')+'</p>');
   }
+  if(pendingLevel)out.push('</div>');
   return out.join('');
 }
+/* 「## 待确认」章节：整理时留白的缺口，渲染时单独圈出来 */
+function mdIsPendingHeading(text){return /^待确认/.test(String(text||'').replace(/[*_`~]/g,'').trim())}
 function renderSafeMarkdown(value){return renderRichMarkdown(value,{headingOffset:2})}
 const productLabel=s=>String(s??'')==='Knowledge Bridge'?'界渡':String(s??'');
 const PREF_KEY='knowledgeBridge.ui.preferences.v1';
@@ -893,7 +896,7 @@ function paintArchiveProgress(host,status){
     const chipNote=source=>{const u=unified(source);return u.state==='ok'&&source.live?.last_message_at?'最近 '+formatTime(source.live.last_message_at):u.hint};
     const total=visible.reduce((sum,source)=>sum+saved(source),0);
     const chip=source=>{const u=unified(source);return `<div class="arc-chip ${tone(source)} ${archiveListState.client===source.id?'is-on':''}" title="${esc(u.label+(u.hint?' · '+u.hint:''))}"><button type="button" class="arc-chip-main" data-archive-view="${esc(source.id)}" aria-pressed="${archiveListState.client===source.id}"><i class="arc-dot"></i><b>${esc(names[source.id]||source.id)}</b><span>${saved(source).toLocaleString('zh-CN')}</span><small>${esc(u.label)}${chipNote(source)?' · '+esc(chipNote(source)):''}</small></button>${u.state==='warn'?`<button type="button" class="arc-chip-fix" data-archive-manage="${esc(source.id)}">去处理</button>`:''}</div>`};
-    const html=`<div class="arc-sources"><div class="arc-chips"><div class="arc-chip all ${archiveListState.client==='all'?'is-on':''}"><button type="button" class="arc-chip-main" data-archive-view="all" aria-pressed="${archiveListState.client==='all'}"><b>全部来源</b><span>${total.toLocaleString('zh-CN')}</span><small>条已保存消息</small></button></div>${visible.map(chip).join('')||'<p class="arc-none">还没有保存过聊天</p>'}</div><div class="arc-tools"><button id="refreshArchiveProgress" type="button" class="copy-button arc-icon" title="刷新 · 状态更新于 ${esc(formatTime(status.generated_at))}" aria-label="刷新"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button><button type="button" id="openArchiveSources" class="copy-button">管理来源</button></div></div>`;
+    const html=`<div class="arc-sources"><div class="arc-chips"><div class="arc-chip all ${archiveListState.client==='all'?'is-on':''}"><button type="button" class="arc-chip-main" data-archive-view="all" aria-pressed="${archiveListState.client==='all'}"><b>全部来源</b><span>${total.toLocaleString('zh-CN')}</span><small>条已保存消息</small></button></div>${visible.map(chip).join('')||'<p class="arc-none">还没有保存过聊天</p>'}</div><div class="arc-tools"><button id="refreshArchiveProgress" type="button" class="copy-button arc-icon" title="刷新 · 状态更新于 ${esc(formatTime(status.generated_at))}" aria-label="刷新"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button><button type="button" id="openArchiveSources" class="copy-button">管理来源</button><button type="button" id="openOfficialExport" class="copy-button">导入 ChatGPT / Claude 导出包</button></div></div>`;
     /* 数据没变就不重建：只更新刷新按钮上的时间；用户正在点按时也先不重绘，下一轮再说，避免吞点击 */
     const renderSig=html.replace(/title="刷新 · 状态更新于 [^"]*"/,'');const refreshTitle='刷新 · 状态更新于 '+formatTime(status.generated_at);
     if(host.dataset.renderSig===renderSig&&host.querySelector('#refreshArchiveProgress')){host.querySelector('#refreshArchiveProgress').title=refreshTitle;return}
@@ -905,7 +908,7 @@ function paintArchiveProgress(host,status){
       /* 鼠标滚轮竖着滚时也能横向浏览来源条 */
       chips.addEventListener('wheel',event=>{if(Math.abs(event.deltaY)>Math.abs(event.deltaX)&&chips.scrollWidth>chips.clientWidth){chips.scrollLeft+=event.deltaY;event.preventDefault()}},{passive:false})}
     host.querySelector('#refreshArchiveProgress').onclick=event=>{const b=event.currentTarget;b.disabled=true;b.setAttribute('aria-busy','true');host.dataset.renderSig='';loadArchiveProgress({manual:true}).then(()=>showToast('聊天保存状态已刷新')).finally(()=>{if(b.isConnected){b.disabled=false;b.removeAttribute('aria-busy')}})};
-    host.querySelector('#openArchiveSources').onclick=()=>switchPage('access');
+    host.querySelector('#openArchiveSources').onclick=()=>switchPage('access');host.querySelector('#openOfficialExport').onclick=openOfficialExportDialog;
     host.querySelectorAll('[data-archive-view]').forEach(button=>button.onclick=()=>{
       const id=button.dataset.archiveView;if(archiveListState.client===id&&!$('#rawSessionList')?.classList.contains('is-refreshing'))return;
       archiveListState.client=id;archiveListState.offset=0;host.dataset.renderSig='';
@@ -935,6 +938,162 @@ async function loadArchiveProgress(options={}){
   finally{clearTimeout(archiveProgressTimer);if(activePage==='archives')archiveProgressTimer=setTimeout(loadArchiveProgress,document.hidden?60000:18000)}
 }
 async function loadArchivesHub(){const list=$('#rawSessionList'),bar=$('#archiveProgress');if(bar&&!bar.dataset.renderSig){const c=archiveSourcesCached();if(c)paintArchiveProgress(bar,c)}if(list&&!list.children.length){const key=archiveListKey(),cached=archiveCachedList(key);if(cached){renderRawSessionList(list,cached,key);list.classList.add('is-syncing')}else list.innerHTML=loadingState('正在读取聊天记录…')}try{const visibility=await api('/api/client-access/visibility?t='+Date.now(),{ttl:0,force:true});hiddenClientTypes=new Set(visibility.hidden_client_types||[]);await Promise.all([loadRawSessions(),loadArchiveProgress()])}catch(e){if(isRequestCancelled(e))return;if(e.name==='AbortError')return;if(list){list.classList.remove('is-syncing','is-refreshing');list.setAttribute('aria-busy','false');if(!list.dataset.listSig){list.dataset.listSig='';list.dataset.listKey='';list.innerHTML=errorState(isIdentityError(e)?'本机读取身份失效':'聊天记录暂时无法读取',e);list.querySelector('[data-async-retry]')?.addEventListener('click',loadArchivesHub)}}showToast(protectionMessage(e,'聊天记录读取失败'))}}
+/* 导入 ChatGPT / Claude 官方导出包：先扫描预览，再确认导入。
+   文件走表单上传（字段 file），超大导出包改填本机路径（JSON）；换了文件或路径就清掉旧预览，避免两步之间错配。 */
+const OFFICIAL_EXPORT_API='/api/original-archives/official-export/',OFFICIAL_EXPORT_NAMES={chatgpt:'ChatGPT',claude:'Claude'};
+const officialExport={mode:'file',file:null,path:'',preview:null,platform:'auto',busy:'',controller:null};
+const officialCount=value=>Array.isArray(value)?value.length:Math.max(0,Number(value)||0);
+const officialTotal=d=>officialCount(d?.session_count)||officialCount(d?.new_sessions)+officialCount(d?.existing_sessions);
+const OFFICIAL_STAGE_NAMES={read:'读取',parse:'解析',scan:'扫描',session:'保存对话',sessions:'保存对话',conversation:'保存对话',message:'保存消息',messages:'保存消息',attachment:'保存附件',attachments:'保存附件',convert:'提取文字',conversion:'提取文字',ocr:'识别图片文字',dedupe:'查重',archive:'保存',import:'导入',save:'保存'};
+const officialPath=value=>String(value??'').trim().replace(/^["'“”]+|["'“”]+$/g,'').trim();
+/* 失败条目只拼出人能看懂的一句话：哪个对话/附件、在哪一步、为什么；绝不把原始 JSON 摆到主界面 */
+function officialErrorText(item){
+  if(item==null)return '';if(typeof item!=='object')return String(item);
+  const pick=value=>typeof value==='string'||typeof value==='number'?String(value).trim():'';
+  const name=pick(item.title)||pick(item.attachment)||pick(item.name)||'',stage=OFFICIAL_STAGE_NAMES[String(item.stage||'').toLowerCase()]||'';
+  const reason=pick(item.error)||pick(item.message)||pick(item.reason)||pick(item.detail)||'原因没有说明';
+  const label=[name?`「${name}」`:'',stage?stage+'时':''].filter(Boolean).join('');
+  return label?`${label}：${reason}`:reason;
+}
+const officialList=value=>(Array.isArray(value)?value:value?[value]:[]).map(officialErrorText).filter(Boolean);
+async function officialExportRequest(step,convert,signal){
+  const url=OFFICIAL_EXPORT_API+step,platform=step==='import'?officialExport.platform:'auto';
+  const send=async()=>{
+    if(!protectionCsrf||Date.now()-protectionCsrfAt>CSRF_FRESH_MS)await loadProtectionStatus({quiet:true});
+    const headers={'x-jiedu-local-action':'1','x-jiedu-csrf':protectionCsrf};let body;
+    /* 表单上传不手动写 Content-Type，交给浏览器带上分隔符 */
+    if(officialExport.mode==='file'){body=new FormData();body.append('file',officialExport.file,officialExport.file.name);body.append('platform',platform);body.append('convert_attachments',convert?'true':'false')}
+    else{headers['content-type']='application/json';body=JSON.stringify({path:officialExport.path,platform,convert_attachments:convert})}
+    return fetch(url,{method:'POST',headers,body,signal});
+  };
+  let response=await send();
+  if([401,403,419].includes(response.status)){const before=protectionCsrf;protectionCsrfAt=0;await loadProtectionStatus({quiet:true});if(protectionCsrf&&protectionCsrf!==before)response=await send()}
+  if(!response.ok)throw Object.assign(Error(await response.text()),{status:response.status});
+  /* 预览只读不动缓存；真正导入后才清聊天记录相关缓存 */
+  if(step==='import'){invalidateAfterPost(url);organizeReadEpoch++;archiveListCache.clear()}return response.json();
+}
+function officialExportDialog(){
+  let dialog=$('#officialExportDialog');if(dialog)return dialog;
+  dialog=document.createElement('dialog');dialog.id='officialExportDialog';dialog.className='wide-dialog official-export-dialog';dialog.setAttribute('aria-labelledby','officialExportTitle');
+  dialog.innerHTML=`<form method="dialog" novalidate><div class="dialog-head"><div><small>聊天记录</small><h2 id="officialExportTitle">导入 ChatGPT / Claude 导出包</h2></div><button type="button" class="icon-button" data-official-close aria-label="关闭">×</button></div>
+<div class="official-export-body"><p class="official-export-intro">在 ChatGPT 或 Claude 的设置里申请「导出数据」，把收到的 .zip 原样交给界渡就行。先扫描看看里面有什么，确认后再导入；已经存过的对话会自动跳过，不会重复。</p>
+<div id="officialExportDrop" class="manual-dropzone official-export-drop" tabindex="0" role="button" aria-label="选择或拖入导出包"><b id="officialExportFileName">把导出的 .zip 拖到这里</b><span>也可以</span><button type="button" class="copy-button" id="officialExportChoose">选择文件</button><input type="file" id="officialExportFile" accept=".zip,application/zip" hidden></div>
+<label id="officialExportPathWrap" class="official-export-path" hidden>导出包在这台电脑上的位置<input id="officialExportPath" spellcheck="false" autocomplete="off" placeholder="例如 D:\\下载\\chatgpt-export.zip"></label>
+<button type="button" id="officialExportMode" class="official-export-mode">导出包太大？改填本机路径</button>
+<div id="officialExportStatus" class="official-export-status" role="status" aria-live="polite"></div>
+<div id="officialExportPreview" class="official-export-preview"></div>
+<label id="officialExportConvertWrap" class="official-export-convert" hidden><input type="checkbox" id="officialExportConvert"><span>顺手提取文档和图片里的文字<small>会多花一些时间，不勾也能导入，以后可以再做</small></span></label></div>
+<div class="dialog-actions"><button type="button" class="secondary" data-official-close>关闭</button><button type="button" id="officialExportScan" class="copy-button">扫描预览</button><button type="button" id="officialExportImport" class="primary" disabled>确认导入</button></div></form>`;
+  document.body.append(dialog);
+  const input=dialog.querySelector('#officialExportFile'),drop=dialog.querySelector('#officialExportDrop');
+  dialog.querySelector('#officialExportChoose').onclick=event=>{event.stopPropagation();input.click()};
+  drop.addEventListener('click',event=>{if(event.target===drop||event.target.closest('#officialExportFileName,span'))input.click()});
+  drop.addEventListener('keydown',event=>{if(event.target!==drop||(event.key!=='Enter'&&event.key!==' '))return;event.preventDefault();if(officialExport.busy)return;input.click()});
+  input.addEventListener('change',()=>{if(input.files?.[0])officialExportPick(input.files[0]);input.value=''});
+  ['dragenter','dragover'].forEach(name=>drop.addEventListener(name,event=>{event.preventDefault();if(!officialExport.busy)drop.classList.add('active')}));
+  ['dragleave','drop'].forEach(name=>drop.addEventListener(name,event=>{event.preventDefault();drop.classList.remove('active')}));
+  drop.addEventListener('drop',event=>{if(!officialExport.busy&&event.dataTransfer?.files?.[0])officialExportPick(event.dataTransfer.files[0])});
+  const pathInput=dialog.querySelector('#officialExportPath');
+  pathInput.addEventListener('input',()=>{officialExport.path=officialPath(pathInput.value);officialExportReset()});
+  /* 兼容 Windows「复制文件地址」带的双引号；回车直接扫描，不会误关弹层 */
+  pathInput.addEventListener('blur',()=>{if(pathInput.value!==officialExport.path)pathInput.value=officialExport.path});
+  pathInput.addEventListener('keydown',event=>{if(event.key!=='Enter'||event.isComposing)return;event.preventDefault();pathInput.value=officialExport.path;if(!officialExport.busy&&officialExport.path)officialExportScan()});
+  dialog.querySelector('form').addEventListener('submit',event=>event.preventDefault());
+  dialog.querySelectorAll('[data-official-close]').forEach(button=>button.addEventListener('click',()=>{if(officialExport.busy!=='import')dialog.close()}));
+  dialog.querySelector('#officialExportMode').onclick=()=>officialExportSetMode(officialExport.mode==='file'?'path':'file');
+  dialog.querySelector('#officialExportScan').onclick=officialExportScan;
+  dialog.querySelector('#officialExportImport').onclick=officialExportImport;
+  dialog.addEventListener('cancel',event=>{if(officialExport.busy==='import'){event.preventDefault();officialExportStatus('正在导入，完成前请先别关闭这个窗口。')}});
+  dialog.addEventListener('close',()=>officialExport.controller?.abort());
+  return dialog;
+}
+function openOfficialExportDialog(){
+  const dialog=officialExportDialog();if(dialog.open)return;
+  if(!officialExport.busy){officialExportReset({quiet:true});officialExportStatus('')}
+  officialExportSync();dialog.showModal();dialog.querySelector(officialExport.mode==='file'?'#officialExportDrop':'#officialExportPath')?.focus();
+}
+function officialExportStatus(text,{tone='',html=''}={}){const host=$('#officialExportStatus');if(!host)return;host.className='official-export-status'+(tone?' is-'+tone:'');if(html)host.innerHTML=html;else host.textContent=text}
+function officialExportReset({quiet=false}={}){
+  const had=!!(officialExport.preview||$('#officialExportPreview')?.childElementCount);officialExport.preview=null;officialExport.platform='auto';
+  const preview=$('#officialExportPreview');if(preview)preview.innerHTML='';
+  const convert=$('#officialExportConvert');if(convert)convert.checked=false;
+  if(had&&!quiet)officialExportStatus('换了导出包，请重新扫描预览。');
+  officialExportSync();return had;
+}
+function officialExportPick(file){
+  officialExport.file=file;$('#officialExportFileName').textContent=file.name;const had=officialExportReset({quiet:true});
+  if(!/\.zip$/i.test(file.name))officialExportStatus('请选择 .zip 格式的导出包（从 ChatGPT 或 Claude 下载到的原始文件）。',{tone:'warn'});
+  else officialExportStatus(had?'换了导出包，请重新扫描预览。':'已选好，点「扫描预览」看看里面有什么。');
+}
+function officialExportSetMode(mode){
+  if(officialExport.busy)return;officialExport.mode=mode;officialExportReset({quiet:true});officialExportStatus(mode==='path'?'填好导出包在电脑上的完整位置，再点「扫描预览」。':'');
+  officialExportSync();$(mode==='path'?'#officialExportPath':'#officialExportDrop')?.focus();
+}
+function officialExportSync(){
+  const dialog=$('#officialExportDialog');if(!dialog)return;const path=officialExport.mode==='path',busy=!!officialExport.busy;
+  dialog.querySelector('#officialExportDrop').hidden=path;dialog.querySelector('#officialExportPathWrap').hidden=!path;
+  dialog.querySelector('#officialExportMode').textContent=path?'改回直接选文件':'导出包太大？改填本机路径';
+  const ready=path?!!officialExport.path:!!officialExport.file&&/\.zip$/i.test(officialExport.file.name);
+  dialog.querySelector('#officialExportScan').disabled=busy||!ready;
+  dialog.querySelector('#officialExportImport').disabled=busy||!officialExport.preview||!officialTotal(officialExport.preview);
+  dialog.querySelector('#officialExportConvertWrap').hidden=!officialExport.preview;
+  dialog.querySelectorAll('#officialExportMode,#officialExportChoose,#officialExportPath,#officialExportConvert').forEach(node=>node.disabled=busy);
+  dialog.querySelectorAll('[data-official-close]').forEach(node=>node.disabled=officialExport.busy==='import');
+  dialog.querySelector('#officialExportDrop').classList.toggle('is-busy',busy);dialog.setAttribute('aria-busy',String(busy));
+}
+function officialExportFailure(error,step){
+  if(error?.name==='AbortError')return;
+  const status=error?.status;
+  if(status===413&&officialExport.mode==='file'){officialExportStatus('',{tone:'warn',html:'<b>这个导出包太大，没法直接上传。</b><span>不用解压，改填它在这台电脑上的位置就行。</span><button type="button" class="copy-button" id="officialExportUsePath">改填本机路径</button>'});$('#officialExportUsePath').onclick=()=>officialExportSetMode('path');return}
+  if(status===404||status===405){officialExportStatus('',{tone:'warn',html:'<b>这个版本的界渡还不能导入官方导出包。</b><span>把界渡更新到最新版后再试；已经存好的聊天不受影响。</span>'});return}
+  const raw=String(error?.message||'').trim();
+  officialExportStatus('',{tone:'error',html:`<b>${esc(step==='import'?'导入没有完成':'扫描没有完成')}</b><span>${esc(protectionMessage(error,'请稍后重试'))}</span>${raw?`<details class="connection-technical"><summary>查看详情</summary><pre>${esc((status?'HTTP '+status+'\n':'')+raw.slice(0,2000))}</pre></details>`:''}`});
+}
+function officialStat(label,value,note=''){return `<div><dt>${esc(label)}</dt><dd>${esc(String(value))}</dd>${note?`<small>${esc(note)}</small>`:''}</div>`}
+function renderOfficialPreview(d){
+  const name=OFFICIAL_EXPORT_NAMES[d.platform]||'暂未识别',sessions=Array.isArray(d.sessions)?d.sessions:[],missing=officialCount(d.missing_attachments),dup=officialCount(d.duplicate_titles),warnings=officialList(d.warnings);
+  const total=officialCount(d.attachment_count),matched=d.matched_attachments==null?total-missing:officialCount(d.matched_attachments);
+  const shown=sessions.slice(0,200),all=Math.max(officialTotal(d),sessions.length),truncated=Boolean(d.sessions_truncated||officialTotal(d)>sessions.length||sessions.length>200);
+  const notes=[missing?`有 ${missing} 个附件在导出包里找不到，导入后会标成缺失，聊天文字不受影响。`:'',dup?`有 ${dup} 个对话标题重名，会按内容分别保存，不会互相覆盖。`:'',...warnings].filter(Boolean);
+  const row=s=>{const title=s?.title||s?.name||'未命名对话',exists=Boolean(s?.already_imported||s?.existing||s?.exists||s?.status==='existing'||s?.deduplicated),count=s?.message_count;return `<li><span>${esc(title)}</span><small>${count!=null?esc(String(count))+' 条消息':''}${exists?(count!=null?' · ':'')+'已存过':''}</small></li>`};
+  $('#officialExportPreview').innerHTML=`<section class="official-export-summary" aria-label="扫描结果"><h3>扫描结果 · ${esc(name)}</h3><dl class="official-export-stats">${officialStat('新对话',officialCount(d.new_sessions))}${officialStat('已存过（会跳过）',officialCount(d.existing_sessions))}${officialStat('消息',officialCount(d.message_count))}${officialStat('能一起保存的附件',total?`${matched} / ${total}`:'0')}</dl>${notes.length?`<ul class="official-export-notes">${notes.map(n=>`<li>${esc(n)}</li>`).join('')}</ul>`:''}${shown.length?`<details class="official-export-sessions"><summary>${truncated?`查看对话清单（前 ${shown.length} / 共 ${all}）`:`查看对话清单（${shown.length}）`}</summary><ul>${shown.map(row).join('')}</ul>${truncated?`<p class="official-export-truncated">只列出了前 ${shown.length} 个，${all>shown.length?`其余 ${all-shown.length} 个`:'其余的'}对话导入时也会一并处理。</p>`:''}</details>`:''}<details class="connection-technical"><summary>技术详情</summary><p>识别结果：${esc(d.platform||'auto')} · 对话总数 ${esc(String(officialTotal(d)))}</p>${d.archive_sha256?`<p>导出包校验值（SHA-256）：<code>${esc(d.archive_sha256)}</code></p>`:''}</details></section>`;
+}
+/* converted_attachments 是对象 {enabled, attempted, converted, needs_ocr, unsupported, failed, skipped}；没勾选（enabled 为假）就不显示这张卡 */
+function officialConvertedStat(conv){
+  if(typeof conv==='number')return conv>0?officialStat('提取了文字的附件',conv):'';
+  if(!conv||typeof conv!=='object'||!conv.enabled)return '';
+  const n=key=>officialCount(conv[key]),parts=[n('needs_ocr')?`${n('needs_ocr')} 张图片等待文字识别`:'',n('failed')?`${n('failed')} 个未能提取`:'',n('skipped')?`${n('skipped')} 个之前已提取过`:'',n('unsupported')?`${n('unsupported')} 个格式暂不支持`:''].filter(Boolean);
+  return officialStat('提取了文字的附件',n('converted'),parts.join('，'));
+}
+function renderOfficialResult(d){
+  const errors=officialList(d.errors),name=OFFICIAL_EXPORT_NAMES[d.platform]||'';
+  $('#officialExportPreview').innerHTML=`<section class="official-export-summary is-result" aria-label="导入结果"><h3>导入完成${name?' · 来自 '+esc(name):''}</h3><dl class="official-export-stats">${officialStat('新存下的对话',officialCount(d.sessions_imported),officialCount(d.sessions_deduplicated)?`另有 ${officialCount(d.sessions_deduplicated)} 个已存过，已跳过`:'')}${officialStat('保存的消息',officialCount(d.messages_saved),officialCount(d.messages_deduplicated)?`${officialCount(d.messages_deduplicated)} 条重复已跳过`:'')}${officialStat('保存的附件',officialCount(d.attachments_saved),officialCount(d.attachments_deduplicated)?`${officialCount(d.attachments_deduplicated)} 个已有`:'')}${officialStat('缺失的附件',officialCount(d.attachments_missing))}${officialConvertedStat(d.converted_attachments)}</dl>${errors.length?`<details class="official-export-errors" open><summary>有 ${errors.length} 处没导入成功</summary><ul>${errors.slice(0,100).map(e=>`<li>${esc(e)}</li>`).join('')}</ul></details>`:''}<p class="official-export-next">在「聊天记录」里就能看到这些对话的原文。</p></section>`;
+}
+async function officialExportScan(){
+  if(officialExport.busy)return;officialExport.controller?.abort();const controller=new AbortController();officialExport.controller=controller;
+  const source=officialExport.mode==='file'?officialExport.file:officialExport.path;
+  officialExport.busy='preview';officialExport.preview=null;$('#officialExportPreview').innerHTML='';officialExportSync();officialExportStatus('正在扫描导出包…文件大的话需要一会儿。');
+  try{
+    const d=await officialExportRequest('preview',!!$('#officialExportConvert')?.checked,controller.signal);
+    if(controller.signal.aborted||source!==(officialExport.mode==='file'?officialExport.file:officialExport.path))return;
+    officialExport.preview=d;officialExport.platform=OFFICIAL_EXPORT_NAMES[d.platform]?d.platform:'auto';renderOfficialPreview(d);
+    const fresh=officialCount(d.new_sessions);
+    officialExportStatus(!officialTotal(d)?'这个导出包里没有找到可导入的对话。':fresh?`扫描完成，可以导入 ${fresh} 个新对话。`:'里面的对话都已经存过了，导入时会全部跳过。',{tone:officialTotal(d)?'ok':'warn'});
+  }catch(error){if(officialExport.controller===controller)officialExportFailure(error,'preview')}
+  finally{if(officialExport.controller===controller){officialExport.controller=null;officialExport.busy=''}officialExportSync()}
+}
+async function officialExportImport(){
+  if(officialExport.busy||!officialExport.preview)return;const controller=new AbortController();officialExport.controller=controller;
+  officialExport.busy='import';officialExportSync();officialExportStatus('正在导入…请不要关闭这个窗口。');
+  try{
+    const d=await officialExportRequest('import',!!$('#officialExportConvert')?.checked,controller.signal);
+    officialExport.preview=null;renderOfficialResult(d);const failed=officialList(d.errors).length;
+    officialExportStatus(failed?`导入完成，但有 ${failed} 处没导入成功，详情见下方；其余内容已经存好。`:'导入完成。',{tone:failed?'warn':'ok'});
+    const convert=$('#officialExportConvert');if(convert)convert.checked=false;
+    if(activePage==='archives'){const bar=$('#archiveProgress');if(bar)bar.dataset.renderSig='';archiveListState.offset=0;loadRawSessions();loadArchiveProgress({manual:true})}
+  }catch(error){if(officialExport.controller===controller)officialExportFailure(error,'import')}
+  finally{if(officialExport.controller===controller){officialExport.controller=null;officialExport.busy=''}officialExportSync()}
+}
 let clientConfigPreview=null,clientConfigSequence=0,clientAccessLoadSequence=0;
 let localAIState=null;
 let weightCurrentSession=null;
@@ -1802,7 +1961,7 @@ function renderCandidateLists(){
   if(suggestionView.filter!=='all'&&!identities.some(x=>x.key===suggestionView.filter))suggestionView.filter='all';
   const page=candidatePage(rows,suggestionView.filter,suggestionView.page);suggestionView.page=page.page;
   const recovering=['reorganize','unknown'].includes(suggestionView.tab);
-  const card=c=>{const identity=candidateIdentity(c);if(recovering)return `<article class="suggestion-card"><div class="suggestion-card-heading"><span>${identity.project?'项目':'资料'} · ${esc(identity.label)}</span><time>生成于 ${esc(formatTime(c.created_at))}</time></div><h3>${esc(candidateReadableTitle(c))}</h3><p class="suggestion-readiness">${esc(candidateRecoveryMessage(c))}</p><div class="suggestion-card-foot"><span>${esc(candidateRenewalLabel(c))}</span><button type="button" class="copy-button" data-candidate="${esc(c.candidate_id)}">查看旧建议</button></div></article>`;const excerpt=candidateExcerpt(c.content);return `<article class="suggestion-card"><div class="suggestion-card-heading"><span>${identity.project?'项目':'资料'} · ${esc(identity.label)}</span><time>生成于 ${esc(formatTime(c.created_at))}</time></div><h3>${esc(candidateReadableTitle(c))}</h3>${candidateAppendNotice(c)}<small class="suggestion-excerpt-label">建议内容节选</small><p>${esc(excerpt||'这条建议没有可展示的正文节选，可打开查看完整内容。')}</p><div class="suggestion-card-foot"><span>${c.readiness?.state==='reviewable'?'待核对，尚未保存':c.status==='pending'?'可用状态未确认':esc(candidateStatusText(c))}</span><button type="button" class="copy-button" data-candidate="${esc(c.candidate_id)}">查看这条建议</button></div></article>`};
+  const card=c=>{const identity=candidateIdentity(c);if(recovering)return `<article class="suggestion-card"><div class="suggestion-card-heading"><span>${identity.project?'项目':'资料'} · ${esc(identity.label)}</span><time>生成于 ${esc(formatTime(c.created_at))}</time></div><h3>${esc(candidateReadableTitle(c))}</h3><p class="suggestion-readiness">${esc(candidateRecoveryMessage(c))}</p><div class="suggestion-card-foot"><span>${esc(candidateRenewalLabel(c))}</span><button type="button" class="copy-button" data-candidate="${esc(c.candidate_id)}">查看旧建议</button></div></article>`;const excerpt=candidateExcerpt(c.content);return `<article class="suggestion-card"><div class="suggestion-card-heading"><span>${identity.project?'项目':'资料'} · ${esc(identity.label)}</span><time>生成于 ${esc(formatTime(c.created_at))}</time></div><h3>${esc(candidateReadableTitle(c))}</h3>${candidateUserEvidenceNotice(c,{compact:true})}${candidateAppendNotice(c)}<small class="suggestion-excerpt-label">建议内容节选</small><p>${esc(excerpt||'这条建议没有可展示的正文节选，可打开查看完整内容。')}</p><div class="suggestion-card-foot"><span>${c.readiness?.state==='reviewable'?'待核对，尚未保存':c.status==='pending'?'可用状态未确认':esc(candidateStatusText(c))}</span><button type="button" class="copy-button" data-candidate="${esc(c.candidate_id)}">查看这条建议</button></div></article>`};
   const claimed=queues.reorganize.filter(c=>c.reorganization_state?.status).length;
   const recoveryRunSummary=suggestionView.tab==='reorganize'?`<p class="suggestion-total-summary">${claimed} 条已领取${claimed?'，需按当前状态接续':''} · ${queues.reorganize.length-claimed} 条待后续领取。仅完成真实更新后，新的建议才会进入你的核对列表。</p>`:'';
   const recoveryIntro=suggestionView.tab==='pending'&&queues.reorganize.length?`<div class="suggestion-recovery-notice"><b>${queues.reorganize.length} 条旧建议等待 AI 更新</b><p>这些不算在你现在要确认的建议里。AI 接着整理、核对过变化后，新的建议才会交给你；不会自动存进知识库。</p><button type="button" class="copy-button" data-suggestion-tab="reorganize">查看更新状态</button></div>`:'';
@@ -1966,8 +2125,10 @@ function renderCandidateDetail({refreshing=false}={}){
   if(c.status==='reorganized')$('#pendingMemoryDetail').insertAdjacentHTML('afterbegin',`<p class="detail-refresh-note" role="status">${c.reorganization?.outcome==='unchanged_verified'?'目标已包含当前结果，读取与字节一致性已核验。':'已产生关联的新待审核建议；这条旧建议作为历史保留。'} 正式写入仍需用户确认。</p>`);
   const roles=candidateRoleLabels(c);if(roles.length)$('#pendingMemoryDetail .candidate-technical')?.insertAdjacentHTML('beforeend',`<p class="candidate-source-roles"><b>来源标注：${roles.map(esc).join('、')}</b><span>这是整理时给原文标的角色，仅供参考。</span></p>`);
 }
-function candidateReadingHeader(c){const id=candidateIdentity(c),status=c.status==='approved_staging'&&c.write_reverted_at?'已撤销写入':['pending','approved_staging'].includes(c.status)?(c.readiness?.state==='needs_reorganization'?candidateRenewalLabel(c):c.readiness?.state==='reviewable'?'待核对':'状态未确认'):candidateStatusText(c);return `<div class="candidate-head"><div><span class="suggestion-identity">${id.project?'项目':'资料'} · ${esc(id.label)}</span><h3>${esc(candidateReadableTitle(c))}</h3></div><span class="memory-state">${esc(status)}</span></div><dl class="candidate-reading-meta"><dt>${c.status==='written'?'已保存到':'拟保存到'}</dt><dd>${esc(c.provenance?.target_path||'尚未确定保存位置')}</dd><dt>建议生成于</dt><dd>${esc(formatTime(c.created_at))}</dd></dl>`}
-function candidateTechnicalDetails(c){return `<details class="candidate-technical"><summary>来源与整理记录</summary><p>整理时记录的标题：${esc(c.title)}</p><pre class="candidate-evidence">${esc(JSON.stringify({candidate_id:c.candidate_id,type:c.type,provider:c.provider,submission:c.submission,provenance:c.provenance,evidence:c.evidence},null,2))}</pre></details>`}
+function candidateReadingHeader(c){const id=candidateIdentity(c),status=c.status==='approved_staging'&&c.write_reverted_at?'已撤销写入':['pending','approved_staging'].includes(c.status)?(c.readiness?.state==='needs_reorganization'?candidateRenewalLabel(c):c.readiness?.state==='reviewable'?'待核对':'状态未确认'):candidateStatusText(c);return `<div class="candidate-head"><div><span class="suggestion-identity">${id.project?'项目':'资料'} · ${esc(id.label)}</span><h3>${esc(candidateReadableTitle(c))}</h3></div><span class="memory-state">${esc(status)}</span></div><dl class="candidate-reading-meta"><dt>${c.status==='written'?'已保存到':'拟保存到'}</dt><dd>${esc(c.provenance?.target_path||'尚未确定保存位置')}</dd><dt>建议生成于</dt><dd>${esc(formatTime(c.created_at))}</dd></dl>${candidateUserEvidenceNotice(c)}`}
+function candidateLacksUserEvidence(c){const p=c?.provenance||{};return p.has_user_evidence===false&&!!p.user_evidence_warning}
+function candidateUserEvidenceNotice(c,{compact=false}={}){if(!candidateLacksUserEvidence(c))return '';const badge='<span class="candidate-evidence-badge"><i aria-hidden="true"></i>仅 AI 提议 · 待核对你的原话</span>';return compact?`<div class="candidate-evidence-flag is-compact">${badge}</div>`:`<div class="candidate-evidence-flag" role="note">${badge}<p>这条建议来自聊天，但没找到你本人说过的原话作依据，可能只是 AI 的推测。保存前点「查看来源」核对一下；拿不准的内容可以先放进「待确认」。</p></div>`}
+function candidateTechnicalDetails(c){return `<details class="candidate-technical"><summary>来源与整理记录</summary><p>整理时记录的标题：${esc(c.title)}</p>${candidateLacksUserEvidence(c)?`<p>原话核对标记：<code>${esc(c.provenance.user_evidence_warning)}</code></p>`:''}<pre class="candidate-evidence">${esc(JSON.stringify({candidate_id:c.candidate_id,type:c.type,provider:c.provider,submission:c.submission,provenance:c.provenance,evidence:c.evidence},null,2))}</pre></details>`}
 function renderPendingCandidate(refreshing=false){
   const c=memoryCandidate;if(!c)return;
   if(c.readiness?.state==='needs_reorganization'){

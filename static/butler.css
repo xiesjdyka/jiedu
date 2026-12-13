@@ -2664,6 +2664,35 @@ html[data-theme="mist"] .update-summary-guide .update-summary-details summary { 
 /* 启动动画 · .lx-enter */
 html[data-theme="dark"] #studioLaunch .lx-enter b { color: #f3f0fb; text-shadow: 0 0 18px rgba(170,150,255,.7),0 0 2px rgba(255,255,255,.4) }
 
+/* 管家 · 次级文字按钮（重试上传、跳过思考并回答、查看当时的运行记录、本轮详情等）补上轮廓与反馈 */
+html[data-theme] #butler .butler-text-button:not(.butler-topbar *, .butler-welcome *) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid color-mix(in srgb,var(--text) 16%,transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb,var(--text) 4%,transparent);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background .15s,border-color .15s,color .15s;
+}
+html[data-theme] #butler .butler-text-button:not(.butler-topbar *, .butler-welcome *):hover:not(:disabled) {
+  border-color: color-mix(in srgb,var(--accent) 58%,transparent);
+  background: var(--accent-dim);
+}
+html[data-theme] #butler .butler-text-button:not(.butler-topbar *, .butler-welcome *):active:not(:disabled) { transform: translateY(1px) }
+#butler .butler-text-button:focus-visible { outline: 2px solid var(--focus-ring,var(--accent)); outline-offset: 2px }
+@media (prefers-reduced-motion: reduce) { #butler .butler-text-button { transition: none !important; transform: none !important } }
+/* 窄屏触控保护：消息操作与翻译工具里的按钮保持 44px 触控高度，不被上面的 30px 覆盖 */
+@media (max-width: 800px) {
+  html[data-theme] #butler :is(.butler-message-actions,.butler-translation-tools) :is(button,.butler-text-button) { min-height: 44px }
+  html[data-theme] #butler .butler-message-actions .butler-message-action { width: 44px; height: 44px; min-height: 44px }
+}
+
 /* 动画关键帧 */
 @keyframes jd-navigation-fade { from { opacity:.65 } to { opacity:1 }  }
 @keyframes mist-page-in { from { opacity:0;transform:translateY(4px) } to { opacity:1;transform:none }  }

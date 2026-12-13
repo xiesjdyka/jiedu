@@ -8,11 +8,9 @@
 
 [下载与安装](#下载与安装) · [三层网状记忆](#核心机制三层网状记忆如何协同) · [支持哪些 AI](#支持哪些-ai-客户端) · [系统架构](docs/architecture.md) · [设计哲学](docs/design-philosophy.md) · [全历史演进编年史](CHANGELOG.md)
 
-<!--
-展示图预留位（建议后续放 1–2 张使用演示/脱敏数据截取的真机界面图）：
 ![界渡主副双盘首页](docs/assets/home-studio.png)
+
 ![知识百科活体分层与改动对比抽屉](docs/assets/wiki-diff.png)
--->
 
 ---
 

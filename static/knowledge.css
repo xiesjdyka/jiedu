@@ -633,7 +633,8 @@ html[data-theme] .pending-list .suggestion-recovery-actions button.primary { col
 .pending-detail:empty { display: none }
 
 /* .candidate-head */
-.candidate-head { display: flex; justify-content: space-between; gap: 16px }
+.candidate-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px }
+.candidate-head > .memory-state { flex: none; align-self: flex-start; border-radius: 999px; padding: 3px 11px; font-size: 12.5px; line-height: 1.4; white-space: nowrap; background: color-mix(in srgb,var(--text) 5%,transparent) }
 .candidate-head h3 { margin: 0; font-size: 19px }
 
 /* .candidate-meta */
@@ -3835,20 +3836,22 @@ html[data-theme] #reader .kn-reader-meta .kn-related-title { font-size: 12px; co
 html[data-theme] #reader .kn-reader-meta .krm-link {
   min-height: 26px !important;
   padding: 0 9px !important;
-  border: 0 !important;
+  border: 1px solid color-mix(in srgb,var(--text) 14%,transparent) !important;
   border-radius: 7px !important;
-  background: transparent !important;
-  color: var(--text-2) !important;
+  background: color-mix(in srgb,var(--text) 4%,transparent) !important;
+  color: var(--text) !important;
   font-size: 12.5px !important;
   box-shadow: none !important;
   cursor: pointer;
   white-space: nowrap;
+  transition: background .15s,border-color .15s;
 }
 html[data-theme] #reader .kn-reader-meta .krm-link:hover {
-  background: color-mix(in srgb,var(--text) 6%,transparent) !important;
+  border-color: color-mix(in srgb,var(--accent) 55%,transparent) !important;
+  background: var(--accent-dim) !important;
   color: var(--text) !important;
 }
-#reader .kn-reader-meta .krm-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+#reader .kn-reader-meta .krm-link:focus-visible { outline: 2px solid var(--focus-ring,var(--accent)); outline-offset: 2px }
 #reader .kn-reader-meta .krm-superseded {
   display: grid;
   grid-template-columns: auto minmax(0,1fr) auto;
@@ -3910,6 +3913,149 @@ body:not(.jd-x) main #wiki #wikiHub > details.wiki-cooling.wiki-cooling::before,
 body:not(.jd-x) main #wiki #wikiHub > details.wiki-cooling.wiki-cooling::after {
   content: none;
 }
+
+/* 伪文字按钮质感：返回、刷新、打开这一页、查看原话等次级操作统一成一眼可辨的轻按钮（深浅双主题共用变量） */
+html[data-theme] :is(#wikiHub .wiki-text-button, #wikiHub .wiki-document, #wikiVersionDrawer .wiki-text-link, .wiki-text-link, .wiki-source-link) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid color-mix(in srgb,var(--text) 16%,transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb,var(--text) 4%,transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background .15s,border-color .15s,color .15s,box-shadow .15s;
+}
+html[data-theme] :is(#wikiHub,#wikiVersionDrawer,body) :is(.wiki-text-link, .wiki-source-link) {
+  border-color: color-mix(in srgb,var(--accent) 32%,transparent);
+  background: color-mix(in srgb,var(--accent) 6%,transparent);
+  color: var(--accent);
+}
+html[data-theme] #wikiHub .wiki-group-heading > .wiki-text-button { margin-bottom: 6px }
+html[data-theme] :is(#wikiHub .wiki-text-button, #wikiHub .wiki-document, .wiki-text-link, .wiki-source-link):hover {
+  border-color: color-mix(in srgb,var(--accent) 58%,transparent);
+  background: var(--accent-dim);
+  color: var(--text);
+  text-decoration: none;
+}
+html[data-theme] :is(#wikiHub .wiki-text-button, #wikiHub .wiki-document, .wiki-text-link, .wiki-source-link):active { transform: translateY(1px) }
+html[data-theme] :is(#wikiHub .wiki-text-button, #wikiHub .wiki-document, .wiki-text-link, .wiki-source-link):disabled { opacity: .5; cursor: default; transform: none }
+:is(#wikiHub .wiki-text-button, #wikiHub .wiki-document, .wiki-text-link, .wiki-source-link, #wikiHub .wiki-recent-link):focus-visible { outline: 2px solid var(--focus-ring,var(--accent)); outline-offset: 2px }
+html[data-theme] #wikiHub .wiki-recent-link {
+  margin-top: 6px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb,var(--text) 11%,transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb,var(--text) 2.5%,transparent);
+  cursor: pointer;
+  transition: background .15s,border-color .15s;
+}
+html[data-theme] #wikiHub .wiki-recent-link:hover {
+  border-color: color-mix(in srgb,var(--accent) 50%,transparent);
+  background: var(--accent-dim);
+}
+/* 纯导航返回按钮（返回项目与主题 / 返回建议列表 / 返回整理知识）：默认不描边，悬停浮出浅底并让箭头微移 */
+html[data-theme] .nav-back-button:is(#wikiBack,#backToSuggestions,#backToOrganize) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  margin-left: -10px;
+  padding: 4px 12px 4px 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background .15s,color .15s;
+}
+html[data-theme] :is(main .page:not(#overview), dialog) .nav-back-button:is(#wikiBack,#backToSuggestions,#backToOrganize):hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb,var(--text) 7%,transparent);
+  color: var(--text);
+  transform: none;
+}
+.nav-back-arrow { display: inline-block; color: var(--text-2); transition: transform .18s ease,color .15s }
+.nav-back-button:hover .nav-back-arrow, .nav-back-button:focus-visible .nav-back-arrow { transform: translateX(-3px); color: var(--text) }
+.nav-back-button:is(#wikiBack,#backToSuggestions,#backToOrganize):focus-visible { outline: 2px solid var(--focus-ring,var(--accent)); outline-offset: 2px }
+@media (prefers-reduced-motion: reduce) {
+  :is(#wikiHub .wiki-text-button, #wikiHub .wiki-document, .wiki-text-link, .wiki-source-link, #wikiHub .wiki-recent-link, #reader .krm-link, .nav-back-button, .nav-back-arrow) { transition: none !important; transform: none !important }
+}
+
+/* 整理建议 · 缺用户原话提示（仅 AI 提议） */
+.candidate-evidence-flag {
+  margin: 12px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb,var(--warn) 36%,transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb,var(--warn) 7%,transparent);
+  min-width: 0;
+}
+.candidate-evidence-flag.is-compact { margin: 2px 0 8px; padding: 0; border: 0; background: none }
+.candidate-evidence-flag > p { margin: 6px 0 0; font-size: 12.5px; line-height: 1.65; color: var(--text-2) }
+:is(.pending-list,.pending-detail,body) .candidate-evidence-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 10px;
+  border: 1px solid color-mix(in srgb,var(--warn) 42%,transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb,var(--warn) 14%,transparent);
+  color: color-mix(in srgb,var(--warn) 72%,var(--text));
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: normal;
+}
+.candidate-evidence-badge i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn) }
+/* 浅色主题：琥珀前景调深，徽标与待确认标题对比度 ≥ 4.5:1（WCAG AA） */
+html[data-theme="mist"] :is(.pending-list,.pending-detail,body) .candidate-evidence-badge { color: #7a4600 }
+
+/* Markdown · 「## 待确认」章节：留白缺口单独圈出 */
+.md-pending-section {
+  margin: 16px 0;
+  padding: 2px 14px 10px;
+  border: 1px dashed color-mix(in srgb,var(--warn) 48%,transparent);
+  border-left: 3px solid color-mix(in srgb,var(--warn) 72%,transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb,var(--warn) 6%,transparent);
+  min-width: 0;
+}
+.md-pending-section > .md-pending-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 6px;
+}
+/* 页面级标题规则（main > .page :is(h2,h3,h4)）会盖掉颜色，这里用容器 id 把琥珀色稳稳落到待确认标题上 */
+html[data-theme] :is(#wikiHub,#pendingMemoryDetail,body) .md-pending-section > .md-pending-title { color: color-mix(in srgb,var(--warn) 70%,var(--text)) }
+html[data-theme="mist"] :is(#wikiHub,#pendingMemoryDetail,body) .md-pending-section > .md-pending-title { color: #7a4600 }
+.md-pending-section > .md-pending-title::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--warn); background: transparent }
+.md-pending-section > :not(.md-pending-title) { color: var(--text-2) }
+.md-pending-section > :last-child { margin-bottom: 0 }
+
+/* 整理知识 · 可选「项目体检与归并重整」折叠板块 */
+#memory #wikiGuide > .project-audit-option { margin-top: 4px; min-width: 0 }
+#memory .project-audit-option > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 12px 0 }
+#memory .project-audit-option > summary b { font-weight: 600 }
+#memory .project-audit-option > summary span { margin: 0 !important; display: inline !important }
+#memory .project-audit-option > p { margin: 0 0 4px; font-size: 13px; color: var(--text-2); line-height: 1.65 }
+#memory .project-audit-option > p + p { font-size: 12.5px; color: var(--muted) }
+#memory .project-audit-option .project-audit-prompt { margin-top: 10px !important }
 
 /* 动画关键帧 */
 @keyframes spatial-grid-drift { to { background-position:28px 28px,112px 112px,112px 112px }  }

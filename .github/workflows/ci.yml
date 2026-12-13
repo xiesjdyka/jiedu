@@ -32,7 +32,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./.venv312/Scripts/python.exe -X utf8 -m unittest tests.test_client_status tests.test_butler_output_controls tests.test_claude_source_recovery tests.test_butler_default_budget tests.test_butler_generation tests.test_butler_product_repair tests.test_butler_provider tests.test_butler_session_archive tests.test_file_ranges
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./.venv312/Scripts/python.exe -X utf8 -m unittest tests.test_phase1_b_line tests.test_phase2_b_line tests.test_phase3_wiki_automation tests.test_passage_context_integrity tests.test_mcp_audit tests.test_hermes_worker_recovery tests.test_product_help_current tests.test_prompt_templates tests.test_archive_repairs tests.test_workspace_scope tests.test_import_retrieval_archive tests.test_chatgpt_adapter tests.test_continuous_organization tests.test_evidence_storage tests.test_wiki_daily_runs
+          ./.venv312/Scripts/python.exe -X utf8 -m unittest tests.test_phase1_b_line tests.test_phase2_b_line tests.test_phase3_wiki_automation tests.test_passage_context_integrity tests.test_mcp_audit tests.test_hermes_worker_recovery tests.test_product_help_current tests.test_prompt_templates tests.test_archive_repairs tests.test_workspace_scope tests.test_import_retrieval_archive tests.test_chatgpt_adapter tests.test_continuous_organization tests.test_evidence_storage tests.test_wiki_daily_runs tests.test_official_export_import tests.test_import_time_paths_guard
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/test_client_status_frontend.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

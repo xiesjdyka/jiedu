@@ -9,12 +9,12 @@
   <meta name="theme-color" content="#151718">
   <title>界渡 · 私人知识域</title>
   <link rel="icon" type="image/svg+xml" sizes="any" href="/static/brand/favicon.svg">
-  <link rel="stylesheet" href="/static/style.css?v=b4-r2">
-  <link rel="stylesheet" href="/static/knowledge.css?v=b4-r2">
-  <link rel="stylesheet" href="/static/butler.css?v=b4-r2">
-  <link rel="stylesheet" href="/static/access.css?v=b4-r2">
-  <link rel="stylesheet" href="/static/home.css?v=b4-r2">
-  <link rel="stylesheet" href="/static/shell.css?v=b4-r2">
+  <link rel="stylesheet" href="/static/style.css?v=b4-r4">
+  <link rel="stylesheet" href="/static/knowledge.css?v=b4-r4">
+  <link rel="stylesheet" href="/static/butler.css?v=b4-r4">
+  <link rel="stylesheet" href="/static/access.css?v=b4-r4">
+  <link rel="stylesheet" href="/static/home.css?v=b4-r4">
+  <link rel="stylesheet" href="/static/shell.css?v=b4-r4">
 </head>
 <body class="first-run-pending">
   <div id="studioLaunch" role="button" tabindex="0" aria-label="点击进入界渡">
@@ -27,7 +27,7 @@
     <i class="lx-flash"></i>
     <div class="lx-enter"><span class="band"></span><b>点击进入界渡</b><i></i><em class="tap"></em></div>
   </div>
-  <script src="/static/launch.js?v=b4-r2"></script>
+  <script src="/static/launch.js?v=b4-r4"></script>
   <div id="testEnvironmentBanner" class="test-environment-banner" role="status" hidden>隔离验收环境 · 数据与配置独立于正式工作区</div>
   <div id="brandSequence" class="brand-sequence" aria-label="界渡正在建立跨域连接">
     <div class="sequence-space" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -172,7 +172,7 @@
 
     <section id="archives" class="page"><div id="archivesHub" class="memory-hub archive-hub"></div></section>
 
-    <section id="wiki" class="page" aria-label="知识百科"><div class="knowledge-view-bar"><div class="knowledge-view-switch" role="group" aria-label="知识视图切换"><button type="button" data-knowledge-view="files" aria-pressed="false">资料档案</button><button type="button" data-knowledge-view="wiki" aria-pressed="true">知识百科</button></div><button id="backToOrganize" type="button" class="copy-button" hidden>← 返回整理知识</button></div><div id="wikiHub" class="memory-hub" aria-live="polite"></div></section>
+    <section id="wiki" class="page" aria-label="知识百科"><div class="knowledge-view-bar"><div class="knowledge-view-switch" role="group" aria-label="知识视图切换"><button type="button" data-knowledge-view="files" aria-pressed="false">资料档案</button><button type="button" data-knowledge-view="wiki" aria-pressed="true">知识百科</button></div><button id="backToOrganize" type="button" class="copy-button nav-back-button" hidden><span class="nav-back-arrow" aria-hidden="true">←</span>返回整理知识</button></div><div id="wikiHub" class="memory-hub" aria-live="polite"></div></section>
 
     <section id="files" class="page">
       <div class="knowledge-view-bar"><div class="knowledge-view-switch" role="group" aria-label="知识视图切换"><button type="button" data-knowledge-view="files" aria-pressed="true">资料档案</button><button type="button" data-knowledge-view="wiki" aria-pressed="false">知识百科</button></div></div>
@@ -244,7 +244,7 @@
         <section class="pending-memory-console organize-suggestions">
           <div class="memory-section-head"><div><h2>待你核对的建议</h2><p>AI 整理好的建议会出现在这里，看过内容和出处后点确认，才会存进知识库。原聊天还在「聊天记录」里。</p></div></div>
           <div class="suggestion-overview" aria-live="polite"><span><strong id="pendingMemoryCount"></strong> 条待核对</span><small id="suggestionCountNote">正在读取整理建议…</small></div>
-          <div class="pending-workspace" id="suggestionWorkspace"><div id="pendingMemoryList" class="pending-list"></div><section id="candidateReviewPanel" class="candidate-review-panel" hidden><button id="backToSuggestions" type="button" class="copy-button">← 返回建议列表</button><div id="pendingMemoryDetail" class="pending-detail"></div></section></div>
+          <div class="pending-workspace" id="suggestionWorkspace"><div id="pendingMemoryList" class="pending-list"></div><section id="candidateReviewPanel" class="candidate-review-panel" hidden><button id="backToSuggestions" type="button" class="copy-button nav-back-button"><span class="nav-back-arrow" aria-hidden="true">←</span>返回建议列表</button><div id="pendingMemoryDetail" class="pending-detail"></div></section></div>
         </section>
         <details id="organizationTools" class="pending-memory-console organize-tools"><summary>高级与手动操作</summary><p class="organize-automation-note">想自己挑资料、一次整理全部历史或接入自己的模型时再来这里，平时用不到。</p>
           <div id="continuousTasks">正在读取整理状态…</div>
@@ -308,23 +308,23 @@
   <input id="manualResultFile" type="file" accept="application/json,.json" hidden>
   <div id="toast" role="status" aria-live="polite"></div>
   <dialog id="genericDeliveryDialog" class="wide-dialog"><form method="dialog" class="pair-flow-form"><div class="dialog-head"><div><small id="genericDeliveryStep">第 3 步 / 共 3 步 · 填到 AI 工具里</small><h2 id="genericDeliveryTitle">复制连接设置并启用</h2></div><button type="button" id="closeGenericDelivery" class="icon-button" aria-label="关闭配置交付">×</button></div><div class="pair-flow-body"><div id="genericDeliveryBody"></div><label id="genericManualCopy" hidden>没能自动复制，请手动复制下面的连接密码，再填到 AI 工具里。<textarea readonly autocomplete="off" spellcheck="false" rows="3" aria-label="连接密码（只显示一次）"></textarea></label><p id="genericDeliveryError" role="alert"></p></div><div class="dialog-actions"><button type="button" id="copyGenericSecret" class="secondary" hidden>复制连接密码</button><button type="button" id="genericConfigured" class="primary">填好了，回去看看连上没有</button></div></form></dialog>
-  <script defer src="/static/wiki.js?v=b4-r2"></script>
-  <script defer src="/static/codex-archive.js?v=b4-r2"></script>
-  <script defer src="/static/update-notice.js?v=b4-r2"></script>
-  <script defer src="/static/diagnostics.js?v=b4-r2"></script>
-  <script src="/static/client-state.js?v=b4-r2"></script>
-  <script defer src="/static/ui-widgets.js?v=b4-r2"></script>
-  <script defer src="/static/app.js?v=b4-r2"></script>
-  <script defer src="/static/local-chat-collectors.js?v=b4-r2"></script>
-  <script defer src="/static/prompt-workflow.js?v=b4-r2"></script>
-  <script defer src="/static/organize-rules.js?v=b4-r2"></script>
-  <script defer src="/static/butler-controls.js?v=b4-r2"></script>
-  <script defer src="/static/butler.js?v=b4-r2"></script>
-  <script defer src="/static/desktop-frame.js?v=b4-r2"></script>
-  <script defer src="/static/workspace-shell.js?v=b4-r2"></script>
-<script defer src="/static/software-update.js?v=b4-r2"></script>
-  <script defer src="/static/home-studio.js?v=b4-r2"></script>
-  <script src="/static/boot-pulse.js?v=b4-r2"></script></body>
+  <script defer src="/static/wiki.js?v=b4-r4"></script>
+  <script defer src="/static/codex-archive.js?v=b4-r4"></script>
+  <script defer src="/static/update-notice.js?v=b4-r4"></script>
+  <script defer src="/static/diagnostics.js?v=b4-r4"></script>
+  <script src="/static/client-state.js?v=b4-r4"></script>
+  <script defer src="/static/ui-widgets.js?v=b4-r4"></script>
+  <script defer src="/static/app.js?v=b4-r4"></script>
+  <script defer src="/static/local-chat-collectors.js?v=b4-r4"></script>
+  <script defer src="/static/prompt-workflow.js?v=b4-r4"></script>
+  <script defer src="/static/organize-rules.js?v=b4-r4"></script>
+  <script defer src="/static/butler-controls.js?v=b4-r4"></script>
+  <script defer src="/static/butler.js?v=b4-r4"></script>
+  <script defer src="/static/desktop-frame.js?v=b4-r4"></script>
+  <script defer src="/static/workspace-shell.js?v=b4-r4"></script>
+<script defer src="/static/software-update.js?v=b4-r4"></script>
+  <script defer src="/static/home-studio.js?v=b4-r4"></script>
+  <script src="/static/boot-pulse.js?v=b4-r4"></script></body>
 </html>
 
 
