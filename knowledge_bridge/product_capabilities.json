@@ -441,7 +441,7 @@
         },
         {
           "path": "static/app.js",
-          "sha256": "5df79c0793800c7565eca29747aa3af63ab6a9f726998f418e7942b1ac61b416",
+          "sha256": "b25bbb24f554fa02ac2d697d5b7c78583e7cebfa4ce2873a943f2da7a59ecd59",
           "basis": "implementation_inspected"
         },
         {
@@ -587,7 +587,7 @@
         },
         {
           "path": "static/app.js",
-          "sha256": "5df79c0793800c7565eca29747aa3af63ab6a9f726998f418e7942b1ac61b416",
+          "sha256": "b25bbb24f554fa02ac2d697d5b7c78583e7cebfa4ce2873a943f2da7a59ecd59",
           "basis": "implementation_inspected"
         },
         {
@@ -1197,12 +1197,12 @@
         },
         {
           "path": "VERSION",
-          "sha256": "5e649074bdab71dd8d8ba9d69ae72cc2d27fd4c49fe300314ff8f48d162391d5",
+          "sha256": "76207433f29cdbce79c075979eb2f243b6999dbd5c87b14df9eab20a52d0ad42",
           "basis": "implementation_inspected"
         },
         {
           "path": "README.md",
-          "sha256": "0187d5231cca74d869ab5be3a492564b8e91e08f8b286712ece3ccded21ebf04",
+          "sha256": "ee8226388c6282a759f67a3ac8ff3354baae9674dde11587c74de181a51758cd",
           "basis": "implementation_inspected"
         }
       ],
@@ -1439,7 +1439,7 @@
       "id": "software_update",
       "title": "桌面安装与检查更新",
       "status": "limited",
-      "summary": "Windows x64 安装器与签名程序更新包已公开发布（当前基线 1.2.26）；设置页可检查签名更新。",
+      "summary": "Windows x64 安装器与签名程序更新包已公开发布（当前基线 1.2.27）；设置页可检查签名更新。",
       "usage": "从官方发布页下载 Windows x64 setup.exe（当前基线 1.2.26）；安装时联网下载并校验 OCR 与向量资源。已安装用户可在设置 → 关于界渡与更新检查更新。",
       "details": "安装器无需预装 Python/Git；缺少 WebView2 时调用微软安装入口。安装器下载并校验 OCR 和语义向量资源，安装完成后两项可离线使用；不附带管家生成模型。更新流程核对签名、有效期、版本和文件哈希，按更新范围选择程序包或完整安装器。",
       "limits": "1.2.26 公开发布不代表本机已经安装、更新通道当前可达或每次升级必定成功。安装器尚无 Windows 发布者签名，系统可能显示未知发布者。安装和更新需满足联网、校验及磁盘空间等条件；失败时应查看实际状态和错误。",
@@ -1469,12 +1469,12 @@
         },
         {
           "path": "VERSION",
-          "sha256": "5e649074bdab71dd8d8ba9d69ae72cc2d27fd4c49fe300314ff8f48d162391d5",
+          "sha256": "76207433f29cdbce79c075979eb2f243b6999dbd5c87b14df9eab20a52d0ad42",
           "basis": "implementation_inspected"
         },
         {
           "path": "README.md",
-          "sha256": "0187d5231cca74d869ab5be3a492564b8e91e08f8b286712ece3ccded21ebf04",
+          "sha256": "ee8226388c6282a759f67a3ac8ff3354baae9674dde11587c74de181a51758cd",
           "basis": "implementation_inspected"
         }
       ],
@@ -1492,6 +1492,6 @@
       ]
     }
   ],
-  "release_version": "1.2.26",
+  "release_version": "1.2.27",
   "review_status": "2026-12-13 v1.2.26 synced"
 }

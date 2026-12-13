@@ -106,10 +106,11 @@ class ProductHelpCurrentTests(unittest.TestCase):
         raw = product_help.DATA_PATH.read_text(encoding='utf-8')
         data = json.loads(raw)
         topics = {topic['id']: topic for topic in data['topics']}
-        self.assertEqual('1.2.26', data.get('release_version'))
+        current_version = (Path(__file__).resolve().parents[1] / 'VERSION').read_text(encoding='ascii').strip()
+        self.assertEqual(current_version, data.get('release_version'))
         self.assertNotIn('1.1.8', raw)
         update = topics['software_update']
-        self.assertIn('1.2.26', update['summary'])
+        self.assertIn(current_version, update['summary'])
         self.assertIn('已公开发布', update['summary'])
         self.assertIn('下载并校验 OCR 和语义向量资源', update['details'])
         self.assertIn('不附带管家生成模型', update['details'])
