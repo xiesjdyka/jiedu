@@ -12,7 +12,10 @@ class ImportRetrievalArchiveTests(unittest.TestCase):
     def test_knowledge_search_route_does_not_require_a_sidebar_item(self):
         app = (Path(__file__).parents[1] / "static" / "app.js").read_text("utf-8")
         self.assertIn('button.onclick=()=>openKnowledgeSearch(\'workspace\')', app)
-        self.assertIn('button[data-page="${name}"]`)?.classList.add', app)
+        self.assertIn(
+            """button[data-page="${name==='wiki'?(outgoing==='memory'?'memory':'files'):name}"]`)?.classList.add('active')""",
+            app,
+        )
 
     def test_directory_retrieval_keeps_formal_default_and_inbox_explicit(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -273,7 +273,7 @@ function switchPage(name){
   if(outgoing!==name){clearPageFeedback(outgoing);abortPageRequests(outgoing)}
   document.querySelectorAll(`#${outgoing} details`).forEach((node,index)=>detailsState.set(`${outgoing}:${node.className}:${index}`,node.open));
   $$('.sidebar nav button,.page').forEach(x=>x.classList.remove('active'));
-  $(`.sidebar nav button[data-page="${name}"]`)?.classList.add('active');$(`#${name}`)?.classList.add('active');
+  $(`.sidebar nav button[data-page="${name==='wiki'?(outgoing==='memory'?'memory':'files'):name}"]`)?.classList.add('active');$(`#${name}`)?.classList.add('active');
   activePage=name;$(`#${name}`).dataset.navigationReady='true';window.closeWorkspaceNavigation?.();
   let pageLoad=Promise.resolve();
   [$('#eyebrow').textContent,$('#title').textContent,$('#subtitle').textContent]=pages[name];
@@ -282,7 +282,7 @@ function switchPage(name){
   if(name==='map')loadMap();
   if(name==='butler')window.loadButler?.();
   if(name==='memory'){pageLoad=withPageFeedback('memory','正在读取整理建议…',()=>loadMemoryHubBounded());window.jieduOrganizeRules?.load?.();if($('#organizeWikiRecords')?.open){mountWikiHub('memory');loadKnowledgeWiki()}}
-  if(name==='wiki'){mountWikiHub('wiki');pageLoad=loadKnowledgeWiki()}
+  if(name==='wiki'){mountWikiHub('wiki');const back=$('#backToOrganize');if(back)back.hidden=outgoing!=='memory';pageLoad=loadKnowledgeWiki()}
   if(name==='archives')pageLoad=loadArchivesHub();
   if(name==='files')pageLoad=withPageFeedback('files','正在读取知识资料…',()=>loadFiles());
   if(name==='protection'){loadProtectionStatus();if(typeof refreshSettingsCards==='function')refreshSettingsCards()}
@@ -310,6 +310,8 @@ initKnowledgeListControls();refreshSettingsCards();window.jieduAiState?.refresh?
 function mountWikiHub(target){const hub=$('#wikiHub'),container=target==='memory'?$('#organizeWikiHost'):$('#wiki');if(hub&&container&&hub.parentElement!==container)container.append(hub)}
 $('#organizeWikiRecords')?.addEventListener('toggle',event=>{if(event.target.open&&activePage==='memory'){mountWikiHub('memory');loadKnowledgeWiki()}else if(!event.target.open){clearTimeout(wikiRefreshTimer);mountWikiHub('wiki')}});
 $('#backToOrganize')?.addEventListener('click',()=>{switchPage('memory');$('#organizeWikiRecords').open=true});
+/* r1226：「知识」页顶部「资料档案 / 知识百科」视图切换（#files ⇄ #wiki，两页各放一份静态切换条） */
+document.addEventListener('click',event=>{const b=event.target.closest?.('[data-knowledge-view]');if(b&&b.getAttribute('aria-pressed')!=='true')switchPage(b.dataset.knowledgeView)});
 /* r46：旧故障排查「重新检查」按钮已移除 */
 async function openStartingPath(kind){
   closeBrandInfo({useHistory:false});history.replaceState({},'',location.pathname);finishBrandSequence();

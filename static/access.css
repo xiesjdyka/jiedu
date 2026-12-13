@@ -1019,8 +1019,42 @@ html[data-desktop-frame="custom"] #troubleshooting .diag-detail { top: calc(96px
 #troubleshooting .dd-note { margin: 10px 0 0; font-size: 12px; color: var(--muted) }
 
 /* 故障排查 · .dd-actions */
-#troubleshooting .dd-actions { display: flex; justify-content: flex-end; margin-top: 14px }
-#troubleshooting .dd-actions button { height: 36px; padding: 0 18px; border-radius: 12px }
+#troubleshooting .dd-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px }
+#troubleshooting .dd-actions button { height: 36px; padding: 0 18px; border-radius: 12px; white-space: nowrap }
+
+/* 故障排查 · .dd-sec（详情拆成「AI 连接」与「聊天自动保存」两块，各自标状态） */
+#troubleshooting .dd-sec { padding: 12px 0 2px; border-top: 1px solid var(--line) }
+#troubleshooting .dd-head + .dd-sec { border-top: 0; padding-top: 6px }
+#troubleshooting .dd-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0 }
+#troubleshooting .dd-sec-head h4 { margin: 0; font-size: 13.5px; font-weight: 650; color: var(--text) }
+#troubleshooting .dd-sec .dd-note { margin: 8px 0 6px }
+
+/* 故障排查 · 真实错误原文与「技术详情」折叠 */
+#troubleshooting .dd-err-say { display: block }
+#troubleshooting .dd-err,
+#troubleshooting .dd-raw {
+  display: block;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 10em;
+  overflow: auto;
+  border-radius: 10px;
+  font-family: ui-monospace,SFMono-Regular,Consolas,"Cascadia Mono",monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+#troubleshooting .dd-err {
+  color: var(--text);
+  border: 1px solid color-mix(in srgb,var(--g-warn) 32%,transparent);
+  background: color-mix(in srgb,var(--g-warn) 9%,transparent);
+}
+#troubleshooting .dd-raw { color: var(--text-2,var(--text)); background: color-mix(in srgb,var(--text) 5%,transparent); font-size: 11.5px }
+#troubleshooting .dd-tech { margin: 2px 0 6px }
+#troubleshooting .dd-tech > summary { width: fit-content; padding: 4px 6px; margin-left: -6px; font-size: 12px }
+#troubleshooting .dd-tech .dd-rows > div { padding: 7px 0 }
+#troubleshooting .dd-tech .dd-rows dd { font-size: 12px }
 
 /* 故障排查 · .dd-skel */
 #troubleshooting .dd-skel { display: grid; gap: 14px }

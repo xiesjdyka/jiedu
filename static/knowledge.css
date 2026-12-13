@@ -1690,6 +1690,50 @@ html[data-theme] .search-advanced > div { background: var(--card); border: 1px s
   border-radius: 8px;
 }
 
+/* 知识 · 「资料档案 / 知识百科」视图切换（#files ⇄ #wiki 顶部） */
+:is(#files,#wiki) > .knowledge-view-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  min-width: 0;
+  margin: 0 0 14px;
+}
+:is(#files,#wiki) .knowledge-view-switch {
+  display: inline-flex;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+html[data-theme] main :is(#files,#wiki) > .knowledge-view-bar .knowledge-view-switch button[data-knowledge-view][type] {
+  height: 32px;
+  min-height: 0;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+html[data-theme] main :is(#files,#wiki) > .knowledge-view-bar .knowledge-view-switch button[data-knowledge-view][type]:hover { border-color: transparent; background: color-mix(in srgb,var(--text) 5%,transparent); color: var(--text) }
+html[data-theme] main :is(#files,#wiki) > .knowledge-view-bar .knowledge-view-switch button[data-knowledge-view][aria-pressed="true"] {
+  border-color: var(--line);
+  background: var(--card);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0,0,0,.08);
+  cursor: default;
+}
+html[data-theme="dark"] main :is(#files,#wiki) > .knowledge-view-bar .knowledge-view-switch button[data-knowledge-view][aria-pressed="true"] { box-shadow: 0 1px 3px rgba(0,0,0,.35) }
+#wiki > .knowledge-view-bar > #backToOrganize[hidden] { display: none }
+
 /* 知识百科 */
 #wikiHub { display: block; font-weight: 400 }
 #wikiHub p { font-weight: 400; line-height: 1.7 }
