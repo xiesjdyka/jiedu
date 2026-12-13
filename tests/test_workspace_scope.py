@@ -131,7 +131,12 @@ class WorkspaceScopeTests(unittest.TestCase):
             registry.commit_prepared(prepared)
             identity=registry.authenticate(prepared['claimed_id'],prepared['secret'])
             permissions=ClientPermissionService(registry);gate=ClientAccessGate(permissions,identity)
+            self.assertEqual(PolicyDecision.ALLOW,gate.search('Alpha',5,False,scope='workspace')[1].outcome)
+            self.assertEqual(PolicyDecision.ALLOW,gate.document('Personal/plan.md')[1].outcome)
+            for operation in ('search','read','context'):
+                permissions.set_policy(identity.internal_id,'workspace',operation,'deny')
             self.assertEqual(PolicyDecision.DENY,gate.search('Alpha',5,False,scope='workspace')[1].outcome)
+            self.assertEqual(PolicyDecision.DENY,gate.document('Personal/plan.md')[1].outcome)
             for operation in ('search','read','context'):
                 permissions.set_policy(identity.internal_id,'workspace',operation,'allow')
             self.assertEqual(PolicyDecision.ALLOW,gate.search('Alpha',5,False,scope='workspace')[1].outcome)

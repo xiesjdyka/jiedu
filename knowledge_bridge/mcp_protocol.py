@@ -248,6 +248,10 @@ def _prepare_call(name):
     _load_tools().prepare_tool_call(name)
 
 
+def _visible_tool_names():
+    return _load_tools().visible_tool_names()
+
+
 class JieduMCPServer(MCPServer):
     async def run_stdio_async(self):
         from .workspace import PROGRAM_ROOT
@@ -333,7 +337,9 @@ class JieduMCPServer(MCPServer):
 
     async def list_tools(self):
         await to_thread.run_sync(_load_tools)
-        return await super().list_tools()
+        tools = await super().list_tools()
+        visible = await to_thread.run_sync(_visible_tool_names)
+        return [tool for tool in tools if tool.name in visible]
 
     async def call_tool(self, name, arguments, context=None):
         await to_thread.run_sync(_prepare_call, name)

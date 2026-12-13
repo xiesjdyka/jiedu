@@ -118,6 +118,29 @@ class PromptTemplateTests(unittest.TestCase):
             self.assertTrue(any(row["path"] == "01_当前状态/当前优先事项.md" and "前段" in row["reason"] for row in result["skipped_files"]))
             self.assertIn("未完整收入", result["prompt"])
 
+    def test_distillation_guidance_synced_across_templates_wiki_and_organizer(self):
+        from knowledge_bridge.knowledge_wiki import KnowledgeWiki
+        from knowledge_bridge import organizer
+
+        with tempfile.TemporaryDirectory() as temporary:
+            context = initialize_workspace(Path(temporary) / "vault")
+            (context.raw_archive / "sample.md").write_text("普通文档证据。", "utf-8")
+            wiki = KnowledgeWiki(context)
+            claimed = wiki.claim("fixture-ai", lambda _: None)
+            texts = [
+                mother_distillation_prompt(["Codex"], "测试库"),
+                daily_organization_prompt(context),
+                daily_schedule_setup_prompt(context),
+                wiki.instructions(),
+                claimed["instructions"],
+                organizer.NOTICE,
+            ]
+            for text in texts:
+                self.assertIn("## 待确认", text)
+                self.assertIn("完形填空", text)
+                self.assertIn("03_知识/", text)
+                self.assertIn("实战方法卡", text)
+
 
 if __name__ == "__main__":
     unittest.main()

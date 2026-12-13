@@ -31,6 +31,7 @@ def main():
     q=sub.add_parser("search"); q.add_argument("query"); q.add_argument("--mode",choices=["keyword","vector","hybrid"],default="hybrid")
     sub.add_parser("status"); mcp=sub.add_parser("mcp")
     mcp.add_argument('--transport',choices=['stdio','localhost_http'])
+    mcp.add_argument('--tool-profile',choices=['core','organizer','full'],default=None)
     handoff=sub.add_parser('handoff')
     handoff.add_argument('--client',choices=['codex','hermes','dsh','claude','cursor','antigravity'],required=True)
     handoff.add_argument('--console',required=True)
@@ -118,6 +119,8 @@ def main():
         finally:done.set();monitor.join(timeout=1)
         if accepted:acknowledge_shutdown(LOCAL_DATA_ROOT,accepted[0],'watch')
     else:
+        if getattr(a, "tool_profile", None):
+            os.environ["KNOWLEDGE_BRIDGE_TOOL_PROFILE"] = a.tool_profile
         from .mcp_protocol import server
         if a.transport == "stdio":
             server.run()

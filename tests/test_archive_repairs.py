@@ -331,7 +331,10 @@ class RepairTests(unittest.TestCase):
             result=queue.drain(self.context,force=True);self.assertEqual(1,result['deleted'])
             self.assertTrue(evidence.freshness(self.context)['fresh'])
             renamed.unlink();queue.enqueue(context=self.context);queue.drain(self.context,force=True)
-            self.assertTrue(evidence.freshness(self.context)['fresh']);self.assertIsNone(evidence.table(self.context))
+            self.assertTrue(evidence.freshness(self.context)['fresh'])
+            empty_table=evidence.table(self.context)
+            self.assertIsNotNone(empty_table);self.assertEqual(0,empty_table.count_rows())
+            self.assertEqual([],evidence.vector_rows([1.0,0.0,0.0],context=self.context))
 
     def test_index_mid_embedding_change_preserves_pointer(self):
         import numpy as np

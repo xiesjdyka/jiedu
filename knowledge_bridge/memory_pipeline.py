@@ -248,7 +248,7 @@ def merge_continuity_candidate(context,candidate_id:str,content:str,evidence:lis
     target/client receipt stay immutable.  The caller has already decided
     semantic sameness; this function never guesses it from text similarity.
     """
-    from .organizer import evidence_checked,reject_protected
+    from .organizer import assess_user_evidence_anchor,evidence_checked,reject_protected
     source_roles=source_roles or []
     conflicts=conflicts or []
     uncertainties=uncertainties or []
@@ -283,6 +283,22 @@ def merge_continuity_candidate(context,candidate_id:str,content:str,evidence:lis
     updated_provenance['merge_count']=int(updated_provenance.get('merge_count') or 0)+1
     updated_provenance['uncertainties']=uncertainties
     updated_provenance['conflict_status']='possible' if conflicts else 'none'
+    doc_role=None
+    target_path=updated_provenance.get('target_path')
+    if target_path and context is not None:
+        try:
+            target_file=(context.root/target_path).resolve()
+            if target_file.is_relative_to(context.root.resolve()) and target_file.is_file():
+                from .passage_search import metadata as _parse_meta
+                meta_dict,_=_parse_meta(target_file.read_bytes()[:4096].decode('utf-8-sig',errors='replace'))
+                doc_role=meta_dict.get('document_role')
+        except OSError:
+            doc_role=None
+    anchor=assess_user_evidence_anchor(target_path,checked,section=updated_provenance.get('section'),doc_role=doc_role)
+    updated_provenance['has_user_evidence']=anchor['has_user_evidence']
+    updated_provenance['source_kinds']=sorted({ev.get('source_kind','document') for ev in checked})
+    if anchor['warning']:updated_provenance['user_evidence_warning']=anchor['warning']
+    else:updated_provenance.pop('user_evidence_warning',None)
     identity={'type':current['type'],'content':content,'evidence':checked,'target':updated_provenance.get('target_path'),'action':updated_provenance.get('proposed_action'),'expected_target_hash':updated_provenance.get('expected_target_hash')}
     for key in ('continuity','section','expected_section_hash','archive_previous_to','merge_key'):
         if updated_provenance.get(key) is not None:identity[key]=updated_provenance[key]

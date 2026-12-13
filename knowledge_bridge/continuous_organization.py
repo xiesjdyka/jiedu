@@ -8,7 +8,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 from filelock import FileLock
 from .conversation_visibility import visibility_operation, visibility_snapshot, source_exclusion_reason, knowledge_message
-from .organizer import evidence_checked,reject_protected,submit
+from .organizer import assess_user_evidence_anchor,evidence_checked,reject_protected,submit
 from .client_access import resolve_document_target
 from .passage_search import file_version
 from .writer_core import Writer,extract_section,replace_section,save,sha
@@ -602,10 +602,13 @@ class ContinuousOrganizer:
                         manifest=self.context.versions/'formal-memory'/candidate['writer_version']/'manifest.json';meta=json.loads(manifest.read_text('utf-8'))
                         if sha((self.context.root/target).read_bytes())!=meta['after_hash']:raise ValueError('写入后目标又被修改，当前摘要需要复核')
                         row.update(status='written',version=candidate['writer_version'],failure=None);continue
-                    auth_check(candidate);self.validate_candidate(candidate);evidence_checked(self.context,candidate['evidence'])
+                    auth_check(candidate);self.validate_candidate(candidate);checked=evidence_checked(self.context,candidate['evidence'])
                     if candidate.get('conflicts') or candidate['provenance'].get('uncertainties'):
                         row.update(status='conflict',failure='冲突或证据不足，需Owner核对');continue
                     if not policy['automatic']:continue
+                    anchor=assess_user_evidence_anchor(target,checked,section=(candidate.get('provenance') or {}).get('section'))
+                    if not anchor['passed']:
+                        row.update(status='awaiting_review',failure='missing_user_evidence_anchor: 聊天来源缺少有效用户原话证据锚点，需Owner人工确认');continue
                     if candidate['provenance']['client_id']!=policy['client_id']:raise PermissionError('自动策略未授予当前身份')
                     if candidate['status']=='pending':review_candidate(candidate['candidate_id'],'accept');candidate=candidate_source(candidate['candidate_id'])
                     if candidate['status']!='approved_staging':raise ValueError('候选状态不可应用')

@@ -1,4 +1,4 @@
-import hashlib,os,re
+import hashlib,inspect,os,re
 from datetime import datetime,timezone
 from threading import Lock
 from typing import Annotated
@@ -26,7 +26,7 @@ _ACCESS_LOCK = Lock()
 _ACCESS_READY = False
 
 
-def prepare_tool_call(name):
+def _ensure_access_ready():
     global _REGISTRY, _PERMISSIONS, _IDENTITY, _GATE, _ACCESS_READY
     secret = os.getenv("KNOWLEDGE_BRIDGE_CLIENT_SECRET")
     with _ACCESS_LOCK:
@@ -39,10 +39,119 @@ def prepare_tool_call(name):
                 _IDENTITY = _REGISTRY.authenticate(CLIENT_ID, secret, mark_seen=False)
                 _GATE = ClientAccessGate(_PERMISSIONS, _IDENTITY)
             _ACCESS_READY = True
+
+
+def prepare_tool_call(name):
+    secret = os.getenv("KNOWLEDGE_BRIDGE_CLIENT_SECRET")
+    _ensure_access_ready()
     paired = os.getenv("KNOWLEDGE_BRIDGE_REQUIRE_PAIRED_CLIENT") == "1"
     if name != "client_identity" and (secret or paired):
         if not _IDENTITY or not _REGISTRY.identity_current(_IDENTITY):
             raise PermissionError("客户端认证失败，或原配对已撤销")
+
+
+VALID_TOOL_PROFILES = frozenset({"core", "organizer", "full"})
+CORE_VISIBLE_TOOLS = frozenset({
+    "knowledge_search",
+    "get_document",
+    "get_current_state",
+    "get_project_state",
+    "memory_bootstrap",
+    "save_to_inbox",
+    "request_knowledge_change",
+    "save_raw_conversation",
+    "get_raw_message",
+    "client_identity",
+    "knowledge_organize",
+})
+ORGANIZER_ACTION_NAMES = (
+    "knowledge_wiki_start",
+    "knowledge_wiki_status",
+    "knowledge_wiki_daily_start",
+    "knowledge_wiki_daily_finish",
+    "organization_start",
+    "organization_status",
+    "organization_read",
+    "organization_finish_source",
+    "organization_result",
+    "continuous_tasks",
+    "continuous_read",
+    "continuous_propose",
+    "continuous_resume",
+    "continuous_replan",
+    "continuous_project",
+)
+ORGANIZER_VISIBLE_EXTRA = frozenset(ORGANIZER_ACTION_NAMES) | frozenset({"session_archive"})
+PROTECTED_VISIBLE_TOOLS = frozenset({
+    "request_access_confirmation",
+    "read_protected_object",
+    "list_authorized_objects",
+    "read_authorized_object",
+    "read_authorized_text",
+})
+LEGACY_HIDDEN_TOOLS = frozenset({
+    "context_state",
+    "keyword_search",
+    "vector_search",
+    "hybrid_search",
+    "search_memory",
+    "create_memory_candidate",
+    "session_start",
+    "session_append",
+    "session_status",
+    "session_end",
+    "refresh_memory_context",
+})
+ALL_REGISTERED_TOOLS = (
+    CORE_VISIBLE_TOOLS | ORGANIZER_VISIBLE_EXTRA | PROTECTED_VISIBLE_TOOLS | LEGACY_HIDDEN_TOOLS
+)
+
+
+def active_tool_profile() -> str:
+    raw = (os.getenv("KNOWLEDGE_BRIDGE_TOOL_PROFILE") or "core").strip().casefold()
+    return raw if raw in VALID_TOOL_PROFILES else "core"
+
+
+def client_has_protected_allow() -> bool:
+    """Expose protected tools only when client holds a valid protected ASK policy
+    on read_protected/export_protected (persistent protected=allow is forbidden
+    in production and downgraded to DENY)."""
+    if _IDENTITY is None or _PERMISSIONS is None:
+        try:
+            _ensure_access_ready()
+        except Exception:
+            return False
+    if not _IDENTITY or not _IDENTITY.authenticated or _PERMISSIONS is None:
+        return False
+    try:
+        if _REGISTRY is not None and not _REGISTRY.identity_current(_IDENTITY):
+            return False
+        rules = _PERMISSIONS.policies(_IDENTITY.internal_id)
+    except Exception:
+        return False
+    if not isinstance(rules, list):
+        return False
+    return any(
+        isinstance(rule, dict)
+        and rule.get("scope") == "protected"
+        and rule.get("operation") in {"read_protected", "export_protected"}
+        and rule.get("decision") == PolicyDecision.ASK.value
+        for rule in rules
+    )
+
+
+def visible_tool_names(profile: str | None = None) -> set[str]:
+    selected = (profile if profile is not None else active_tool_profile()).strip().casefold()
+    if selected not in VALID_TOOL_PROFILES:
+        selected = "core"
+    if selected == "full":
+        return set(ALL_REGISTERED_TOOLS)
+    names = set(CORE_VISIBLE_TOOLS)
+    if selected == "organizer":
+        names |= set(ORGANIZER_VISIBLE_EXTRA)
+    if client_has_protected_allow():
+        names |= set(PROTECTED_VISIBLE_TOOLS)
+    return names
 
 
 _ACCESS_MAP={
@@ -435,3 +544,61 @@ def read_authorized_text(entry_id:str,scope:str='protected',cursor:str|None=None
     the linked derived entry from list_authorized_objects; binary originals have a
     separate byte reader. Sources and conversion status accompany every page."""
     return _object_broker('read',{'scope':scope,'entry_id':entry_id,'mode':'text','cursor':cursor,'page_bytes':page_bytes})
+
+
+_ORGANIZE_ACTION_DISPATCH = {
+    "knowledge_wiki_start": knowledge_wiki_start,
+    "knowledge_wiki_status": knowledge_wiki_status,
+    "knowledge_wiki_daily_start": knowledge_wiki_daily_start,
+    "knowledge_wiki_daily_finish": knowledge_wiki_daily_finish,
+    "organization_start": organization_start,
+    "organization_status": organization_status,
+    "organization_read": organization_read,
+    "organization_finish_source": organization_finish_source,
+    "organization_result": organization_result,
+    "continuous_tasks": continuous_tasks,
+    "continuous_read": continuous_read,
+    "continuous_propose": continuous_propose,
+    "continuous_resume": continuous_resume,
+    "continuous_replan": continuous_replan,
+    "continuous_project": continuous_project,
+}
+
+
+@server.tool()
+def knowledge_organize(action: str, payload: dict | None = None):
+    """统一知识整理入口：仅用于批量整理/活体百科更新，日常问答勿用。
+    通过 action 指定整理动作，payload 传入对应参数对象。
+    支持动作：knowledge_wiki_start、knowledge_wiki_status、knowledge_wiki_daily_start、
+    knowledge_wiki_daily_finish、organization_start、organization_status、organization_read、
+    organization_finish_source、organization_result、continuous_tasks、continuous_read、
+    continuous_propose、continuous_resume、continuous_replan、continuous_project。"""
+    key = str(action or "").strip()
+    handler = _ORGANIZE_ACTION_DISPATCH.get(key)
+    if handler is None:
+        return {
+            "error": "unknown_action",
+            "message": f"未知整理动作：{action}",
+            "supported_actions": list(ORGANIZER_ACTION_NAMES),
+        }
+    if payload is None:
+        args = {}
+    elif isinstance(payload, dict):
+        args = payload
+    else:
+        return {
+            "error": "invalid_payload",
+            "message": "payload 必须为对象字典或空",
+            "supported_actions": list(ORGANIZER_ACTION_NAMES),
+        }
+    try:
+        bound = inspect.signature(handler).bind(**args)
+        bound.apply_defaults()
+    except TypeError as exc:
+        return {
+            "error": "invalid_arguments",
+            "action": key,
+            "message": f"动作 {key} 参数无效：{exc}",
+            "expected_parameters": list(inspect.signature(handler).parameters),
+        }
+    return handler(*bound.args, **bound.kwargs)
