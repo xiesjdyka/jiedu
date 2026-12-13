@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "authored_at": "2026-10-23",
-  "purpose": "1.1.8 产品能力说明；实现目录与历史验收边界，不含实时状态或用户私人资料。证据文件变化时旧正文隐藏并要求核对。",
+  "authored_at": "2026-12-13",
+  "purpose": "1.2.26 产品能力说明；实现目录与历史验收边界，不含实时状态或用户私人资料。证据文件变化时旧正文隐藏并要求核对。",
   "topics": [
     {
       "id": "workspace",
@@ -23,17 +23,17 @@
       "evidence": [
         {
           "path": "knowledge_bridge/workspace.py",
-          "sha256": "a13b8d23b452f1f60e1d39637646603057cc5117ee4372e9d167aedd66ee326b",
+          "sha256": "44cd613eca3106e2c6688e8e19b621cedac4c97431149f3b14aba1a7725004b3",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/package_layout.py",
-          "sha256": "18c3514a6cd837bab04c4c6b014192385dd9ada2866f3936fa2d5a55922c438d",
+          "sha256": "e411841c61d97bc281562171079b8cf08a39c5fb37e9b5ef067583a75992c061",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/knowledge_base.py",
-          "sha256": "27619a7acfe927453350073d918f473531157d1fcc54310745f05f72e8141a98",
+          "sha256": "2eb5107946e64f2bce6f6c140e4a80b8d22b991afaeacb06bd367460beeede04",
           "basis": "implementation_inspected"
         }
       ],
@@ -54,9 +54,9 @@
       "id": "overview",
       "title": "首页与检索计数",
       "status": "implemented",
-      "summary": "首页中心显示正式知识可检索片段，另列知识文件、语义向量和关联项目。",
-      "usage": "首页查看正式知识检索状态；普通资料在知识页，归档/整理/Wiki进度在各自页面。",
-      "details": "长文可拆为多个检索片段，因此大数字不等于文件数。知识文件是已纳入检索的文件，语义向量帮助按含义定位，关联项目来自项目资料；普通资料另计。",
+      "summary": "首页中心显示正式知识可检索片段，另列知识文件、语义向量和关联项目，并经 SWR 快照加速秒返。",
+      "usage": "首页查看正式知识检索状态；顶栏可切换活体百科与工作区，普通资料在知识页，归档/整理/Wiki进度在各自页面。",
+      "details": "长文可拆为多个检索片段，因此大数字不等于文件数。首页知识库汇总、近期更新、来源状态与 Wiki 状态均采用带代际保护的 SWR 内存快照与后台预热，减少轮询卡顿；普通资料另计。",
       "limits": "首页检索数字统计正式知识，不包含全部原始对话和附件，也不是候选/写入进度卡。计数为查询时点，不宣称全库已整理。",
       "verification": "首页聚合与整理回执代码可核对；历史实测计数不保证当前数字。",
       "keywords": [
@@ -70,7 +70,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/web.py",
-          "sha256": "0d05eb89d373bcec03ba4996a709f6313c69935983f6ff885df470f327d41ed4",
+          "sha256": "9c3af838007b93c6fa0e13cc5e19d5a205857993e566cf6a95257624dbd9f9b7",
           "basis": "implementation_inspected"
         },
         {
@@ -80,12 +80,12 @@
         },
         {
           "path": "knowledge_bridge/knowledge_objects.py",
-          "sha256": "6b2ada443a19a1ca0c3e3363c06ff7b20b3ae2b126d5d71a698c1e8c31023cbe",
+          "sha256": "0629b32e0cc4d69bc87243e001c478bfdc5a0cd2b1a6135ea72c86e7b0456919",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/core.py",
-          "sha256": "c8377fd06c171033afe5362fd3dd1f1c08d8afa504e9975f77779344b40eadb2",
+          "sha256": "407071d21bfdc124f6f5011e9ca2f15c2f45a71be96bf4c75524cca5a2169ff0",
           "basis": "implementation_inspected"
         }
       ],
@@ -119,7 +119,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/knowledge_objects.py",
-          "sha256": "6b2ada443a19a1ca0c3e3363c06ff7b20b3ae2b126d5d71a698c1e8c31023cbe",
+          "sha256": "0629b32e0cc4d69bc87243e001c478bfdc5a0cd2b1a6135ea72c86e7b0456919",
           "basis": "implementation_inspected"
         },
         {
@@ -172,14 +172,14 @@
         },
         {
           "path": "knowledge_bridge/knowledge_objects.py",
-          "sha256": "6b2ada443a19a1ca0c3e3363c06ff7b20b3ae2b126d5d71a698c1e8c31023cbe",
+          "sha256": "0629b32e0cc4d69bc87243e001c478bfdc5a0cd2b1a6135ea72c86e7b0456919",
           "basis": "implementation_inspected"
         }
       ],
       "verification_records": [
         {
           "path": "tests/test_import_retrieval_archive.py",
-          "sha256": "5b399ebd54e9b745beb394618c57702074bc1b62c5712158337df375fe8f76c5",
+          "sha256": "7b610182678718b7709b443d626618cd8c3feca6e20ab3f12847d2f3a3fd8d82",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -204,7 +204,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/local_ocr.py",
-          "sha256": "3017df120ac823a47ec0aad66db9065e93b08cb00d4db292e26631654879a715",
+          "sha256": "1061600a49d97418cde5b14eaee11ecd1e4ec05e5810d574e0892d810c2a4bf0",
           "basis": "implementation_inspected"
         },
         {
@@ -230,9 +230,9 @@
       "id": "search",
       "title": "分范围检索与来源阅读",
       "status": "implemented",
-      "summary": "正式知识、原始证据、收件箱分开定位，有版本和连续分页。",
-      "usage": "选择范围搜索，打开命中资料，再连续读取原文和前后文。",
-      "details": "混合检索结合关键词与向量；显式关键词不启动嵌入。命中有来源路径、版本、片段位置；文档/会话分页可续接并检测变化。",
+      "summary": "正式知识、原始证据、收件箱与本机普通资料四范围分开定位，带实体别名展开、替代页置顶、版本与连续分页。",
+      "usage": "选择范围（formal/evidence/inbox/workspace）搜索，打开命中资料，再连续读取原文和前后文。",
+      "details": "混合检索结合关键词与向量；显式关键词不启动嵌入。正式范围检索前置接入轻量 Ontology 实体别名与多路径展开；命中带 superseded_by 的旧页时自动将最新替代页置顶并保留旧历史；HTTP 与 MCP 检索参数统一安全夹紧。命中有来源路径、版本、片段位置；文档/会话分页可续接并检测变化。",
       "limits": "搜索不是完整历史审查；不可用时诚实降级并给原因。管家目前只提供正式/证据两范围，不把收件箱自动纳入正式知识。",
       "verification": "检索、分页与证据权限代码及既往真实混合检索验收存在。",
       "keywords": [
@@ -250,7 +250,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/retrieval.py",
-          "sha256": "3e1276fd8ed4969d9a5937d7db477afd863b749c82e0441b9067ec46928262e7",
+          "sha256": "c5b9872c2f589f84818f60a654781ba9345627797a3d79299ce425baa194d6bb",
           "basis": "implementation_inspected"
         },
         {
@@ -260,12 +260,12 @@
         },
         {
           "path": "knowledge_bridge/search_scopes.py",
-          "sha256": "cc24db195085fb7d9153fb24be4b191db9b353d684c099a377dbec3d2caa648e",
+          "sha256": "617fdc3c79292389cba4e545bc6f1a668d18072bea2bac3321de0c7c870f40fd",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/passage_search.py",
-          "sha256": "968a4cbb763917731fd40bd9b713d71ab57f4c0dcdde9ce501ba553fe452bd67",
+          "sha256": "2b326aac1467ed8945f586e1e031803806e1721ca7b715e0d82808f9da2389ca",
           "basis": "implementation_inspected"
         }
       ],
@@ -277,7 +277,7 @@
         },
         {
           "path": "tests/test_compatibility_search.py",
-          "sha256": "7e72a49e2a375509e2f4b3747318752d440fc77d38aaf31b521495349b9e1302",
+          "sha256": "705e3ef362c6b5c0a41ffae73e5f16ec325f84d5a18b6a7ee9f01421dd7302c9",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -303,29 +303,29 @@
       "evidence": [
         {
           "path": "knowledge_bridge/codex_source_adapter.py",
-          "sha256": "8b09648f1a9e52fce37d313641579f63b4a9224a21991660930f914b888044d5",
+          "sha256": "1cf67624ab17a1cd9e7a14329461fbb9c12cf2881dbabdcc8f0b525735b55f16",
           "basis": "implementation_inspected_20261001"
         },
         {
           "path": "knowledge_bridge/codex_history.py",
-          "sha256": "4d2054b7d54364b626dd6ba1f57fb3c2027d5cf88b2a4932eec80a37844ce8cf",
+          "sha256": "b430f61e58e687a19918622f92dd226954e6f99d94cd9f2c27153a71bb7975c0",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/codex_large_records.py",
-          "sha256": "2ec0a62364ec266b17424274f9b6001e923ba02e67f14390fc27388e152b513d",
+          "sha256": "942be72421d341218098aadeb4e5531db3383354dfd660e1f6dd23204a11c448",
           "basis": "implementation_inspected"
         }
       ],
       "verification_records": [
         {
           "path": "tests/test_codex_history.py",
-          "sha256": "6e551319ddc4d41746fcd7f023eb82e0479e910018f1af695e44d2fdb2ed94ab",
+          "sha256": "e60a0d964b607b27fa7e7d0a023a55503c75e0e01281da1f8238d1a23cf8d1ef",
           "kind": "existing_test_not_reexecuted_by_catalog"
         },
         {
           "path": "tests/test_codex_large_records.py",
-          "sha256": "6d50f8d5ccee755f508f57b17fcd832e16ceb21ccc0a2cecfb8bfd02900ab6ec",
+          "sha256": "e625b3b6984917f9ad0f6c177c474a340eca2c45a92401532f071c6a6e1a3172",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -334,9 +334,9 @@
       "id": "hermes",
       "title": "Hermes本机归档",
       "status": "limited",
-      "summary": "独立监听可见正文，支持迟到附件和修订记录。",
-      "usage": "AI连接页检查Hermes，档案页读取正文、附件和修订状态。",
-      "details": "数字消息ID游标用于连续采集；可见用户/助手消息与工具/内部记录分开，附件后补和消息修订保持来源。监听异常有重试与线程健康检查。",
+      "summary": "独立监听可见正文，兼容多通道来源变更与单行异常隔离，支持独立暂停、手动重试、迟到附件和修订记录。",
+      "usage": "AI连接与聊天来源页查看 Hermes 同步诊断、独立暂停/恢复或触发手动重试；档案页读取正文、附件和修订状态。",
+      "details": "数字消息ID游标用于连续采集；既有会话复用原来源、新会话统一归档来源并将子通道记录于 provenance，单行逻辑异常隔离不锁死全局游标，OS 级文件锁/权限错误原样停游标。支持每源独立暂停开关、手动同步重试（POST /api/local-sources/hermes/retry）以及线程健康检查。",
       "limits": "原始记录不自动成为当前事实。content与tool_calls并存时保留可见正文，未知display_kind保留；仅在可用channel/recipient字段明确内部时排除，不猜补缺失属性或已清理内容。原始证据可单独展示提示/工具记录；逐消息整理保护不代表整份conversation.md/Wiki已逐条投影。历史补档与当前版本分开，不按正文关键词删真实发言。",
       "verification": "既往生产监听恢复、附件/修订与独立读档验收存在；实时同步时间另查运行记录。",
       "keywords": [
@@ -350,12 +350,12 @@
       "evidence": [
         {
           "path": "knowledge_bridge/hermes_session_adapter.py",
-          "sha256": "4a8e6e551852d0dc05c16b4cabf8bb0477339feb418aad001eef3a7144966557",
+          "sha256": "2991d4bc4a876d0abdb9dac065f5b5922f87f4ff5ed0d829e2c0a28f191ee56e",
           "basis": "implementation_inspected_20261001"
         },
         {
           "path": "knowledge_bridge/archive_store.py",
-          "sha256": "d3fde71a9b7bfa9b7cb41c99c9047df66d45f1e14bc1cbf526509994eca1cb9c",
+          "sha256": "f17e017a3fa274f6d879dccbc5a6ea3c6396eb977dd766157b338201a7a89162",
           "basis": "implementation_inspected"
         },
         {
@@ -372,7 +372,7 @@
         },
         {
           "path": "tests/test_hermes_worker_recovery.py",
-          "sha256": "6c191c35f3951d160fdd1d809a5ab9fbc2ee9e73fb9435c778e45cc08ea42fea",
+          "sha256": "2aea4662dd1ed4fe13a2ffafb8f2e5646f357deea5a35c5357f29e8d39d1addd",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -381,9 +381,9 @@
       "id": "sources",
       "title": "其他AI来源与归档覆盖",
       "status": "limited",
-      "summary": "九个客户端预设提供接入入口；本机采集与当前 MCP 连接主动提交分别统计，保存数量以标准档案目录中可见记录为准。",
-      "usage": "在 AI 连接查看本机采集和当前连接主动提交的各自状态；到对话档案按来源核对已保存会话。",
-      "details": "Codex、Hermes、DSH、Claude、Cursor 均有客户端预设。DSH 与 Claude 的本机可读聊天只采集用户正文和助手最终答复；工具、思考和内部记录不作为普通可见聊天。设置 DSH_HOME 时，DSH 采集器和连接配置使用同一自定义根目录。Claude 需由用户在 Claude Desktop 安装准备好的扩展，并经真实读取核验连接。通用 MCP 推送支持稳定消息 ID 及分次附件；保存 idea/link 到收件箱需独立权限。 Cursor 在用户亲自连接并完成真实读取前保持待接入；首次验证后自动采集本机可读历史与新消息，已有暂停和范围保留。Cursor 用户正文和成功结束回合的最终答复进入标准档案；进度原文独立可查看，不进入普通检索或历史提炼。 WorkBuddy、OpenCode、ZCode、Kimi Work 新增独立本机采集器和手动 MCP 接入说明；只有 Owner 主动接入并完成真实读取后才默认开始采集，之前保持暂停。Antigravity 可在聊天来源管理中选择本机可读会话并归档，无需 MCP 配对；保留正文中的代码，不代表全部分支历史。四源只将已完成的用户正文和助手最终答复写入标准档案，未完成进度另存为私有可见记录。",
+      "summary": "多个客户端预设提供接入入口，统一三态连接状态（已连接/未连接/需处理）跨页同源，并支持只读诊断与手动重试。",
+      "usage": "在 AI 连接与聊天来源页查看统一三态状态、失败阶段诊断、手动重试同步及删除连接联动暂停采集；到对话档案按来源核对已保存会话。",
+      "details": "Codex、Hermes、DSH、Claude、Cursor 均有客户端预设。DSH 与 Claude 的本机可读聊天只采集用户正文和助手最终答复；工具、思考和内部记录不作为普通可见聊天。设置 DSH_HOME 时，DSH 采集器和连接配置使用同一自定义根目录。Claude 需由用户在 Claude Desktop 安装准备好的扩展，并经真实读取核验连接。通用 MCP 推送支持稳定消息 ID 及分次附件；保存 idea/link 到收件箱需独立权限。 Cursor 在用户亲自连接并完成真实读取前保持待接入；首次验证后自动采集本机可读历史与新消息，已有暂停和范围保留。Cursor 用户正文和成功结束回合的最终答复进入标准档案；进度原文独立可查看，不进入普通检索或历史提炼。 WorkBuddy、OpenCode、ZCode、Kimi Work 提供独立本机采集器和手动 MCP 接入说明；只有 Owner 主动接入并完成真实读取后才默认开始采集，之前保持暂停。Antigravity 可在聊天来源管理中选择本机可读会话并归档，无需 MCP 配对；保留正文中的代码，不代表全部分支历史。所有来源暴露只读 diagnostics（阶段/游标/跳过与失败计数，不含正文）并支持 POST /api/local-sources/{source_id}/retry 手动重试；会话改名后附件读时自动投影，历史缺失外链不再自动写放大重采。",
       "limits": "预设和配对不表示来源已开启或已采完。本机采集不归因于单个 MCP 身份；当前连接主动提交为 0 不能证明本机档案为 0。DSH/Claude 仅覆盖本机可读且授权的范围；档案目录计数与采集记录不符时提示待核对。本机 ChatGPT 工作/Codex 的采集按实时来源和标准档案核对。不能补造源端已清理内容、缺失附件或尾部。豆包工作版仅已验证的消息可提升归档；ChatGPT 云端普通聊天须由客户端明确提交；均不承诺自动全量历史。 Cursor 仅覆盖本机可读转录与 SQLite 能相互核对的消息；附件结构尚无真实样本验证，不承诺附件完整采集。未结束、失败或未知回合不发布助手最终答复。 四源历史仅覆盖本机可读且完整的会话；缺失的源端历史会明确显示缺口。四源真实附件样本尚未核验，不承诺附件采集。手动接入由用户按客户端当前配置方式完成，复制说明不等于连接成功。",
       "verification": "分别核对 source_connections 的主动提交口径、source_adapters 的本机档案摘要、标准档案列表和来源实时状态。 四源解析已用本机真实来源做只读结构核对；隔离合成验收覆盖默认暂停、完整回合、续增量、去重和边界。实际接入状态仍以实时来源状态为准。",
       "keywords": [
@@ -406,22 +406,22 @@
       "evidence": [
         {
           "path": "knowledge_bridge/source_connections.py",
-          "sha256": "cb2fce912788aee8ebf804af3db16971c92188faac1b1c7e63131b55112e3416",
+          "sha256": "47e5a2e423e0d6804e7dd2ced0ba6221dcffcd494c5fd491e0e3598b70f422f6",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/archive_store.py",
-          "sha256": "d3fde71a9b7bfa9b7cb41c99c9047df66d45f1e14bc1cbf526509994eca1cb9c",
+          "sha256": "f17e017a3fa274f6d879dccbc5a6ea3c6396eb977dd766157b338201a7a89162",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/inbox_capture.py",
-          "sha256": "2d84f8b0ea1d00de0ed79fdae6c0fc7c759b64f8d2a395bb6ec2e453a4717cd2",
+          "sha256": "bffd33539f09208d92e104edf69976ad34587d619207a7e70e10eecfd28f9e58",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/source_adapters.py",
-          "sha256": "43bdbbed88b666ff520ab6e7a65ef61ae82081648ade5689ebcbf6a24b003cd7",
+          "sha256": "7b3823883f5cdfab9122c265f0f1bf86853d8a29c53d18454119513f1771797a",
           "basis": "implementation_inspected"
         },
         {
@@ -431,32 +431,32 @@
         },
         {
           "path": "knowledge_bridge/client_config.py",
-          "sha256": "28e525db1d4f5b09cff9244f52036e82571e562da5d1800ea7a583b3b577696e",
+          "sha256": "4b119bc1c6a74ba4ddcabeafac75c7e449c271a660ea1e4bcf2c68454af5d455",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/session_archive.py",
-          "sha256": "36f9ae5cb7058317fe2e03da36bec45809b22be5720f87039cddad433eed5b86",
+          "sha256": "9f22201d873eaa76b1063203bb084c06ea02417dd8c0ba0604bebbf65cf76ebb",
           "basis": "implementation_inspected"
         },
         {
           "path": "static/app.js",
-          "sha256": "23e7287b0b6d24dde0064f91b243b4cc33a430f237eb2711dcd843375e73530e",
+          "sha256": "5df79c0793800c7565eca29747aa3af63ab6a9f726998f418e7942b1ac61b416",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/claude_source_adapter.py",
-          "sha256": "8e422a44a9cdff4028456de34aa782d08f328ac3ad53d2c8f3333744d3bb5df9",
+          "sha256": "3f34ca7cf0d2c07f3d3a4aa5040ee083788c49e4455b3e1df56416088a79713b",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/client_pairing.py",
-          "sha256": "106a6a62ab5fac292d5a2171edeaec31ed8fe41e24dd06fe8601eaa911cb9ba1",
+          "sha256": "7d7c8c2d814ec5e0acf10d6f94276ad8f8862d6679671628ae6fd9ba11485776",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/claude_extension.py",
-          "sha256": "6956f9069e202bc4bf0ba14b71872a4306359351a34f7b8c961bfcfc766a14aa",
+          "sha256": "7301c742357b7ba4c02810f12e3c6c0006ef8649d331c02b25a77c1e88f5030a",
           "basis": "implementation_inspected"
         },
         {
@@ -466,17 +466,17 @@
         },
         {
           "path": "knowledge_bridge/visible_conversations.py",
-          "sha256": "ecfa5364185f5ba89005b8375631bd3b48b79c956c94116fe9ab79a804370b66",
+          "sha256": "645eeb7eac11026de51a717c859db67a5e1a6aa63be1296df6794e59b213f7f9",
           "basis": "implementation_inspected"
         },
         {
           "path": "static/local-chat-collectors.js",
-          "sha256": "8eeee14d6e0483455ee4910d9917425176e87fc024b486855d47e10bc340d6df",
+          "sha256": "4588a5266576de2993fb60acf055837f6f304c3efc7c21724d83639624ef6f2f",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/four_local_collectors.py",
-          "sha256": "a08988d7a6a99e6c3f08267294085f4ca1364f58baefc9d982b5ceac2f6fae41",
+          "sha256": "dcc3561698a59bc9e1e01fa0687a2678a2d7af04733cb51961f17f3a4a66943e",
           "basis": "implementation_inspected"
         }
       ],
@@ -488,7 +488,7 @@
         },
         {
           "path": "tests/test_four_local_collectors.py",
-          "sha256": "8ce84f6b495be3afd19d5340fdbf3c14b7d5e5503f76e0192075c11cda840790",
+          "sha256": "9d597f4de4722809e20f216cbe648e89d5b5c3ab75f40fb99b9c340372345982",
           "kind": "isolated_test_executed"
         }
       ]
@@ -512,12 +512,12 @@
       "evidence": [
         {
           "path": "knowledge_bridge/doubao_session_adapter.py",
-          "sha256": "89b8dafc8b704dea5060933d7174cc0eb06d4abfa0e2db04bb5d4fa2d245f861",
+          "sha256": "46f88999b8b2381363ef64e5080e7b5080786f8e5702f59b7a3df3c3a7253a9c",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/doubao_indexeddb_source.py",
-          "sha256": "b335910c8f4d5ca8aa09870d2756156737c59bc4ef5e69c8bb110be4d17975dc",
+          "sha256": "4bed16dbe2618567b3882696cb77ebb359b377863fff866af6e8b01758bdb331",
           "basis": "implementation_inspected"
         },
         {
@@ -527,12 +527,12 @@
         },
         {
           "path": "knowledge_bridge/source_connections.py",
-          "sha256": "cb2fce912788aee8ebf804af3db16971c92188faac1b1c7e63131b55112e3416",
+          "sha256": "47e5a2e423e0d6804e7dd2ced0ba6221dcffcd494c5fd491e0e3598b70f422f6",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/source_adapters.py",
-          "sha256": "43bdbbed88b666ff520ab6e7a65ef61ae82081648ade5689ebcbf6a24b003cd7",
+          "sha256": "7b3823883f5cdfab9122c265f0f1bf86853d8a29c53d18454119513f1771797a",
           "basis": "implementation_inspected"
         }
       ],
@@ -544,7 +544,7 @@
         },
         {
           "path": "tests/test_chatgpt_adapter.py",
-          "sha256": "fd322aa5db404c92bf21474a6bcb1d677b21d85aa9c7743f5774aa71a3029a65",
+          "sha256": "d071b104045836f4d96bb12601a53d4879034f4f8f3266c6fc37791426b7aa1c",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -553,9 +553,9 @@
       "id": "access",
       "title": "AI接入与权限",
       "status": "implemented",
-      "summary": "配对、配置、读知识、保存聊天和操作权限分开管理。",
-      "usage": "AI连接新增客户端，检查配置预览再应用；按需要开关权限。",
-      "details": "独立身份令牌、配置确认、密钥轮换、撤销和删除；授权可按范围/会话，敏感请求走已有确认。安装版已有本机定位入口需与受信模板的命令、参数完全一致，定位脚本存在且工作区连接有效。AI 连接卡片区分配置需检查、读取待复核和等待实际读取。MCP读取和候选提交不自动获得正式写权限。",
+      "summary": "配对、配置、读知识、保存聊天和操作权限分开管理；MCP 工具面按档位瘦身并保持全量调用兼容。",
+      "usage": "AI连接新增客户端，检查配置预览再应用；按需要开关权限，可通过 KNOWLEDGE_BRIDGE_TOOL_PROFILE 或 --tool-profile 选择 core/organizer/full 工具档位。",
+      "details": "独立身份令牌、配置确认、密钥轮换、撤销和删除（可选联动暂停对应采集器）；授权可按范围/会话，敏感请求走已有确认。MCP 默认 core 档仅暴露 11 个核心工具并将 15 个批量整理动作折叠至 knowledge_organize(action, payload)，仅在客户端具备受保护作用域合法 ASK 策略时动态露出 5 个受保护工具，其余旧工具名保持 call_tool 按名兼容与全量鉴权审计。AI 连接卡片与本地来源共用统一三态连接判定。MCP读取和候选提交不自动获得正式写权限。",
       "limits": "配置文件存在或身份认证通过不等于当前权限下真实读取成功。撤销客户端访问与停止本机归档是不同动作；旧历史不随权限撤销自动删除。受保护读取不授权导出、改写或公开派生内容。",
       "verification": "结合配置严格匹配、当前权限下的实际读取记录及配对/撤销状态核对；卡片标签不代表聊天采集状态。",
       "keywords": [
@@ -572,49 +572,49 @@
       "evidence": [
         {
           "path": "knowledge_bridge/client_pairing.py",
-          "sha256": "106a6a62ab5fac292d5a2171edeaec31ed8fe41e24dd06fe8601eaa911cb9ba1",
+          "sha256": "7d7c8c2d814ec5e0acf10d6f94276ad8f8862d6679671628ae6fd9ba11485776",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/client_access.py",
-          "sha256": "a399e5e619dd69a741d2f55fce90fc1b81ee1b2662346a05290435c6a5e6eef8",
+          "sha256": "68ca9183d38c2fbdad0c73328a4eb696b68909234f448e99ce4df62b34240007",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/client_config.py",
-          "sha256": "28e525db1d4f5b09cff9244f52036e82571e562da5d1800ea7a583b3b577696e",
+          "sha256": "4b119bc1c6a74ba4ddcabeafac75c7e449c271a660ea1e4bcf2c68454af5d455",
           "basis": "implementation_inspected"
         },
         {
           "path": "static/app.js",
-          "sha256": "23e7287b0b6d24dde0064f91b243b4cc33a430f237eb2711dcd843375e73530e",
+          "sha256": "5df79c0793800c7565eca29747aa3af63ab6a9f726998f418e7942b1ac61b416",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/mcp_server.py",
-          "sha256": "fd517ab2f650455a2a459974fae7afba465ef3d15db2c5671eabb175e8361501",
+          "sha256": "72edf131bbaa2e9bab6b9cd57d6baf3d379951330065c96089197584dfe8db28",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/ai_access.py",
-          "sha256": "d642c214120e60022c7a36f26bb988c22ab1df7d04ebd654633875a4f33e71c8",
+          "sha256": "5bab304b26a70cf157abe469d7463d0fa5d13500a3eefe58c80435ba36b53aa0",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/claude_extension.py",
-          "sha256": "6956f9069e202bc4bf0ba14b71872a4306359351a34f7b8c961bfcfc766a14aa",
+          "sha256": "7301c742357b7ba4c02810f12e3c6c0006ef8649d331c02b25a77c1e88f5030a",
           "basis": "implementation_inspected"
         }
       ],
       "verification_records": [
         {
           "path": "tests/test_client_pairing.py",
-          "sha256": "1442d04ffbeac41ab32382743d7527f663fc5ab5630b93a73f814925fa7986fc",
+          "sha256": "ab8ec7e00c1958c6294e2fe5966ffe9139cd1a3cc74860a8d3e1bf62f902a46a",
           "kind": "existing_test_not_reexecuted_by_catalog"
         },
         {
           "path": "tests/test_connection_deletion.py",
-          "sha256": "13ba744650ca3b8fcea453509b7ddc9305196e2f9470e1e2fc11095c26d84382",
+          "sha256": "09cd94647e34ec1d7c2ab1cd560ab880d578928d2eba282ed5d426456ba66423",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -640,7 +640,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/core_bootstrap.py",
-          "sha256": "438da10fb5cc8b3671be0ab5aa42aa5552d49d9b970d1fc8b9b44f2a2f01ec4f",
+          "sha256": "36d18189a0294e9860e71a38db73f1b4f8159ad7b775c7861f94f5fd68e508ae",
           "basis": "implementation_inspected"
         },
         {
@@ -650,19 +650,19 @@
         },
         {
           "path": "knowledge_bridge/core.py",
-          "sha256": "c8377fd06c171033afe5362fd3dd1f1c08d8afa504e9975f77779344b40eadb2",
+          "sha256": "407071d21bfdc124f6f5011e9ca2f15c2f45a71be96bf4c75524cca5a2169ff0",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/local_butler.py",
-          "sha256": "dfcb016d0dc23823ac1d4c8817f00848dc6c992fa02ae7aad3faf003de8322d4",
+          "sha256": "cdf474378e6cae8a666a62489f13dd8be4c8e4ea3b7f76d88346ce6ec31422b0",
           "basis": "implementation_inspected_20261001"
         }
       ],
       "verification_records": [
         {
           "path": "tests/test_core_bootstrap.py",
-          "sha256": "7632c3600d6dcc66de108b7282c26e16aad9de569aa1b62f0c6f3efb9dc5e26e",
+          "sha256": "b9e64c21a417bb4a85e470ac1ad1f78b415ac65595c1450bd73e54e46b702fed",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -671,9 +671,9 @@
       "id": "candidates",
       "title": "整理建议与正式写入",
       "status": "implemented",
-      "summary": "建议进入候选，预览差异、核对来源，再由Writer受控应用。",
-      "usage": "整理中心→待核对打开建议，检查目标和证据，审核后预览及应用。",
-      "details": "候选记录目标基线、版本化证据和实际写入回执；来源/目标变化阻止过期覆盖，幂等重试有边界。长期画像/规则/冲突依权限策略确认。",
+      "summary": "建议进入候选，支持章节级补丁、同主题原位续并、用户原话锚点门禁，经核对由 Writer 受控应用。",
+      "usage": "整理中心→待核对打开建议，检查目标、章节差异、来源与原话锚点告警，审核后预览及应用。",
+      "details": "支持 create/update/supersede 及章节级局部更新 patch_section（128 KiB 上限仅作用于单章节正文，支持按章节哈希校验及可选双目标演进沉淀 archive_previous_to）；支持同主题 merge_key 原位续并。服务端不可伪造反查聊天来源的 source_kind 与真实 message_role（拦截跨消息边界、仅标题行与围栏伪造）；凡聊天来源改写画像、规则、状态或项目决定且缺有效 user 原话锚点，自动合流 fail-closed 拦在待审核并记录告警。来源/目标变化阻止过期覆盖。",
       "limits": "收到候选不表示已写入，来源存在也不证明语义正确。受保护派生的通用正式写路径仍有限制，不能绕成公开资料。",
       "verification": "候选、Writer授权、竞态/过期基线测试和既往正式应用回读存在。",
       "keywords": [
@@ -689,7 +689,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/organizer.py",
-          "sha256": "9e9851643a161f6878144171d363962cdcb3de0553274ce0c60030aa4d2c6b68",
+          "sha256": "deb18a36b43085793d4575d0a2eb78b8c65890ff0d5321ab9bf478abaa451f59",
           "basis": "implementation_inspected"
         },
         {
@@ -699,12 +699,12 @@
         },
         {
           "path": "knowledge_bridge/writer_core.py",
-          "sha256": "264027c0bc09922a34b016c8804a7b10e3109dd6c81eb28735b1f7d8ec51b649",
+          "sha256": "09a458479ee0ab9676c988d6daf57ff1fabecc130a5209fc500ad924928b5c75",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/memory_pipeline.py",
-          "sha256": "da3669bd4dd95981dfa8a6d344ad03a62c56f6dce6bf8c93d595e6ad755d27b4",
+          "sha256": "08b81cd18a0339e307ff2eb7a8e87938302c199311bfda9cf7d6ec1dbffad3e7",
           "basis": "implementation_inspected"
         }
       ],
@@ -720,9 +720,9 @@
       "id": "undo",
       "title": "版本与撤销",
       "status": "limited",
-      "summary": "已写入版本可核对并按条件撤销，保留后续用户修改。",
-      "usage": "在对应候选/写入记录中查看版本，检查撤销预览和结果。",
-      "details": "版本记录原基线与写入结果；撤销检测目标变化，不能默默覆盖后来编辑。Core背景也有独立版本入口。",
+      "summary": "正式知识区提供只读历史版本时间线与一键撤销，保留后续用户手改并对写盘后异常可恢复审计。",
+      "usage": "在活体百科版本抽屉、自动合流记录或候选写入回执中查看历史版本与差异，核对后点击撤销。",
+      "details": "提供 /api/memory/writer/versions 与单版本详情只读接口及正式区专用撤销接口 /api/memory/writer/versions/{version}/undo；支持双目标演进沉淀版本对齐与撤销重试。撤销严格检测目标磁盘哈希，绝不覆盖用户后续手改；写盘后提交或审计异常通过 WriterCommitError 透传并支持 prepared/undo_prepared 恢复审计。Core背景也有独立版本入口。",
       "limits": "单次写入撤销不是整库快照还原；多文件应用不承诺全局原子事务。",
       "verification": "Writer与Core回退代码及定向授权/版本测试存在。",
       "keywords": [
@@ -735,7 +735,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/writer_core.py",
-          "sha256": "264027c0bc09922a34b016c8804a7b10e3109dd6c81eb28735b1f7d8ec51b649",
+          "sha256": "09a458479ee0ab9676c988d6daf57ff1fabecc130a5209fc500ad924928b5c75",
           "basis": "implementation_inspected"
         },
         {
@@ -745,7 +745,7 @@
         },
         {
           "path": "knowledge_bridge/core_bootstrap.py",
-          "sha256": "438da10fb5cc8b3671be0ab5aa42aa5552d49d9b970d1fc8b9b44f2a2f01ec4f",
+          "sha256": "36d18189a0294e9860e71a38db73f1b4f8159ad7b775c7861f94f5fd68e508ae",
           "basis": "implementation_inspected"
         }
       ],
@@ -761,33 +761,34 @@
       "id": "projects",
       "title": "项目与跨对话关联",
       "status": "limited",
-      "summary": "项目页提供状态和关联对话定位，跨对话整理走候选。",
-      "usage": "打开项目卡片，展开关联列表并进入真实档案。",
-      "details": "关联对话入口是定位；项目整理需读取来源、目标基线，提交有依据的候选再按权限应用。",
+      "summary": "项目页与活体百科提供规范活体状态、Ontology 实体关联、替代跳转与关联对话定位，跨对话整理走候选。",
+      "usage": "打开项目或百科卡片，查看规范状态页、关联实体、演进历史与关联对话列表。",
+      "details": "基于正式区 Markdown frontmatter 与 [[wikilink]] 确定性编译轻量实体图谱（保留人工确认最高优先级），支持实体别名、canonical_state 活体状态页、superseded_by 替代关系与中文关系标签；项目整理需读取来源与目标基线，提交有依据的候选再按权限应用。",
       "limits": "关联成功不等于项目状态已更新；历史描述不能代替实时项目结论。没有处理覆盖应说明时间和缺口。",
-      "verification": "项目关联入口有生产点击与档案回读验收；跨对话候选协议可核对代码。",
+      "verification": "项目关联入口、Ontology 实体编译与跨对话候选协议均有对应实现与隔离单测。",
       "keywords": [
         "项目",
         "关联",
         "跨对话",
-        "淘宝",
+        "实体关联",
+        "演进历史",
         "项目状态",
         "定位"
       ],
       "evidence": [
         {
           "path": "knowledge_bridge/memory_control.py",
-          "sha256": "7f44bec670e966658b3814560d54b80dd936b792bf5b2c779b5c3c997344c883",
+          "sha256": "c5af03f3ff1a6aaa7662fa2b7d7ba28d9e149efdb7a8187ad57852140ada77a2",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/continuous_organization.py",
-          "sha256": "cd0ce590d9648ac7eac4cd3dadfb5fa94e82617beadb2d9dfd84425d6b0ed8ab",
+          "sha256": "32ded5105a682f2acc12151f59928ebde44853bbe2a42cae732e2e79a5115929",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/memory_pipeline.py",
-          "sha256": "da3669bd4dd95981dfa8a6d344ad03a62c56f6dce6bf8c93d595e6ad755d27b4",
+          "sha256": "08b81cd18a0339e307ff2eb7a8e87938302c199311bfda9cf7d6ec1dbffad3e7",
           "basis": "implementation_inspected"
         }
       ],
@@ -797,9 +798,9 @@
       "id": "continuous",
       "title": "外部持续整理与覆盖",
       "status": "limited",
-      "summary": "外部AI分批完整读取获准资料，按版本记录处理和续接。",
-      "usage": "主人配置明确范围，外部客户端领取任务，连续读完来源及目标后提交。",
-      "details": "固定清单与覆盖游标区分未读/已读/处理/失败/过期；恢复重新核对权限和版本，已写目标保留，不把活跃新增无限并入旧批。",
+      "summary": "外部AI通过 knowledge_organize 或独立整理工具分批完整读取获准资料，按版本记录处理、续接与门禁。",
+      "usage": "主人配置明确范围，外部客户端优先经 knowledge_organize(action, payload) 领取任务，连续读完来源及目标后提交。",
+      "details": "固定清单与覆盖游标区分未读/已读/处理/失败/过期；支持跨对话项目共享批次续并（continuous_project）；恢复重新核对权限和版本，已写目标保留，不把活跃新增无限并入旧批。自动应用路径同样执行聊天来源 user 原话锚点硬门禁，缺有效用户原话时停留在待审核。",
       "limits": "进度是实际递送/回执，不证明模型理解正确；多目标非原子，冲突与未知留待核对。不开启未经授权全库整理。",
       "verification": "持续整理和组织协议有隔离/实际试行与覆盖核验；不能据历史批次宣称全库完成。",
       "keywords": [
@@ -814,12 +815,12 @@
       "evidence": [
         {
           "path": "knowledge_bridge/continuous_organization.py",
-          "sha256": "cd0ce590d9648ac7eac4cd3dadfb5fa94e82617beadb2d9dfd84425d6b0ed8ab",
+          "sha256": "32ded5105a682f2acc12151f59928ebde44853bbe2a42cae732e2e79a5115929",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/organizer.py",
-          "sha256": "9e9851643a161f6878144171d363962cdcb3de0553274ce0c60030aa4d2c6b68",
+          "sha256": "deb18a36b43085793d4575d0a2eb78b8c65890ff0d5321ab9bf478abaa451f59",
           "basis": "implementation_inspected"
         },
         {
@@ -831,7 +832,7 @@
       "verification_records": [
         {
           "path": "tests/test_continuous_organization.py",
-          "sha256": "a7a6d2876c3a0288e694a91c143e3f6456818c96fe78dfdf15826d011304189c",
+          "sha256": "2b948a20e344eff85e51fb522b573d3d1d39530f60899c7c50434fdf55a89b0e",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -840,9 +841,9 @@
       "id": "wiki",
       "title": "知识Wiki与每日任务",
       "status": "limited",
-      "summary": "Wiki沿既有知识目录整理，记录来源、批次和版本依据。",
-      "usage": "知识Wiki页检查批次、待处理、证据与暂停/继续；每日任务需实际绑定调度。",
-      "details": "固定批次来源边界、分页读取、候选及Writer共用主链；daily run有成功/失败回执，恢复不冒充计划执行成功，新增资料进入下一批。页面等待AI或中断表示任务尚未完成，应检查外部客户端和实际回执，不能称自动成功。",
+      "summary": "活体百科沿既有知识目录整理，支持顶栏切换、24h 活跃冷却、空壳过滤、可控低风险自动合流与一键撤销。",
+      "usage": "通过顶栏或导航进入知识Wiki/活体百科页，查看页面角色与版本历史、配置冷却与自动合流策略、暂停/继续或一键撤销；每日任务需实际绑定调度，外部整理优先使用 knowledge_organize。",
+      "details": "固定批次来源边界、分页读取、候选及 Writer 共用主链；准入层原生支持 24h 活跃会话冷却（读取真实尾消息时间，不隐藏搜索与档案）与极短空壳跳过；策略页（/api/wiki/policy）默认关闭低风险自动合流，开启后经纯代码确定性门禁（仅限 02_项目/、03_知识/ 已存在页的普通章节 patch_section，并强制校验聊天来源 user 原话锚点）自动落盘并支持 /api/wiki/auto-merges 一键撤销；提示词规范要求未拍板事项入 ## 待确认 留白、可复用经验提炼至 03_知识/ 实战方法卡。daily run 有成功/失败回执，状态采用 SWR 后台预热快照。",
       "limits": "Wiki启动不自动安装每日调度；读完不等于正式写完。来源变化要复核，历史失败保留，未补跑任务不能宣称完成。",
       "verification": "Wiki每日中断恢复与证据复核代码/既往定向验收存在；当前调度另查运行事实。",
       "keywords": [
@@ -857,39 +858,39 @@
       "evidence": [
         {
           "path": "knowledge_bridge/knowledge_wiki.py",
-          "sha256": "45c7cb1f2555c6b2f98164fcd126f807917110e4ddb47661ed55c138701ca928",
+          "sha256": "ea0ca2f4a2fb38ec3488777e354234e4f1f5a92e3b73ecf47234dfbcfa03cecf",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/wiki_daily_runs.py",
-          "sha256": "0b079746e2d22ab2c51634d7f3b313d440d42892b0f93fe15ff26a5a786f2c9e",
+          "sha256": "87df05ae563e33c927425990f3cc143e84385e50ccd16b53ea707d0e155b2f2c",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/wiki_reading.py",
-          "sha256": "4fa0fc039c235710c986815f85956319e1016b77e8154faed8c739a8e8436d7c",
+          "sha256": "d865826ca19bf48ce5e54b1900e6f6599665780bc00205b0b67f56e0f6f26160",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/wiki_reverification.py",
-          "sha256": "2e8f7ec039764e33eeccf25114d998b133c183f660695ca1e1b9c3701f4037ed",
+          "sha256": "ff100b9e3efda8bd5e69e2a76830aee0563171d7ae53329aaac90669bc70f339",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/wiki_history.py",
-          "sha256": "be40fb6431119b0c7e49ee354fc6e214b870654dd3df189bbb949cb6bd6f1522",
+          "sha256": "fe10a99d6c1a0dfac99ed883bbad075d052ceaa60335a845b531b7f6ae3c9ce6",
           "basis": "implementation_inspected"
         }
       ],
       "verification_records": [
         {
           "path": "tests/test_wiki_daily_runs.py",
-          "sha256": "429f18540a412b26c806c4ee71f3d2d2451381f11d20764692570af2193e8729",
+          "sha256": "199d678b9750fd6d497e7bf9ac2da24ce89007afa499f8682eaf9a1a1c9523b1",
           "kind": "existing_test_not_reexecuted_by_catalog"
         },
         {
           "path": "tests/test_wiki_history_snapshots.py",
-          "sha256": "54c7519260bb7c7f97d9f89d8705fcd8366ea5da44832bd2de5d08f791fff8ac",
+          "sha256": "8b16c67ff8c2a1fc394a42db2e25e5b21e1d935a671cb7446e6812ed50bbed97",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -918,17 +919,17 @@
       "evidence": [
         {
           "path": "knowledge_bridge/local_butler.py",
-          "sha256": "dfcb016d0dc23823ac1d4c8817f00848dc6c992fa02ae7aad3faf003de8322d4",
+          "sha256": "cdf474378e6cae8a666a62489f13dd8be4c8e4ea3b7f76d88346ce6ec31422b0",
           "basis": "implementation_inspected_20261001"
         },
         {
           "path": "knowledge_bridge/butler_provider.py",
-          "sha256": "08e9ade2514354ea2a4e96e86f1b7a108240e683ed5493d6a3703177398e0c1a",
+          "sha256": "f40bcb0fc9884487e509c27c832a90923cf3659b68922eabdbfb4311282828fb",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/butler_tools.py",
-          "sha256": "09a5160edefaa56ffb48027734e1261ea961c0221c2ce82b9774665c001968ad",
+          "sha256": "425bbdbe484345c068fba476168f4b14c4fbbef3772a6213d88e92c3922f6b91",
           "basis": "implementation_inspected"
         },
         {
@@ -938,7 +939,7 @@
         },
         {
           "path": "knowledge_bridge/butler_import.py",
-          "sha256": "341549c31497d0663682fb8d2bc5882e32c85868d10afa9932cc77c041c924bd",
+          "sha256": "e6fadf6205d2403d16901d5d86015ef8a2b9643eedcc140a415145b0fdc0f002",
           "basis": "implementation_inspected"
         },
         {
@@ -970,17 +971,17 @@
       "verification_records": [
         {
           "path": "tests/test_butler_generation.py",
-          "sha256": "ba8664ce607be08670f6831b05bacbbecf577b565b33fd333ac009ecab503d0b",
+          "sha256": "4fef10b3140c60201a74617f38b2085d12531dc3c4f8ced1c17eb15f98f3ae51",
           "kind": "existing_test_not_reexecuted_by_catalog"
         },
         {
           "path": "tests/test_local_butler.py",
-          "sha256": "ca16615706b3ecdfac597ca0ca185cba74ed189990aade1980b67b2f066a53b5",
+          "sha256": "451206ce1c2c6ac3fda16ef82d10074aabc141f6e36db0051f59f12b16c10db7",
           "kind": "existing_test_not_reexecuted_by_catalog"
         },
         {
           "path": "tests/test_butler_product_repair.py",
-          "sha256": "34e30320ffcd4aba096eedff7efda1f97ee8203546347f5255c43a20350e1185",
+          "sha256": "963a8578459b1bd84e201f032220cb4221d8b1910653b359b776263be3b59855",
           "kind": "13_targeted_tests_passed_2026-09-30"
         }
       ]
@@ -1078,7 +1079,7 @@
         },
         {
           "path": "knowledge_bridge/knowledge_objects.py",
-          "sha256": "6b2ada443a19a1ca0c3e3363c06ff7b20b3ae2b126d5d71a698c1e8c31023cbe",
+          "sha256": "0629b32e0cc4d69bc87243e001c478bfdc5a0cd2b1a6135ea72c86e7b0456919",
           "basis": "implementation_inspected"
         }
       ],
@@ -1123,7 +1124,7 @@
         },
         {
           "path": "knowledge_bridge/evidence_index.py",
-          "sha256": "be6dee7c51e6a92121362a028c7febfc04abdf52d401cda9db383eb8d6229dd2",
+          "sha256": "eb90e68ba87432170b59178900afb13f2eec58bcb282c8ac0ecb2d341c31c054",
           "basis": "implementation_inspected"
         },
         {
@@ -1138,7 +1139,7 @@
         },
         {
           "path": "knowledge_bridge/butler_runtime.py",
-          "sha256": "e7485948b723dd0c3276032d9c5013558e1e36b650942ea21aa6e9a7fb3c3cfe",
+          "sha256": "7ad35f0aff79e68edcd699d94fd21b187b862057daf3c740e467a947462e0cc6",
           "basis": "implementation_inspected"
         }
       ],
@@ -1154,11 +1155,11 @@
       "id": "package",
       "title": "本地独立包与启动生命周期",
       "status": "limited",
-      "summary": "程序、运行时和控制资料集中在.jiedu，启动器绑定所属进程。",
+      "summary": "程序、运行时和控制资料集中在.jiedu，启动器绑定所属进程并加固 Windows 事件循环。",
       "usage": "使用现有界渡启动入口；设置中检查生命周期状态和错误。",
-      "details": "包标记定位工作区与组件，普通文件夹不依赖Obsidian/Git；已有自包含包和Windows本机运行时。启动/停止核验进程身份。",
-      "limits": "Windows x64 的 1.1.8 安装器已公开发布。安装和升级仍需核对下载、校验、磁盘空间与运行结果；失败应报告实际错误，不能承诺每次必定成功。",
-      "verification": "1.1.8 公开发布链接见 README；实际已安装版本须查询本机状态。",
+      "details": "包标记定位工作区与组件，普通文件夹不依赖Obsidian/Git；已有自包含包、Tauri 桌面壳和 Windows 本机运行时。控制台在 Windows 下显式启用 SelectorEventLoop 避免 Proactor accept 假活断监听，启动/停止核验进程身份。",
+      "limits": "Windows x64 正式安装器与程序更新包已公开发布（当前基线 1.2.26）。安装和升级仍需核对下载、校验、磁盘空间与运行结果；失败应报告实际错误，不能承诺每次必定成功。",
+      "verification": "1.2.26 公开发布信息见 VERSION 与 README；实际已安装版本须查询本机状态。",
       "keywords": [
         "安装",
         "启动",
@@ -1171,7 +1172,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/package_layout.py",
-          "sha256": "18c3514a6cd837bab04c4c6b014192385dd9ada2866f3936fa2d5a55922c438d",
+          "sha256": "e411841c61d97bc281562171079b8cf08a39c5fb37e9b5ef067583a75992c061",
           "basis": "implementation_inspected"
         },
         {
@@ -1186,22 +1187,22 @@
         },
         {
           "path": "knowledge_bridge/bridge_launcher.py",
-          "sha256": "06cb2277e4485d2e6e535477e71edea26488ce9a3907c99a8d07ebbad97c09b2",
+          "sha256": "a11867b9ddf4b59d992357cc7b3f26b3ceff09ff81dd607ef14196e4f35f46f2",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/process_runtime.py",
-          "sha256": "f0a260f57273b681e8584d7504a4b4f6453a38ef7020932f06aaa82c0fe54dad",
+          "sha256": "d1521ae1a149e784f2da235a553a0a43521fb3c7c3947c8fd5ba3f60e3b2cf59",
           "basis": "implementation_inspected"
         },
         {
           "path": "VERSION",
-          "sha256": "333d89aa068c7ab9eb7fe7ba55387e02b26fafdcfa06b62d2e45e3d0a43c3b9a",
+          "sha256": "5e649074bdab71dd8d8ba9d69ae72cc2d27fd4c49fe300314ff8f48d162391d5",
           "basis": "implementation_inspected"
         },
         {
           "path": "README.md",
-          "sha256": "ec7ed183cce587e048b8d9f6d0f05eee9c4cee85cf9d06436f89ec11e2db81f1",
+          "sha256": "0187d5231cca74d869ab5be3a492564b8e91e08f8b286712ece3ccded21ebf04",
           "basis": "implementation_inspected"
         }
       ],
@@ -1213,7 +1214,7 @@
         },
         {
           "path": "tests/test_launcher_runtime.py",
-          "sha256": "836aeeb7177ff418d63d96ef5254998867c54e576042a5df28499f35829b91af",
+          "sha256": "44a0644c0503f80b04f0c8fe8312def44a22d935ffa357a3dbbb1c13b8f1c283",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -1240,7 +1241,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/wiki_snapshots.py",
-          "sha256": "ec32b67bc2d41d87bcaf103f6ee8ba10607b9aff7227664443b39f4f5d4b893a",
+          "sha256": "a82fea3459682e0955f63bdb5a169d2d3105c325aad1944ec28b95e853c04bdd",
           "basis": "implementation_inspected"
         },
         {
@@ -1275,12 +1276,12 @@
       "evidence": [
         {
           "path": "knowledge_bridge/manual_extraction.py",
-          "sha256": "7b190718ea4ef55fe54f9bcb56d361b15c67b6ac0df2a95da68326bc925b975f",
+          "sha256": "685b1059ac0dc40d975754843bbf8eb9edce76c6d5fb9b1c04d2d3b9b3ce28c1",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/memory_pipeline.py",
-          "sha256": "da3669bd4dd95981dfa8a6d344ad03a62c56f6dce6bf8c93d595e6ad755d27b4",
+          "sha256": "08b81cd18a0339e307ff2eb7a8e87938302c199311bfda9cf7d6ec1dbffad3e7",
           "basis": "implementation_inspected"
         }
       ],
@@ -1324,7 +1325,7 @@
         },
         {
           "path": "knowledge_bridge/provider_config.py",
-          "sha256": "2d56c90ae1c09ab7920b8fafbd2403f878261c116a42e0d7d6a3aeaea28894ef",
+          "sha256": "c3c226dd00ef1aeda7fd924dde81429c10fb3eede4940835acdf6e219689e149",
           "basis": "implementation_inspected"
         },
         {
@@ -1366,19 +1367,19 @@
       "evidence": [
         {
           "path": "knowledge_bridge/web.py",
-          "sha256": "0d05eb89d373bcec03ba4996a709f6313c69935983f6ff885df470f327d41ed4",
+          "sha256": "9c3af838007b93c6fa0e13cc5e19d5a205857993e566cf6a95257624dbd9f9b7",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/core.py",
-          "sha256": "c8377fd06c171033afe5362fd3dd1f1c08d8afa504e9975f77779344b40eadb2",
+          "sha256": "407071d21bfdc124f6f5011e9ca2f15c2f45a71be96bf4c75524cca5a2169ff0",
           "basis": "implementation_inspected"
         }
       ],
       "verification_records": [
         {
           "path": "tests/test_compatibility_search.py",
-          "sha256": "7e72a49e2a375509e2f4b3747318752d440fc77d38aaf31b521495349b9e1302",
+          "sha256": "705e3ef362c6b5c0a41ffae73e5f16ec325f84d5a18b6a7ee9f01421dd7302c9",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -1407,7 +1408,7 @@
         },
         {
           "path": "knowledge_bridge/local_butler.py",
-          "sha256": "dfcb016d0dc23823ac1d4c8817f00848dc6c992fa02ae7aad3faf003de8322d4",
+          "sha256": "cdf474378e6cae8a666a62489f13dd8be4c8e4ea3b7f76d88346ce6ec31422b0",
           "basis": "candidate_implementation"
         },
         {
@@ -1422,7 +1423,7 @@
         },
         {
           "path": "knowledge_bridge/butler_tools.py",
-          "sha256": "09a5160edefaa56ffb48027734e1261ea961c0221c2ce82b9774665c001968ad",
+          "sha256": "425bbdbe484345c068fba476168f4b14c4fbbef3772a6213d88e92c3922f6b91",
           "basis": "implementation_inspected"
         }
       ],
@@ -1438,11 +1439,11 @@
       "id": "software_update",
       "title": "桌面安装与检查更新",
       "status": "limited",
-      "summary": "Windows x64 的 1.1.8 安装器已公开发布；设置页可检查签名更新。",
-      "usage": "从官方 1.1.8 发布页下载 Windows x64 setup.exe；安装时联网下载并校验 OCR 与向量资源。已安装用户可在设置 → 关于界渡与更新检查更新。",
+      "summary": "Windows x64 安装器与签名程序更新包已公开发布（当前基线 1.2.26）；设置页可检查签名更新。",
+      "usage": "从官方发布页下载 Windows x64 setup.exe（当前基线 1.2.26）；安装时联网下载并校验 OCR 与向量资源。已安装用户可在设置 → 关于界渡与更新检查更新。",
       "details": "安装器无需预装 Python/Git；缺少 WebView2 时调用微软安装入口。安装器下载并校验 OCR 和语义向量资源，安装完成后两项可离线使用；不附带管家生成模型。更新流程核对签名、有效期、版本和文件哈希，按更新范围选择程序包或完整安装器。",
-      "limits": "1.1.8 公开发布不代表本机已经安装、更新通道当前可达或每次升级必定成功。安装器尚无 Windows 发布者签名，系统可能显示未知发布者。安装和更新需满足联网、校验及磁盘空间等条件；失败时应查看实际状态和错误。",
-      "verification": "VERSION 与 README 记录 1.1.8 公开发布；desktop/installer.iss 定义运行时、OCR 和向量资源的下载校验及生成模型不附带说明。实时已安装版本和更新结果须查本机状态。",
+      "limits": "1.2.26 公开发布不代表本机已经安装、更新通道当前可达或每次升级必定成功。安装器尚无 Windows 发布者签名，系统可能显示未知发布者。安装和更新需满足联网、校验及磁盘空间等条件；失败时应查看实际状态和错误。",
+      "verification": "VERSION 与 README 记录 1.2.26 公开发布；desktop/installer.iss 定义运行时、OCR 和向量资源的下载校验及生成模型不附带说明。实时已安装版本和更新结果须查本机状态。",
       "keywords": [
         "安装器",
         "软件更新",
@@ -1453,27 +1454,27 @@
       "evidence": [
         {
           "path": "knowledge_bridge/online_update.py",
-          "sha256": "7d3b5755d77dcd7f93f153afea7c862d44b6ef05ea492234f3bcc2ab9dfcaff4",
+          "sha256": "561d30aeb00629a8186cc82cc8248c1a4975dde04c667936badc2e9bda71fd86",
           "basis": "candidate_implementation"
         },
         {
           "path": "knowledge_bridge/desktop_update.py",
-          "sha256": "6b69b7c62364dfd5d961d20d74b33099586c60a39c426ee6b653f39b641eb56d",
+          "sha256": "194bf6ce7657535efefa71b82dda3b1cba0fcb4bdae48e102ef4515199ccee5a",
           "basis": "candidate_implementation"
         },
         {
           "path": "desktop/installer.iss",
-          "sha256": "81b151e491032cd97d79d4ef6558b0c7d931a156e2aad1ed5fe35afe4ef0eb93",
+          "sha256": "e2f36cd464b5cc5cff9ff2a124b07f1f74a863fed67f3283452d3c34c66a6a97",
           "basis": "candidate_implementation"
         },
         {
           "path": "VERSION",
-          "sha256": "333d89aa068c7ab9eb7fe7ba55387e02b26fafdcfa06b62d2e45e3d0a43c3b9a",
+          "sha256": "5e649074bdab71dd8d8ba9d69ae72cc2d27fd4c49fe300314ff8f48d162391d5",
           "basis": "implementation_inspected"
         },
         {
           "path": "README.md",
-          "sha256": "ec7ed183cce587e048b8d9f6d0f05eee9c4cee85cf9d06436f89ec11e2db81f1",
+          "sha256": "0187d5231cca74d869ab5be3a492564b8e91e08f8b286712ece3ccded21ebf04",
           "basis": "implementation_inspected"
         }
       ],
@@ -1485,12 +1486,12 @@
         },
         {
           "path": "tests/test_desktop_update.py",
-          "sha256": "8d969cdbbe0da3c6b1d9d1f1c3df4fe75d99124b3e284e7252337e6171ea71a2",
+          "sha256": "3f4c3ec2fb5b6b529658e865cc88cdacc3341dff847317b64d0a0d5b5f25b9b2",
           "kind": "test_source_not_full_coverage"
         }
       ]
     }
   ],
-  "release_version": "1.1.8",
-  "review_status": "2026-10-22 maintenance candidate"
+  "release_version": "1.2.26",
+  "review_status": "2026-12-13 v1.2.26 synced"
 }

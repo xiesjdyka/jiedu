@@ -140,6 +140,13 @@ class PromptTemplateTests(unittest.TestCase):
                 self.assertIn("完形填空", text)
                 self.assertIn("03_知识/", text)
                 self.assertIn("实战方法卡", text)
+            for prompt_text in (
+                mother_distillation_prompt(["Codex"], "测试库"),
+                daily_organization_prompt(context),
+                daily_schedule_setup_prompt(context),
+            ):
+                self.assertIn("knowledge_organize", prompt_text)
+                self.assertIn("organizer/full", prompt_text)
 
 
 if __name__ == "__main__":

@@ -102,7 +102,7 @@ def rebuild_archive_display_cache():
  """Build reversible display metadata without changing archive evidence."""
  projects=[path.name for path in active_workspace().projects.iterdir() if path.is_dir()] if active_workspace().projects.exists() else []
  aliases={name:{name.casefold()} for name in projects}
- common={"界渡":{"界渡","knowledge bridge","jiedu"},"学校网站":{"学校网站","总控导演台"},"小龚":{"小龚"},"明证":{"明证"},"淘宝":{"淘宝"},"AI教学":{"ai教学","ai 教学"}}
+ common={"界渡":{"界渡","knowledge bridge","jiedu"}}
  for name,values in common.items():
   if name in aliases:aliases[name].update(x.casefold() for x in values)
  sessions={}

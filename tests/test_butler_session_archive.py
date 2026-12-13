@@ -15,7 +15,7 @@ class ArchiveTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.ctx=initialize_workspace(Path(self.temp.name)/'workspace')
         self.runtime=Mock(config=Mock(return_value={}),status=Mock(return_value={'state':'stopped'}))
-        self.permissions=ClientPermissionService(ClientIdentityRegistry(self.ctx))
+        self.permissions=ClientPermissionService(ClientIdentityRegistry(self.ctx,root=Path(self.temp.name)/'identities'))
     def service(self):
         service=LocalButler(self.ctx,runtime=self.runtime,permissions=self.permissions,start_worker=False)
         self.addCleanup(service.close);return service

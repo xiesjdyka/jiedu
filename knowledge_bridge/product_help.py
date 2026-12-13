@@ -9,6 +9,8 @@ import json
 import re
 from pathlib import Path
 
+from . import durable_state
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA_PATH = Path(__file__).with_name('product_capabilities.json')
 LABELS = {'implemented':'已实现','limited':'有限制','paused':'已暂停','unfinished':'未完成'}
@@ -18,13 +20,42 @@ STALE_NOTICE = ('此主题的实现文件与编写说明时的证据不一致，
                 '工具未注册或未授权时，请明确说明当前状态未知。')
 
 
+def _resolve_evidence_path(base: Path, rel: str) -> Path:
+    if not isinstance(rel, str) or not rel.strip():
+        raise ValueError(f'证据路径无效：{rel!r}')
+    candidate = Path(rel)
+    if (
+        candidate.is_absolute()
+        or bool(candidate.anchor)
+        or bool(candidate.drive)
+        or rel.startswith(('/', '\\'))
+        or bool(re.match(r'^[A-Za-z]:', rel))
+        or '..' in candidate.parts
+        or '..' in re.split(r'[\\/]+', rel)
+    ):
+        raise ValueError(f'证据路径禁止绝对路径或越界逃逸：{rel}')
+    base_resolved = Path(base).resolve()
+    resolved = (base_resolved / candidate).resolve()
+    try:
+        resolved.relative_to(base_resolved)
+    except ValueError as exc:
+        raise ValueError(f'证据路径逃逸根目录：{rel}') from exc
+    if resolved == base_resolved:
+        raise ValueError(f'证据路径不能指向根目录：{rel}')
+    return resolved
+
+
+def _evidence_sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+
+
 def catalog():
     data = json.loads(DATA_PATH.read_text('utf-8'))
     for topic in data['topics']:
         topic['status_label'] = LABELS[topic['status']]
         for evidence in topic['evidence']:
-            path = ROOT / evidence['path']
-            current = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+            path = _resolve_evidence_path(ROOT, evidence['path'])
+            current = _evidence_sha256(path) if path.is_file() else None
             evidence['current_sha256'] = current
             evidence['changed'] = current != evidence['sha256']
         topic['needs_recheck'] = any(e['changed'] for e in topic['evidence'])
@@ -117,3 +148,89 @@ def current_source(path):
         if topic is None:raise ValueError('产品说明主题不存在')
         content=topic_text(topic)
     return {'content':content,'version':data['version'],'complete':True,'next_cursor':None}
+
+
+def check_stale_topics(data_path: Path | None = None, root: Path | None = None) -> list[dict]:
+    base = Path(root) if root is not None else ROOT
+    target = Path(data_path) if data_path is not None else DATA_PATH
+    data = json.loads(target.read_text('utf-8'))
+    stale = []
+    for topic in data.get('topics', []):
+        changed = []
+        for item in topic.get('evidence', []):
+            path = _resolve_evidence_path(base, item['path'])
+            current = _evidence_sha256(path) if path.is_file() else None
+            if current != item.get('sha256'):
+                changed.append({'path': item['path'], 'expected': item.get('sha256'), 'actual': current})
+        if changed:
+            stale.append({'id': topic.get('id'), 'title': topic.get('title'), 'changed': changed})
+    return stale
+
+
+def refresh_evidence_hashes(
+    data_path: Path | None = None,
+    root: Path | None = None,
+    *,
+    release_version: str | None = None,
+    authored_at: str | None = None,
+) -> dict:
+    base = Path(root) if root is not None else ROOT
+    target = Path(data_path) if data_path is not None else DATA_PATH
+    data = json.loads(target.read_text('utf-8'))
+    updated_evidence = 0
+    updated_records = 0
+    for topic in data.get('topics', []):
+        for item in topic.get('evidence', []):
+            path = _resolve_evidence_path(base, item['path'])
+            if not path.is_file():
+                raise FileNotFoundError(f"证据文件不存在：{item['path']}")
+            digest = _evidence_sha256(path)
+            if item.get('sha256') != digest:
+                item['sha256'] = digest
+                updated_evidence += 1
+        for record in topic.get('verification_records', []):
+            path = _resolve_evidence_path(base, record['path'])
+            if not path.is_file():
+                raise FileNotFoundError(f"核验记录文件不存在：{record['path']}")
+            digest = _evidence_sha256(path)
+            if record.get('sha256') != digest:
+                record['sha256'] = digest
+                updated_records += 1
+    if release_version:
+        data['release_version'] = release_version.strip()
+    elif (base / 'VERSION').is_file():
+        data['release_version'] = (base / 'VERSION').read_text('utf-8').strip()
+    if authored_at:
+        data['authored_at'] = authored_at.strip()
+    durable_state.replace_bytes(
+        target,
+        (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+    )
+    return {
+        'topics': len(data.get('topics', [])),
+        'updated_evidence': updated_evidence,
+        'updated_verification_records': updated_records,
+        'release_version': data.get('release_version'),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(description='Check or refresh product_capabilities.json evidence hashes.')
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--check', action='store_true', help='Report stale topics; exit 1 if any topic needs recheck.')
+    group.add_argument('--refresh-hashes', action='store_true', help='Refresh evidence and verification_records SHA-256 hashes.')
+    parser.add_argument('--release-version', default=None, help='Override release_version during --refresh-hashes.')
+    parser.add_argument('--authored-at', default=None, help='Override authored_at during --refresh-hashes.')
+    args = parser.parse_args(argv)
+    if args.check:
+        stale = check_stale_topics()
+        print(json.dumps({'stale_count': len(stale), 'stale_topics': stale}, ensure_ascii=False, indent=2))
+        return 1 if stale else 0
+    summary = refresh_evidence_hashes(release_version=args.release_version, authored_at=args.authored_at)
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

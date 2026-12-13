@@ -208,3 +208,113 @@ class MCPAuditTests(unittest.TestCase):
             cli.main()
             self.assertEqual("organizer", os.environ.get("KNOWLEDGE_BRIDGE_TOOL_PROFILE"))
             run_mock.assert_called_once()
+
+    def test_session_tools_and_wiki_status_enforce_permissions_and_audit(self):
+        import json, threading
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        from fastapi.testclient import TestClient
+        from knowledge_bridge import mcp_server, session_manager, web
+        from knowledge_bridge.client_access import (
+            ClientIdentityRegistry, ClientPermissionService,
+            KnowledgeScope, ClientOperation, PolicyDecision,
+        )
+        from knowledge_bridge.workspace import initialize_workspace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ws = initialize_workspace(base / "vault")
+            registry = ClientIdentityRegistry(ws, base / "machine")
+            permissions = ClientPermissionService(registry)
+            created = registry.create("mcp_sec_ai", "Sec AI", "codex", "stdio")
+            identity = registry.authenticate(created["claimed_id"], created["secret"])
+            audit_path = base / "mcp-audit.jsonl"
+            sessions_path = base / "sessions.json"
+            session_manager.session_start("sess-1", created["claimed_id"], "codex", "full", state_path=sessions_path)
+
+            # 1. MCP session_status / refresh_memory_context / session_end deny & audit checks
+            permissions.set_policy(identity.internal_id, KnowledgeScope.EVIDENCE, ClientOperation.READ, PolicyDecision.DENY)
+            permissions.set_policy(identity.internal_id, KnowledgeScope.EVIDENCE, ClientOperation.RAW_ARCHIVE, PolicyDecision.DENY)
+            permissions.set_policy(identity.internal_id, KnowledgeScope.FORMAL, ClientOperation.CONTEXT, PolicyDecision.ALLOW)
+
+            with patch.multiple(
+                mcp_server,
+                _REGISTRY=registry,
+                _PERMISSIONS=permissions,
+                _IDENTITY=identity,
+                _ACCESS_READY=True,
+                CLIENT_ID=created["claimed_id"],
+            ), patch.object(audit, "AUDIT_PATH", audit_path), \
+               patch.object(mcp_server, "record_call"), \
+               patch.object(session_manager, "SESSIONS_PATH", sessions_path), \
+               patch.object(mcp_server, "core_session_status", side_effect=lambda sid: session_manager.session_status(sid, state_path=sessions_path)), \
+               patch.object(mcp_server, "core_refresh", side_effect=lambda sid, push=False: session_manager.refresh_memory_context(sid, push, state_path=sessions_path)):
+                # session_status denied when evidence:read == DENY
+                with self.assertRaises(PermissionError):
+                    mcp_server.session_status("sess-1")
+                # refresh_memory_context denied even when formal:context == ALLOW if evidence:raw_archive == DENY
+                with self.assertRaises(PermissionError):
+                    mcp_server.refresh_memory_context("sess-1")
+                self.assertEqual("normal", session_manager.session_status("sess-1", state_path=sessions_path)["refresh_status"])
+                # session_end denied when evidence:raw_archive == DENY
+                with self.assertRaises(PermissionError):
+                    mcp_server.session_end("sess-1")
+
+                rows_denied = [json.loads(line) for line in audit_path.read_text("utf-8").splitlines() if line.strip()]
+                self.assertEqual(
+                    [("session_status", "rejected"), ("refresh_memory_context", "rejected"), ("session_end", "rejected")],
+                    [(r["tool"], r["outcome"]) for r in rows_denied],
+                )
+
+                # Grant evidence:read & evidence:raw_archive -> all three succeed and record audited success
+                permissions.set_policy(identity.internal_id, KnowledgeScope.EVIDENCE, ClientOperation.READ, PolicyDecision.ALLOW)
+                permissions.set_policy(identity.internal_id, KnowledgeScope.EVIDENCE, ClientOperation.RAW_ARCHIVE, PolicyDecision.ALLOW)
+                self.assertEqual("sess-1", mcp_server.session_status("sess-1")["session_id"])
+                self.assertEqual("refresh_required", mcp_server.refresh_memory_context("sess-1")["status"])
+                self.assertFalse(mcp_server.session_end("sess-1")["ended"])
+
+                rows_all = [json.loads(line) for line in audit_path.read_text("utf-8").splitlines() if line.strip()]
+                self.assertEqual(
+                    [("session_status", "success"), ("refresh_memory_context", "success"), ("session_end", "success")],
+                    [(r["tool"], r["outcome"]) for r in rows_all[3:]],
+                )
+
+            # 2. POST /api/client-access/wiki/status MUST block all-DENY paired client from leaking workspace_root & cooling_down
+            conv = ws.raw_archive / "ChatGPT" / "机密私聊标题" / "01_对话" / "conversation.md"
+            meta = ws.raw_archive / "ChatGPT" / "机密私聊标题" / "03_元数据"
+            conv.parent.mkdir(parents=True, exist_ok=True); meta.mkdir(parents=True, exist_ok=True)
+            recent_iso = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+            conv.write_text("# 机密私聊标题\n\n## MESSAGE 1｜USER\n\n私密讨论内容。\n", encoding="utf-8")
+            (meta / "manifest.json").write_text(json.dumps({"source_key": "codex", "session_key": "codex:secret-chat", "title": "机密私聊标题", "message_count": 1}, ensure_ascii=False), encoding="utf-8")
+            (meta / "messages.jsonl").write_text(json.dumps({"message_id": "1", "role": "user", "content": "私密讨论内容。", "timestamp": recent_iso}, ensure_ascii=False) + "\n", encoding="utf-8")
+
+            manager = SimpleNamespace(_lock=threading.RLock(), protection_session_id="p-sec")
+            headers = {"authorization": f"JieduClient {created['claimed_id']}:{created['secret']}"}
+            for sc in (KnowledgeScope.FORMAL, KnowledgeScope.EVIDENCE):
+                permissions.set_policy(identity.internal_id, sc, ClientOperation.READ, PolicyDecision.DENY)
+            with patch.object(web, "active_workspace", return_value=ws), \
+                 patch.object(web, "_client_services", return_value=(registry, permissions)), \
+                 patch.object(web, "_protection_manager", return_value=manager), \
+                 patch.object(web.app.state, "client_registry", registry, create=True), \
+                 patch.object(web.app.state, "client_permissions", permissions, create=True), \
+                 patch.object(web.app.state, "protection_control", manager, create=True), \
+                 patch.object(web.app.state, "knowledge_objects", object(), create=True), \
+                 patch.object(web.app.state, "update_coordinator", None, create=True):
+                client = TestClient(web.app, client=("127.0.0.1", 51099))
+                denied_resp = client.post("/api/client-access/wiki/status", headers=headers, json={})
+                self.assertEqual(403, denied_resp.status_code, denied_resp.text)
+                self.assertNotIn(str(ws.root), denied_resp.text)
+                self.assertNotIn("机密私聊标题", denied_resp.text)
+
+                # Allow only formal:read (still evidence:read DENY) -> still 403!
+                permissions.set_policy(identity.internal_id, KnowledgeScope.FORMAL, ClientOperation.READ, PolicyDecision.ALLOW)
+                partial_resp = client.post("/api/client-access/wiki/status", headers=headers, json={})
+                self.assertEqual(403, partial_resp.status_code, partial_resp.text)
+                self.assertNotIn("机密私聊标题", partial_resp.text)
+
+                # Allow both formal:read and evidence:read -> 200 OK
+                permissions.set_policy(identity.internal_id, KnowledgeScope.EVIDENCE, ClientOperation.READ, PolicyDecision.ALLOW)
+                ok_resp = client.post("/api/client-access/wiki/status", headers=headers, json={})
+                self.assertEqual(200, ok_resp.status_code, ok_resp.text)
+                self.assertEqual(ws.workspace_id, ok_resp.json()["workspace_id"])
+                self.assertEqual(1, ok_resp.json()["cooling_down_count"])

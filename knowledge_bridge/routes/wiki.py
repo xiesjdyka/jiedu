@@ -190,6 +190,10 @@ def api_external_wiki(action:str,request:Request,payload:dict):
                 return renewal.attach(result,identity.internal_id,authorize_renewal,w._candidate_readiness,revision,new_batch=payload.get('new_batch',False))
             if payload:raise ValueError('此入口不接受客户端伪造状态、进度或调度回执')
             if action=='status':
+                for req_scope in (w.KnowledgeScope.FORMAL,w.KnowledgeScope.EVIDENCE):
+                    decision=permissions.authorize(identity,req_scope,'read',None,protection_session=manager.protection_session_id)
+                    if decision.outcome.value!='allow':
+                        raise HTTPException(403,'当前客户端尚未获准查看 Wiki 状态与来源清单')
                 status=service.status()
                 # Provider status contains only its own jobs, never other-client IDs.
                 mine={r['job_id'] for r in service.load().get('jobs',[]) if r['client']==identity.internal_id}

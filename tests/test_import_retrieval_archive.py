@@ -88,7 +88,7 @@ class ImportRetrievalArchiveTests(unittest.TestCase):
     def test_legacy_counts_are_cached_and_filters_apply_before_pagination(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);canonical=root/"90_原始档案"
-            for index,title in enumerate(("学习","聊天杂活","学校网站")):
+            for index,title in enumerate(("学习","聊天杂活","示例门户")):
                 metadata=canonical/"ChatGPT"/title/"03_元数据";metadata.mkdir(parents=True)
                 manifest={"source_key":"chatgpt","session_key":f"chatgpt:{index}","title":title,"sync_status":"synced","updated_at":f"2026-09-0{index+1}T00:00:00Z"}
                 (metadata/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False),"utf-8")
@@ -97,12 +97,12 @@ class ImportRetrievalArchiveTests(unittest.TestCase):
                 attachments=[] if index!=1 else [{"source_message_id":f"m{index}-1","source_reference":"a","status":"missing"}]
                 if attachments:(metadata/"attachments.jsonl").write_text("\n".join(json.dumps(row) for row in attachments),"utf-8")
             with patch.object(session_archive,"CANONICAL_ROOT",canonical),patch.object(session_archive,"SESSIONS_PATH",root/"missing.json"),patch("knowledge_bridge.original_archive_import.session_records",return_value=[]):
-                found=session_archive.list_archive_summaries(0,1,client="chatgpt",query="学校")
+                found=session_archive.list_archive_summaries(0,1,client="chatgpt",query="示例")
                 attention=session_archive.list_archive_summaries(0,25,status="attention")
-            self.assertEqual(1,found["total"]);self.assertEqual("学校网站",found["items"][0]["display_title"])
+            self.assertEqual(1,found["total"]);self.assertEqual("示例门户",found["items"][0]["display_title"])
             self.assertEqual(2,found["items"][0]["message_count"]);self.assertEqual(1,found["items"][0]["user_count"])
             self.assertEqual(["聊天杂活"],[row["display_title"] for row in attention["items"]])
-            self.assertTrue((canonical/"ChatGPT"/"学校网站"/"03_元数据"/"archive-summary.json").is_file())
+            self.assertTrue((canonical/"ChatGPT"/"示例门户"/"03_元数据"/"archive-summary.json").is_file())
 
     def test_summary_falls_back_when_ledgers_are_absent_and_missing_overrides_complete(self):
         with tempfile.TemporaryDirectory() as tmp:

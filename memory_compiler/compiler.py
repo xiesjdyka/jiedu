@@ -12,18 +12,7 @@ DEFAULT_OUTPUT=ROOT/"data"/"memory-draft"
 from knowledge_bridge.workspace import configured_workspace_root
 VAULT_ROOT=configured_workspace_root()
 LIVE_STATUSES=("已实现","进行中","已决定未开始","仅方向/想法","暂停","否决","被替代","待确认")
-CURATED_ASSOCIATIONS={
-  "我的AI协作定位.md": {"profile-0001","profile-0002","profile-0004","profile-0006","profile-0007","profile-0009","profile-0010","profile-0011","profile-0012","rule-0001","rule-0002","rule-0003","rule-0004","rule-0005","rule-0006","rule-0007","rule-0010","rule-0012","rule-0013","rule-0014","rule-0015","rule-0016","rule-0019","failure-0002","failure-0003","failure-0004","failure-0005","failure-0006","failure-0007","failure-0009","failure-0010","route-0002","route-0003"},
-  "AI开发方法论.md": {"profile-0002","profile-0004","rule-0005","rule-0017","knowledge-0001"},
-  "AI商业方向-AI智能体服务.md": {"profile-0001","decision-0001"},
-  "商业方向-当前商业路线.md": {"profile-0001","decision-0001"},
-  "小龚豆花馆-决策记录.md": {"project-0001","knowledge-0001"},
-  "小龚豆花馆-当前状态.md": {"project-0001"},
-  "小龚豆花馆-技术资产.md": {"project-0001"},
-  "小龚豆花馆-项目总览.md": {"project-0001"},
-  "小龚豆花馆点餐系统项目档案.md": {"project-0001","failure-0001"},
-  "本地AI环境与工具记录.md": {"knowledge-0002","rule-0018"},
-}
+CURATED_ASSOCIATIONS: dict[str, set[str]] = {}
 
 
 def load_importer():
@@ -170,9 +159,6 @@ def build_live_context(records:list[Memory],vault_root:Path,confirmations_path:P
         decisions=re.findall(r"(?m)^-\s+(.+?)\s*$",(vault_root/"01_当前状态"/"最近关键决策.md").read_text("utf-8-sig"))
     projects={}
     def canonical(title:str)->str:
-        if "小龚豆花馆" in title: return "小龚豆花馆"
-        if title.startswith("AI教学") and ("潜客" in title or "潜在客户" in title): return "AI教学潜客工作流"
-        if "明证" in title: return "明证"
         if "Knowledge Bridge" in title or "长期记忆系统" in title: return "Knowledge Bridge"
         return title
     # L0 projects are discovery fallback only: their historical status never becomes current automatically.

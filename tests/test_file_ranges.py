@@ -15,7 +15,7 @@ class FileRangeTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.ctx=initialize_workspace(Path(self.temp.name)/'workspace')
-        self.permissions=ClientPermissionService(ClientIdentityRegistry(self.ctx))
+        self.permissions=ClientPermissionService(ClientIdentityRegistry(self.ctx,root=Path(self.temp.name)/'identities'))
         self.folders=SelectedFolders(self.ctx,self.permissions)
         self.tools=ProductTools(self.ctx,folders=self.folders)
         self.key=root_id(self.ctx.root)

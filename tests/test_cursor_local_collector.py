@@ -35,6 +35,10 @@ class CursorLocalCollectorTests(unittest.TestCase):
         self.path.parent.mkdir(parents=True)
         self.conn = sqlite3.connect(self.db)
         self.conn.execute('create table cursorDiskKV (key text primary key, value text)')
+        ident_root = self.root / 'identities'
+        local_patch = patch('knowledge_bridge.client_access.local_path', side_effect=lambda *parts: ident_root / Path(*parts))
+        local_patch.start()
+        self.addCleanup(local_patch.stop)
 
     def tearDown(self):
         if self.conn is not None:
@@ -71,7 +75,7 @@ class CursorLocalCollectorTests(unittest.TestCase):
 
     def test_handoff_read_enables_collection_and_progress_is_view_only(self):
         self._source(second='failed')
-        registry = ClientIdentityRegistry(self.workspace)
+        registry = ClientIdentityRegistry(self.workspace, root=self.root / 'identities' / 'client-identities')
         service = PairingTransactionManager(registry, ClientPermissionService(registry))
         config = cc.CursorAdapter()
         config.path = self.root / '.cursor' / 'mcp.json'

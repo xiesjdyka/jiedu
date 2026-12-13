@@ -3,13 +3,10 @@ import difflib, hashlib, json, os, re, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from filelock import FileLock
+from .durable_state import replace_bytes
 
 def sha(raw: bytes) -> str: return hashlib.sha256(raw).hexdigest()
-def atomic(path,raw):
-    path.parent.mkdir(parents=True,exist_ok=True)
-    temp=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
-    with temp.open('wb') as stream:stream.write(raw);stream.flush();os.fsync(stream.fileno())
-    os.replace(temp,path)
+def atomic(path,raw): replace_bytes(path,raw)
 def save(path,data):atomic(path,json.dumps(data,ensure_ascii=False,indent=2).encode())
 
 VERSION_ID_RE=re.compile(r'v_[a-f0-9]{12,32}')

@@ -157,6 +157,7 @@ def visible_tool_names(profile: str | None = None) -> set[str]:
 _ACCESS_MAP={
     "memory_bootstrap":("formal","context"),"get_project_state":("formal","context"),
     "search_memory":("formal","search"),"get_raw_message":("evidence","read"),
+    "session_status":("evidence","read"),
     "save_raw_conversation":("evidence","raw_archive"),"create_candidate":("formal","submit_candidate"),
     "submit_review":("formal","submit_candidate"),
 }
@@ -466,13 +467,23 @@ def session_start(session_id:str,client_id:str,source:str,memory_mode:str="full"
 def session_append(session_id:str,message_id:str,role:str,content:str,timestamp:str,attachment_refs:list[str]|None=None,token_usage:int|None=None,provenance:dict|None=None):
     return save_raw_conversation(session_id,message_id,role,content,timestamp=timestamp,attachment_refs=attachment_refs)
 @server.tool()
-def session_status(session_id:str):return core_session_status(session_id)
+def session_status(session_id:str):
+    with audited(CLIENT_ID,"session_status",{"session_id":session_id},_IDENTITY.internal_id if _IDENTITY else None,_IDENTITY.status if _IDENTITY else "unavailable"):
+        _allow("session_status",selector={"session_id":session_id})
+        result=core_session_status(session_id)
+        _mark_read("evidence","session_status")
+        return result
 @server.tool()
 def session_end(session_id:str):
-    _allow('save_raw_conversation')
-    return {'session_id':session_id,'ended':False,'message':'追加归档无需关闭共享会话；已保存原文保持不变。'}
+    with audited(CLIENT_ID,"session_end",{"session_id":session_id},_IDENTITY.internal_id if _IDENTITY else None,_IDENTITY.status if _IDENTITY else "unavailable"):
+        _allow('save_raw_conversation')
+        return {'session_id':session_id,'ended':False,'message':'追加归档无需关闭共享会话；已保存原文保持不变。'}
 @server.tool()
-def refresh_memory_context(session_id:str):_allow("memory_bootstrap");return core_refresh(session_id,False)
+def refresh_memory_context(session_id:str):
+    with audited(CLIENT_ID,"refresh_memory_context",{"session_id":session_id},_IDENTITY.internal_id if _IDENTITY else None,_IDENTITY.status if _IDENTITY else "unavailable"):
+        _allow("memory_bootstrap")
+        _allow("save_raw_conversation")
+        return core_refresh(session_id,False)
 
 @server.tool()
 def client_identity():
