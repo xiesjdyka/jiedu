@@ -23,8 +23,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 24100,
-      "sha256": "b5776a5dd348eb7159379cca9b2524d51d262368b1fb04ddd2542ed05d582c0d"
+      "bytes": 27426,
+      "sha256": "5c20464a938fa757a1bdc6b3e334f2b76cdbac7ff4cffc4bf737472ffbf7987e"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -43,8 +43,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 15723,
-      "sha256": "2f489095c4de8784d251e54aebcda8e61d3469f22cded66a6c1c6d658f53dff4"
+      "bytes": 16382,
+      "sha256": "6a0b95c36e286dc0b1bdd9862a786d0d294baece6b98cda378069fd4013e46f5"
     },
     {
       "path": "RELEASE_NOTES.md",
@@ -173,8 +173,8 @@
     },
     {
       "path": "docs/architecture.md",
-      "bytes": 16132,
-      "sha256": "16938e88ef96e6bb0dc5bb8b85ce44badedb5752dd6da4bb29a7faaebd172797"
+      "bytes": 18657,
+      "sha256": "5effb8d536378a2ba4b976f51a4c2d1f86beb57f1d887aba247e330b25f9c9ae"
     },
     {
       "path": "docs/archive-recovery.md",
@@ -323,8 +323,8 @@
     },
     {
       "path": "docs/design-philosophy.md",
-      "bytes": 9414,
-      "sha256": "a5d9e6a0d7b5a2da017f50b52297660b400d8af136055c87c4a6b04eedf79107"
+      "bytes": 10212,
+      "sha256": "2437043906e655a4638a1a81e5d83a704d9c29f785e5227cda9865c401d5b616"
     },
     {
       "path": "docs/development.md",

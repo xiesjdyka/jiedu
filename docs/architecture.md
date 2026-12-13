@@ -1,6 +1,6 @@
 # 界渡系统架构（Architecture）
 
-> 对应源码版本：**`v1.2.25`**。本文描述已落地并经隔离回归测试验证的真实工程架构，区分“真相源（Source of Truth）”与“可重建派生视图”，不将远期规划写为已实现能力。
+> 对应源码版本：**`v1.2.26`**。本文描述已落地并经隔离回归测试验证的真实工程架构，区分“真相源（Source of Truth）”与“可重建派生视图”，不将远期规划写为已实现能力。
 
 ---
 
@@ -21,14 +21,14 @@ flowchart TD
   end
 
   subgraph GATE["接入与权限门禁层"]
-    ADAPTER["协议适配层<br/>mcp_server / mcp_protocol / claude_extension / web + routes (8 模块)"]
+    ADAPTER["协议适配层<br/>mcp_server (3 档位瘦身) / mcp_protocol / claude_extension / web + routes (8 模块)"]
     PERM["统一权限裁决引擎 (client_access)<br/>全局 × 客户端身份 × 工具/范围 三级判定 + 审计脱敏"]
     COLLECT["只读采集器矩阵<br/>source_adapters / codex / hermes / claude / antigravity / cursor / doubao / four_local_collectors"]
   end
 
   subgraph CORE["三层网状记忆与核心服务层"]
     ONTO["轻量本体编译器 & 路由<br/>knowledge_entities.py<br/>实体 · 别名 · 双链 · superseded_by 自动置顶"]
-    WIKI["活体 Wiki 与分级整理链<br/>knowledge_wiki / organizer / candidate_reorganization / writer_core<br/>24h 冷却 · 活体分层 · 章节局部更新 · 低风险可控合流 · 原子撤销"]
+    WIKI["活体 Wiki 与分级整理链<br/>knowledge_wiki / organizer / candidate_reorganization / writer_core<br/>24h 冷却 · user 原话门禁 · 章节局部更新 · 低风险可控合流 · 原子撤销"]
     RET["统一检索服务 (retrieval + passage_search)<br/>四层作用域隔离 · 前提延续切块 · 相邻窗口 · 64 KiB 预算"]
     ENC["按需向量编码服务 (encoder_service)<br/>BAAI/bge-m3 独立子进程 · 闲置 10 分钟自动卸载"]
     BUTLER["智能管家与离线 OCR<br/>local_butler / butler_tools / local_ocr / ocr_worker"]
@@ -94,20 +94,21 @@ flowchart TD
 2. **严格权威优先级**：`owner_confirmed / owner_instruction (3)` > `declared_frontmatter (2)` > `wikilink (1)`。主人在 `.jiedu/state/knowledge-entities.json` 中显式下达的指令拥有最高优先级，绝不被自动编译覆盖。
 3. **实体扩展、过期权威重定向与界面直跳（`canonical_redirect`）**：
    - 检索正式知识时，先通过 `expand_routing` 对查询和项目名做实体别名归一化与一跳关联路径扩展；
-   - 若命中文档声明了 `superseded_by`（已被更新的文档替代），`RetrievalService` 自动读取最新权威目标页（`live_state`），生成带真实 SHA-256 与版本锚点的置顶条目排到结果第 1 位，并附带 `canonical_redirect: true` 与 `redirected_from` 溯源字段，从根源避免过时废案误导 AI；
-   - 控制台阅读器顶部同步呈现实体别名标签、取代历史入口与关联实体直跳元信息条。
+   - 若命中文档声明了 `superseded_by`（已被更新的文档替代），`RetrievalService` 通过 `_latest_replacement` 沿完整、作用域内且无环的替代链直达最终有效目标页（`live_state`），在严格遵守 `excerpt_budget` 剩余预算的前提下计算真实字节/行偏移与 SHA-256 锚点并置顶到结果第 1 位，附带 `canonical_redirect: true` 与 `redirected_from` 溯源字段，防止过时废案误导 AI；
+   - 控制台阅读器顶部同步呈现实体别名标签、取代历史入口与关联实体直跳元信息条，「活体百科」视图已浮出至「知识」页顶栏与「资料档案」直接切换。
 
 ### 3.2 活体分层 Wiki、Phase 3 准入冷却与分级受控写入链
 
 实现文件：`knowledge_bridge/knowledge_wiki.py`、`knowledge_bridge/organizer.py`、`knowledge_bridge/candidate_reorganization.py`、`knowledge_bridge/continuous_organization.py`、`knowledge_bridge/writer_core.py`、`knowledge_bridge/durable_state.py`、`knowledge_bridge/wiki_reading.py`
 
 1. **活体分层模型**：将知识页拆分为置顶展示的「当前状态（`live_state`）」与按需展开的「演进历史（`evolution_log`）」，支持双目标联动沉淀与同主题原位续并。
-2. **整理准入层（原生 24h 活跃冷却 + 极短空壳过滤）**：读取归档消息尾部真实时间戳执行默认 24 小时活跃会话冷却（最高可配 168 小时），防止正在施工中的热聊被抢跑提炼；自动跳过无实质问答的极短子代理空壳，且不隐藏原始对话的搜索与查阅入口；旧档案目录改名后，系统通过内容与身份核验定位新路径续做。
-3. **章节级局部更新、可控低风险合流与硬安全拦截**：
-   - `writer_core.py` 支持面向大文档的**章节级局部更新**（突破整文件 128 KiB 重写限制），并强化 ATX 标题与 Markdown 代码围栏边界解析（与 `continuous_organization.py` 共用），防止代码块中的 `#` 行被误判为章节标题；
+2. **整理准入层（原生 24h 活跃冷却 + 极短空壳过滤）**：通过 `_tail_message_rows()`（突破 32 KiB 尾部读取上限，兼容超长尾消息）读取归档消息尾部真实时间戳执行默认 24 小时活跃会话冷却（最高可配 168 小时），防止正在施工中的热聊被抢跑提炼；自动跳过无实质问答的极短子代理空壳，且不隐藏原始对话的搜索与查阅入口；旧档案目录改名后，系统通过内容与身份核验定位新路径续做。
+3. **聊天来源 `user` 原话防幻觉硬门禁与留白规范**：`organizer.py` 的 `assess_user_evidence_anchor` 结合权威 `messages.jsonl` 与防伪造代码围栏解析识别每条引用的真实角色（`user` / `assistant` / `system`）；聊天来源改写画像、规则、状态或项目决定时须附有效用户原话证据锚点（`03_知识/` 非规范性跨项目实战方法卡豁免），缺失锚点将在低风险自动合流与连续自动整理中强制拦截转人工审核；整理引导同时要求未拍板或仅 AI 提议事项写入目标页 `## 待确认` 留白，禁止完形填空。
+4. **章节级局部更新、可控低风险合流与硬安全拦截**：
+   - `writer_core.py` 支持面向大文档的**章节级局部更新**（突破整文件 128 KiB 重写限制），强化 ATX 标题与 Markdown 代码围栏边界解析（与 `continuous_organization.py` 共用），引入 `WriterCommitError` 异常上报与 `audit.jsonl` 末尾换行防撕裂保护；
    - 支持按工作区隔离的整理策略（出厂默认关闭，由用户自主开启）：仅对已有项目/知识页的无冲突局部章节补全允许自动合流并写入原子前快照，同时在「最近自动更新」时间轴提供逐行 Diff 查看与防手动覆盖的一键无损撤销；
-   - 新建、整改、`00_系统` 核心规则、受保护关键词章节（`人工备注`/`核心规则`/`长期画像`/`人工安排`/`红线`/`禁区`/`历史`）、`evolution_log` 演进历史页以及未入索引大文件均继续强制拦截待人工确认。
-4. **JSONL 与状态持久化边界加固**：`durable_state.read_jsonl` 收口全仓 JSONL 行迭代读取，避免 Python `str.splitlines()` 误切 JSON 字符串内部的 Unicode 行分隔符（`U+0085`/`U+2028`/`U+2029`）并保留坏行容错；所有正式写入与状态更新均采用原子刷盘替换与 `.last-good` 备份保护。
+   - 新建、整改、`00_系统` 核心规则、受保护关键词章节（`人工备注`/`核心规则`/`长期画像`/`人工安排`/`红线`/`禁区`/`历史`）、`evolution_log` 演进历史页、未入索引大文件以及缺少有效 `user` 原话锚点的聊天来源规范/决定建议均继续强制拦截待人工确认。
+5. **JSONL 与状态持久化边界加固**：`durable_state.read_jsonl` 收口全仓 JSONL 行迭代读取，避免 Python `str.splitlines()` 误切 JSON 字符串内部的 Unicode 行分隔符（`U+0085`/`U+2028`/`U+2029`）并保留坏行容错；所有正式写入与状态更新均采用原子刷盘替换与 `.last-good` 备份保护。
 
 ### 3.3 反断章取义切块、混合检索与按需向量生命周期
 
@@ -120,19 +121,20 @@ flowchart TD
 
 ### 3.4 多端只读自动归档（聊天 + 附件）与三态连接真值模型
 
-实现文件：`knowledge_bridge/source_adapters.py`、`knowledge_bridge/codex_source_adapter.py`、`knowledge_bridge/hermes_session_adapter.py`、`knowledge_bridge/claude_source_adapter.py`、`knowledge_bridge/antigravity_source.py`、`knowledge_bridge/cursor_source_adapter.py`、`knowledge_bridge/doubao_session_adapter.py`、`knowledge_bridge/dsh_source_adapter.py`、`knowledge_bridge/four_local_collectors.py`、`knowledge_bridge/conversation_visibility.py`
+实现文件：`knowledge_bridge/source_adapters.py`、`knowledge_bridge/codex_source_adapter.py`、`knowledge_bridge/hermes_session_adapter.py`、`knowledge_bridge/claude_source_adapter.py`、`knowledge_bridge/antigravity_source.py`、`knowledge_bridge/cursor_source_adapter.py`、`knowledge_bridge/doubao_session_adapter.py`、`knowledge_bridge/dsh_source_adapter.py`、`knowledge_bridge/four_local_collectors.py`、`knowledge_bridge/local_source_status.py`、`knowledge_bridge/attachment_integrity.py`、`knowledge_bridge/conversation_visibility.py`
 
-1. **只读采集与噪音剥离**：所有来源适配器以只读方式读取源端文件/SQLite/IndexedDB 快照，通过结构化分类器（`conversation_visibility.py`）过滤内部隐藏思考、工具执行载荷和协议注入包装，只保留用户发言、AI 最终可见答复与正文代码例。
-2. **幂等账本与聊天/附件一体归档**：每条消息带稳定身份与去重哈希，采用游标记录采集水位实现断线续采；对源端可读附件原件（如 Codex / Hermes 完整附件、Antigravity / WorkBuddy 本地用户图片、DSH 显式引用附件，以及通用 MCP 主动提交的附件），严格按消息明确引用复制到 `02_附件/` 并按 SHA-256 内容寻址去重，源端缺失或未验收链路则如实记缺或标待核对，绝不伪造。
-3. **统一连接三态判定**：将 `MCP 连接验证` 与 `本机聊天与附件自动归档` 解耦，在首页、连接 AI 与故障排查页统一输出「已连接 / 仅保存聊天（`local_only`）/ 需处理 / 未连接」，局部非致命提示不误伤正常在线的 MCP 连接。
+1. **只读采集、行级隔离与噪音剥离**：所有来源适配器以只读方式读取源端文件/SQLite/IndexedDB 快照，通过结构化分类器（`conversation_visibility.py`）过滤内部隐藏思考、工具执行载荷和协议注入包装，只保留用户发言、AI 最终可见答复与正文代码例；Hermes 采集器对渠道名变更做稳定归一化并对单行异常实施行级隔离，杜绝单行冲突卡死整条同步链。
+2. **幂等账本与聊天/附件一体归档**：每条消息带稳定身份与去重哈希，采用游标记录采集水位实现断线续采；对源端可读附件原件（如 Codex / Hermes 完整附件、Antigravity / WorkBuddy 本地用户图片、DSH 显式引用附件，以及通用 MCP 主动提交的附件），严格按消息明确引用复制到 `02_附件/` 并按 SHA-256 内容寻址去重，会话目录改名后通过 `attachment_integrity.session_attachment` 带缓存校验实时投影路径而不改写历史账本，源端缺失或未验收链路则如实记缺或标待核对，绝不伪造。
+3. **统一连接三态、透明诊断与按源重试**：将 `MCP 连接验证` 与 `本机聊天与附件自动归档` 解耦，在首页、连接 AI 与故障排查页统一输出「已连接 / 仅保存聊天（`local_only`）/ 需处理 / 未连接」，局部非致命提示不误伤正常在线的 MCP 连接；`local_source_status.py` 输出各来源结构化只读诊断字段，`POST /api/local-sources/{source_id}/retry` 支持按源安全重试，故障排查页提供「AI 连接 / 聊天自动保存」拆分诊断、真实 `last_error` 与一键脱敏复制给 AI 排查。
 
 ### 3.5 安全门禁、桌面外壳与签名热更新
 
-实现文件：`knowledge_bridge/client_access.py`、`knowledge_bridge/protected_storage.py`、`knowledge_bridge/online_update.py`、`knowledge_bridge/update_quiesce.py`、`desktop/`
+实现文件：`knowledge_bridge/mcp_server.py`、`knowledge_bridge/mcp_protocol.py`、`knowledge_bridge/client_access.py`、`knowledge_bridge/protected_storage.py`、`knowledge_bridge/online_update.py`、`knowledge_bridge/update_quiesce.py`、`desktop/`
 
-1. **本机回环与 Prompt Injection 防护**：Console 与本地网关固定绑定 `127.0.0.1`，禁止公网暴露；知识库普通文本始终作为不可信外部数据返回，不具备提升工具权限或执行命令的能力。
-2. **Tauri 原生无边框桌面外壳**：Windows 10/11 兼容一体化深浅自适应标题栏、托盘驻留、启动页平滑衔接与后台服务进程所有权核验（`process_runtime.py`，结合进程出生时间、可执行路径与启动令牌防止误接管无关 PID）。
-3. **Ed25519 签名热更新与协作式排空**：程序更新包强制验证 Ed25519 密码学签名与文件哈希；升级前通过 `update_quiesce.py` 暂停接收新任务、优雅排空在途 HTTP/MCP/编码器作业并保留独立回退快照，确保升级中断也不损坏用户工作区。
+1. **MCP 工具面按权限档位瘦身**：`mcp_server.py` 与 `mcp_protocol.py` 支持通过 `--tool-profile` 或 `KNOWLEDGE_BRIDGE_TOOL_PROFILE` 按 `core`（默认）/ `organizer` / `full` 三档裁剪暴露工具面——默认 `core` 档位仅向客户端展示 11 个核心日常工具，并将 15 个批量整理/活体百科/连续整理动作收口为单一入口 `knowledge_organize(action, payload)`；5 个受保护对象工具仅在客户端持有有效 `protected` 作用域 `ASK` 授权策略时动态可见，11 个历史兼容工具默认隐藏。
+2. **本机回环与 Prompt Injection 防护**：Console 与本地网关固定绑定 `127.0.0.1`，禁止公网暴露；知识库普通文本始终作为不可信外部数据返回，不具备提升工具权限或执行命令的能力。
+3. **Tauri 原生无边框桌面外壳**：Windows 10/11 兼容一体化深浅自适应标题栏、托盘驻留、启动页平滑衔接与后台服务进程所有权核验（`process_runtime.py`，结合进程出生时间、可执行路径与启动令牌防止误接管无关 PID）。
+4. **Ed25519 签名热更新与协作式排空**：程序更新包强制验证 Ed25519 密码学签名与文件哈希；升级前通过 `update_quiesce.py` 暂停接收新任务、优雅排空在途 HTTP/MCP/编码器作业并保留独立回退快照，确保升级中断也不损坏用户工作区。
 
 ---
 
@@ -141,8 +143,8 @@ flowchart TD
 ```text
 jiedu/
 ├─ knowledge_bridge/            # 核心后端服务（141 个 Python 模块）
-│  ├─ routes/                   # 8 个按业务域拆分的 HTTP/API 路由子模块（260 项路由）
-│  │  ├─ archives_sources.py    # 原始档案浏览、附件与多端采集来源接口
+│  ├─ routes/                   # 8 个按业务域拆分的 HTTP/API 路由子模块
+│  │  ├─ archives_sources.py    # 原始档案浏览、附件、多端来源状态与按源重试接口
 │  │  ├─ butler.py              # 智能管家对话、模型配置与工具流接口
 │  │  ├─ client_access.py       # 客户端配对、三态连接检查与权限管理接口
 │  │  ├─ knowledge_base.py      # 知识浏览、检索与导入导出接口
@@ -156,20 +158,20 @@ jiedu/
 │  ├─ search_scopes.py          # formal / evidence / inbox / workspace 作用域隔离
 │  ├─ encoder_service.py        # BGE-M3 按需启停独立编码子进程
 │  ├─ knowledge_wiki.py         # 活体分层 Wiki、24h 冷却、空壳过滤与低风险合流
-│  ├─ organizer.py / writer_core.py # 分页外部整理、ATX/代码围栏安全章节更新、Diff 与 Undo
+│  ├─ organizer.py / writer_core.py # 分页外部整理、user 原话硬门禁、ATX/围栏安全章节更新、Diff 与 Undo
 │  ├─ durable_state.py          # 安全 JSONL 行迭代（防 Unicode 分隔符误切）与原子状态落盘
-│  ├─ session_archive.py / archive_store.py # L0 只追加原始归档与 SHA-256 附件存储
-│  ├─ source_adapters.py & *_adapter.py # 10+ 本机 AI 客户端只读采集与三态状态机
+│  ├─ session_archive.py / archive_store.py / attachment_integrity.py # L0 只追加原始归档、SHA-256 附件存储与改名投影
+│  ├─ source_adapters.py & *_adapter.py / local_source_status.py # 10+ 本机 AI 客户端只读采集、三态状态机与只读诊断
 │  ├─ client_access.py / client_pairing.py # 客户端身份、配对事务与三级权限裁决
 │  ├─ protected_storage.py / protection_control.py # 可选认证加密受控存储与 DPAPI
 │  ├─ local_butler.py / butler_tools.py # 可替换模型管家与确定性工具调度
 │  ├─ local_ocr.py / ocr_worker.py # 内存级隔离本地 OCR Worker
 │  ├─ online_update.py / update_quiesce.py # Ed25519 签名校验更新与协作式排空
-│  └─ mcp_server.py             # MCP 协议端与权限适配
+│  └─ mcp_server.py / mcp_protocol.py # MCP 协议端、三档位工具面裁剪、knowledge_organize 单入口与权限适配
 ├─ desktop/                     # Tauri (Rust) 无边框桌面外壳与安装包构建脚本
-├─ static/                      # 6 份源码级双主题样式表、独立控件 ui-widgets.js 与骨架屏预热层
+├─ static/                      # 6 份源码级双主题样式表、独立控件 ui-widgets.js、知识页百科切换与透明诊断
 ├─ memory_compiler/             # 核心母档引导编译与校验
 ├─ importers/                   # 历史原始对话迁移与元数据规范化导入器
-├─ tests/                       # 154 份隔离自动化回归测试套件（纯合成数据，含 Phase 1–3 专项测试）
+├─ tests/                       # 153 份隔离自动化回归测试套件（纯合成数据，含 Phase 1–3 与 Hermes 恢复专项测试）
 └─ docs/                        # 架构、设计哲学、API、权限与逐版更新记录
 ```

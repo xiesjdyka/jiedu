@@ -1,14 +1,21 @@
 # 界渡全历史真实演进编年史（CHANGELOG）
 
-> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.2.25`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
+> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.2.26`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
 >
 > 第二部分记录的是 `v1.1.0` 首次剥离私人资料开源之前的本地原型孵化期（`2026-07` – `2026-10`），如实标注来源于早期本地构建与开发提交留档，不冒充公开仓库早期提交。
 
 ---
 
-## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.2.25`）
+## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.2.26`）
 
-### 里程碑七：Phase 3 整理准入与可控自动合流、全栈架构瘦身与边界加固（2026-12-11 – 2026-12-12）
+### 里程碑七：Phase 3 整理治理、全栈架构瘦身、MCP 瘦身与原话防幻觉门禁（2026-12-11 – 2026-12-13）
+
+#### `v1.2.26` · `2026-12-13 15:19`（程序热更新，保留 `1.2.23` 无边框桌面外壳）
+- **GitHub 核验**：[Release `1.2.26`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.26) · Release [`529924c`](https://github.com/xiesjdyka/jiedu/commit/529924c) · MCP 瘦身与原话门禁 [`fdc4162`](https://github.com/xiesjdyka/jiedu/commit/fdc4162) · 知识页视图融合与诊断透明化 [`9cb6701`](https://github.com/xiesjdyka/jiedu/commit/9cb6701) · Hermes 冲突根治与来源诊断 [`944582e`](https://github.com/xiesjdyka/jiedu/commit/944582e) · 归档检索与合流边界修复 [`5ae2e21`](https://github.com/xiesjdyka/jiedu/commit/5ae2e21) · [更新说明](docs/changes-1.2.26.md)
+- **MCP 工具面按权限档位瘦身与单入口收口**：新增 `--tool-profile` / `KNOWLEDGE_BRIDGE_TOOL_PROFILE` 三档可见度控制（`core` 默认 / `organizer` / `full`）；默认 `core` 档位从 43 项注册工具瘦身至 11 个核心日常工具，将 15 个批量整理/活体百科/连续整理动作收口为统一入口 `knowledge_organize(action, payload)`；5 个受保护工具仅在客户端持有有效 `protected` 作用域 `ASK` 授权策略时才动态暴露，11 个历史兼容工具在日常档位隐藏以显著降低客户端上下文工具负担。
+- **聊天来源 `user` 原话防幻觉硬门禁与整理引导规范**：在 `organizer.py` 新增 `assess_user_evidence_anchor`（结合权威 `messages.jsonl` 与防伪造代码围栏解析精确判定引用消息的真实角色）；聊天来源改写画像、规则、状态或项目决定时必须附带有效用户原话证据锚点（`03_知识/` 非规范性客观实战方法卡豁免），缺失锚点将在低风险自动合流与连续自动整理中强制拦截转人工审核；整理引导同步确立未拍板事项写入 `## 待确认` 留白规范（禁止完形填空）及 `03_知识/` 跨项目实战方法卡沉淀规则。
+- **Hermes 渠道冲突根治与本地来源透明诊断/按源重试**：根治 Hermes 渠道名变更导致的会话归档冲突卡死，并对单行数据异常实行行级隔离与错误计数（新增 294 行恢复回归测试）；为全量本地来源补充结构化只读 `diagnostics` 字段并新增 `POST /api/local-sources/{source_id}/retry` 按源精确重试接口；升级「故障排查」界面将详情拆分为「AI 连接」与「聊天自动保存」独立标态，直接呈现后端真实 `last_error` 与可折叠技术详情、补全历史补存状态映射，并新增「复制诊断信息给 AI 排查」一键脱敏纯文本摘要功能。
+- **知识页顶栏视图融合与底层边界加固**：将「活体百科（知识百科）」视图浮出至「知识」页顶栏与「资料档案」直接切换（保持侧栏选中映射与可选链保护）并升级静态缓存版本至 `?v=b4-r2`；修复会话改名后的归档附件 SHA-256 实时投影（`attachment_integrity.session_attachment`）、`superseded_by` 多跳无环替代链终态追踪与 `excerpt_budget` 预算扣减（`retrieval.py`）、自动合流 `WriterCommitError` 异常上报与 `audit.jsonl` 末尾换行防撕裂（`writer_core.py`）、超长尾消息活跃时间读取（`_tail_message_rows`）、原始导入跳过内部附件/元数据目录及 3 处历史遗留单测。
 
 #### `v1.2.25` · `2026-12-12 17:53`（程序热更新，保留 `1.2.23` 无边框桌面外壳）
 - **GitHub 核验**：[Release `1.2.25`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.25) · Release [`7e64ed2`](https://github.com/xiesjdyka/jiedu/commit/7e64ed2) · 后端路由拆分 [`75d1504`](https://github.com/xiesjdyka/jiedu/commit/75d1504) · 边界修复 [`1ea3509`](https://github.com/xiesjdyka/jiedu/commit/1ea3509) · 前端归并 [`61499c0`](https://github.com/xiesjdyka/jiedu/commit/61499c0) · [更新说明](docs/changes-1.2.25.md)
