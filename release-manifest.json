@@ -38,18 +38,18 @@
     },
     {
       "path": "QUICK_START.md",
-      "bytes": 4314,
-      "sha256": "9013e175911870703dba355be3687eb7835e0bb11ab81ac7932e31145996e8b2"
+      "bytes": 5150,
+      "sha256": "45bd16609bf1c82f97a5e39a3db27ab1e8f7b19f499d6ad725b80e0cb8a161fa"
     },
     {
       "path": "README.md",
-      "bytes": 16382,
-      "sha256": "6a0b95c36e286dc0b1bdd9862a786d0d294baece6b98cda378069fd4013e46f5"
+      "bytes": 18709,
+      "sha256": "08d85fd6ab53480fef79cf5af67389c71391c15722e0ed20d342506ad7d23cb8"
     },
     {
       "path": "RELEASE_NOTES.md",
-      "bytes": 12699,
-      "sha256": "e811022e010287304993e96be8acda4321da606213ad950f74c8e37fb0b3b130"
+      "bytes": 13196,
+      "sha256": "958d95c8b50c6a974a0c87a4039cf06f5d48a5c382d7fffdf436320d5a5d0560"
     },
     {
       "path": "SECURITY.md",
@@ -168,13 +168,13 @@
     },
     {
       "path": "docs/api.md",
-      "bytes": 17614,
-      "sha256": "2b5c2b61eebb8dd4ade83c77bb237e0d3437be8ff0528f29432fa3a040826bef"
+      "bytes": 19039,
+      "sha256": "4a612cb282ab1ceb2c2da73a1a7dc33af6368bb47c6eba998a8b27c03dbe5bf5"
     },
     {
       "path": "docs/architecture.md",
-      "bytes": 18657,
-      "sha256": "5effb8d536378a2ba4b976f51a4c2d1f86beb57f1d887aba247e330b25f9c9ae"
+      "bytes": 22732,
+      "sha256": "5e7cbd020096340db4012fdb2647929370589c8c6d6db6276b62c2881a952fbf"
     },
     {
       "path": "docs/archive-recovery.md",
@@ -328,8 +328,8 @@
     },
     {
       "path": "docs/development.md",
-      "bytes": 2419,
-      "sha256": "d485b951ffb7a76cf1ac1da21f8fd143a82eb56c5c5cf4340e18ef3512e35f31"
+      "bytes": 2936,
+      "sha256": "e9419412bf3d775a4fa929073293e7e40142aa4e99a78b40d3715acbab288232"
     },
     {
       "path": "docs/device-access.md",
@@ -363,8 +363,8 @@
     },
     {
       "path": "docs/source-install.md",
-      "bytes": 4084,
-      "sha256": "430860ae1f640a6030bbfdf5227c1a06deaa53518e0367a8f736f2aca63cfbf3"
+      "bytes": 4140,
+      "sha256": "f85d1ebe234d123a92b056f24d32228f8e5f16cce9b5648a14a3cf80bc45b67f"
     },
     {
       "path": "docs/update-release.md",
@@ -373,8 +373,8 @@
     },
     {
       "path": "docs/user-guide.md",
-      "bytes": 11676,
-      "sha256": "9f175de213f486162e4c939e4cfdc284609e02ee19deccde5170605fdbd28634"
+      "bytes": 12243,
+      "sha256": "3dfca3740139a619dd9493e7cc58bae5036a4c30b556232a23622cf4314077db"
     },
     {
       "path": "docs/validation.json",
@@ -1137,6 +1137,11 @@
       "sha256": "21918aa09aae5f2dc3024b3ab0912daef9368586c59f6f32660c509cf7c3f706"
     },
     {
+      "path": "llms.txt",
+      "bytes": 6207,
+      "sha256": "756f1639a42a71a0a90a11dc526e7574706fd578dec0dead010693a888f89728"
+    },
+    {
       "path": "memory_compiler/__init__.py",
       "bytes": 48,
       "sha256": "74c1b570adafae1a1216c6208d0c8640ebb91bd39a549e7a6d735df209be96ad"
@@ -1158,8 +1163,8 @@
     },
     {
       "path": "public-source-files.txt",
-      "bytes": 14192,
-      "sha256": "9f60f1092a7a9d8da39fa79f5562a391907f1d3163a04e05ff05ebc85e9974e3"
+      "bytes": 14201,
+      "sha256": "dc11d70c2654d2ff8472fb92ec89ddad1879776715ad6e08562378a0bf752636"
     },
     {
       "path": "pyproject.toml",

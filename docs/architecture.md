@@ -175,3 +175,20 @@ jiedu/
 ├─ tests/                       # 153 份隔离自动化回归测试套件（纯合成数据，含 Phase 1–3 与 Hermes 恢复专项测试）
 └─ docs/                        # 架构、设计哲学、API、权限与逐版更新记录
 ```
+
+---
+
+## 5. 核心工程不变量与代码/测试验证索引（Verification Map）
+
+下表列出界渡最核心的 8 条工程不变量及其对应的确定性源码入口与隔离回归测试（全部使用纯合成数据运行），便于代码评审者或自动化阅读器直接下钻核验实现细节：
+
+| 失效模式（工程要解决的问题） | 确定性源码实现（模块与关键符号） | 对应隔离回归测试 |
+| :--- | :--- | :--- |
+| **整理幻觉 / 伪造用户原话**：AI 把单方提议写成主人拍板，或利用未闭合代码围栏将后续回复吞进 USER 片段 | `knowledge_bridge/organizer.py`（`_parse_chat_segments`、`assess_user_evidence_anchor`、`evidence_checked`）；`knowledge_bridge/knowledge_wiki.py`（`evaluate_auto_merge_risk`）；`knowledge_bridge/continuous_organization.py` | `tests/test_phase3_wiki_automation.py`<br/>`tests/test_continuous_organization.py`<br/>`tests/test_prompt_templates.py` |
+| **过期旧方案污染召回**：向量检索命中已作废方案误导当下决策，或存在循环/越界替代链 | `knowledge_bridge/knowledge_entities.py`（`KnowledgeEntities.expand_routing`、`resolve`、`BASIS_PRIORITY`）；`knowledge_bridge/retrieval.py`（`_latest_replacement`、`RetrievalService`、`canonical_redirect`） | `tests/test_phase2_b_line.py`<br/>`tests/test_workspace_scope.py` |
+| **机械切块断章取义**：固定字数一刀切把否定前提和转折结论切开，或未确认收件箱污染正式检索 | `knowledge_bridge/passage_search.py`（`passages`、`_window_context`、`search`）；`knowledge_bridge/search_scopes.py` | `tests/test_passage_context_integrity.py`<br/>`tests/test_passage_retrieval.py`<br/>`tests/test_workspace_scope.py` |
+| **热聊抢跑 & 自动写入误覆盖**：活跃讨论尚未定型就被提炼，或自动落盘越界覆写规则、人工备注、历史演进与后续编辑 | `knowledge_bridge/knowledge_wiki.py`（`DEFAULT_COOLDOWN_HOURS`、`_tail_message_rows`、`_is_short_shell`、`PROTECTED_SECTION_KEYWORDS`）；`knowledge_bridge/writer_core.py`（`Writer`、`replace_section`、`WriterCommitError`、`_audit`） | `tests/test_phase3_wiki_automation.py`<br/>`tests/test_phase1_b_line.py`<br/>`tests/test_knowledge_wiki.py`<br/>`tests/test_provider_writer_production.py` |
+| **MCP 工具面膨胀 & 越权暴露**：平铺几十个低频/历史/受保护工具挤占客户端上下文并扩大误调用面 | `knowledge_bridge/mcp_server.py`（`visible_tool_names`、`CORE_VISIBLE_TOOLS`、`knowledge_organize`、`client_has_protected_allow`）；`knowledge_bridge/mcp_protocol.py`；`knowledge_bridge/client_access.py` | `tests/test_mcp_audit.py`<br/>`tests/test_client_access.py` |
+| **采集单行卡死 / 改名附件失联 / JSONL 误切**：渠道名变更阻断同步、改名会话旧路径失效、Unicode 分隔符误切 JSONL | `knowledge_bridge/hermes_session_adapter.py`（`sync_once`、`_accept_row`）；`knowledge_bridge/attachment_integrity.py`（`session_attachment`）；`knowledge_bridge/durable_state.py`（`read_jsonl`）；`knowledge_bridge/local_source_status.py` | `tests/test_hermes_worker_recovery.py`<br/>`tests/test_archive_repairs.py`<br/>`tests/test_codex_source_adapter.py`<br/>`tests/test_archive_title_sync.py` |
+| **常驻向量模型占满资源 & 降级无声**：本地 `BAAI/bge-m3` 长期吃光内存/显存，或冷启动失败返回空结果 | `knowledge_bridge/encoder_service.py`（`IDLE_SECONDS = 600`、`serve`）；`knowledge_bridge/retrieval.py`（`query_model_status` 与 `fallback_reason` 回退） | `tests/test_encoder_service.py` |
+| **热更新损坏工作区 / 开源泄露隐私**：更新时未排空在途作业或未验签替换；源码导出误带私人库、密钥或本地数据 | `knowledge_bridge/online_update.py`（`OnlineUpdate`）；`knowledge_bridge/update_quiesce.py`（`UpdateAdmission`）；`scripts/export_source.py` | `tests/test_online_update.py`<br/>`tests/test_update_quiesce.py`<br/>`tests/test_update_workflow.py`<br/>`tests/test_source_export.py` |

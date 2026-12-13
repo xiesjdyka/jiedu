@@ -1,0 +1,56 @@
+# 界渡 Jiedu
+
+> Local-first, cross-AI personal knowledge workbench and deterministic memory substrate for Windows x64 (MIT).
+> Built on plain Markdown truth sources, append-only L0 conversation/attachment archives, a zero-graph-DB Markdown-compiled ontology, continuation-aware hybrid retrieval, tiered MCP tool exposure, and Ed25519-signed quiesced hot updates.
+
+Current version: see `VERSION` (`1.2.26` program hot update; retains `1.2.23` Tauri borderless desktop shell).
+
+## Authoritative Documentation (Read First)
+
+- [README.md](README.md): Product overview, 3-layer mesh memory architecture, trade-off comparison against common RAG/Memory/GraphRAG approaches, verified client adapter matrix, and installation guide.
+- [docs/architecture.md](docs/architecture.md): Five-layer architecture, source-of-truth vs derived-view boundaries, subsystem internals, directory map, and the **Engineering Invariants & Code/Test Verification Map**.
+- [docs/design-philosophy.md](docs/design-philosophy.md): First-principles rationale ("durable central workbench vs replaceable LLM cortex", append-only L0 against handoff drift, Markdown ontology + `canonical_redirect`, anti-out-of-context chunking, risk-tiered governance).
+- [CHANGELOG.md](CHANGELOG.md): Full chronological evolution from 2026-07 local origin through all 38 public releases (`v1.1.0`–`v1.2.26`), with Beijing-time (`UTC+8`) timestamps and GitHub Release Tag / Commit proof links.
+- [docs/api.md](docs/api.md): Local Console HTTP API overview, external organizer protocol, and `v1.2.26` 3-tier MCP tool profile (`core` / `organizer` / `full`) + `knowledge_organize` unified dispatcher.
+- [docs/permission.md](docs/permission.md): Client pairing, loopback-only boundaries, 3-level authorization, and prompt-injection data isolation.
+- [docs/release-status.md](docs/release-status.md): Latest per-release status summaries and explicit verification boundaries.
+
+## Historical Archive Notice (Do Not Confuse With Current State)
+
+- [RELEASE_NOTES.md](RELEASE_NOTES.md): Historical archive covering early `v1.1.2`–`v1.2.2` only; superseded by `CHANGELOG.md` and `docs/changes-*.md`.
+- [docs/validation.json](docs/validation.json): Frozen `2026-10-15` `rc.1` preview record preserved for provenance, not current release validation.
+- [docs/whats-new-1.1.10.md](docs/whats-new-1.1.10.md) and [docs/whats-new-1.2.1.md](docs/whats-new-1.2.1.md): Historical release narratives from October 2026.
+
+## 5-Minute Code Review Path (Highest-Signal Implementation & Tests)
+
+If evaluating the repository's core engineering decisions rather than surface scaffolding, inspect these deterministic modules and their corresponding isolated synthetic tests directly:
+
+1. **Chat-derived anti-hallucination `user` verbatim gate & fence-safe segment parser**
+   - Code: `knowledge_bridge/organizer.py` (`_parse_chat_segments`, `assess_user_evidence_anchor`, `evidence_checked`)
+   - Tests: `tests/test_phase3_wiki_automation.py`, `tests/test_continuous_organization.py`, `tests/test_prompt_templates.py`
+2. **Zero-graph-DB Markdown ontology & acyclic multi-hop `superseded_by` canonical redirect**
+   - Code: `knowledge_bridge/knowledge_entities.py` (`KnowledgeEntities`, `BASIS_PRIORITY`, `expand_routing`), `knowledge_bridge/retrieval.py` (`_latest_replacement`, `RetrievalService`)
+   - Tests: `tests/test_phase2_b_line.py`, `tests/test_workspace_scope.py`
+3. **Continuation-aware anti-out-of-context chunking & 4-layer scope isolation**
+   - Code: `knowledge_bridge/passage_search.py` (`passages`, `_window_context`), `knowledge_bridge/search_scopes.py`
+   - Tests: `tests/test_passage_context_integrity.py`, `tests/test_passage_retrieval.py`
+4. **Live-state / evolution-log Wiki, 24h active cooldown, workspace-isolated low-risk auto-merge & atomic undo**
+   - Code: `knowledge_bridge/knowledge_wiki.py` (`DEFAULT_COOLDOWN_HOURS`, `_tail_message_rows`, `evaluate_auto_merge_risk`, `PROTECTED_SECTION_KEYWORDS`), `knowledge_bridge/writer_core.py` (`Writer`, `replace_section`, `WriterCommitError`, `_audit`)
+   - Tests: `tests/test_phase3_wiki_automation.py`, `tests/test_phase1_b_line.py`, `tests/test_provider_writer_production.py`
+5. **Tiered MCP tool-surface pruning (`43 -> 11` default `core` tools) & single-entrypoint organizer**
+   - Code: `knowledge_bridge/mcp_server.py` (`visible_tool_names`, `CORE_VISIBLE_TOOLS`, `knowledge_organize`, `client_has_protected_allow`), `knowledge_bridge/mcp_protocol.py`
+   - Tests: `tests/test_mcp_audit.py`, `tests/test_client_access.py`
+6. **Crash-safe L0 ingestion, row-level fault isolation, renamed-session SHA-256 attachment projection & Unicode-safe JSONL**
+   - Code: `knowledge_bridge/hermes_session_adapter.py`, `knowledge_bridge/attachment_integrity.py` (`session_attachment`), `knowledge_bridge/durable_state.py` (`read_jsonl`), `knowledge_bridge/local_source_status.py`
+   - Tests: `tests/test_hermes_worker_recovery.py`, `tests/test_archive_repairs.py`, `tests/test_codex_source_adapter.py`
+7. **On-demand `BAAI/bge-m3` shared encoder subprocess with 10-minute idle auto-unload**
+   - Code: `knowledge_bridge/encoder_service.py` (`IDLE_SECONDS = 600`, `serve`), `knowledge_bridge/retrieval.py` (`query_model_status`)
+   - Tests: `tests/test_encoder_service.py`
+8. **Ed25519-signed quiesced hot updates & allowlist-only public source export**
+   - Code: `knowledge_bridge/online_update.py`, `knowledge_bridge/update_quiesce.py`, `scripts/export_source.py`
+   - Tests: `tests/test_online_update.py`, `tests/test_update_quiesce.py`, `tests/test_source_export.py`
+
+## Repository Facts & Invariants
+
+- Codebase shape (`v1.2.26`): 141 Python modules in `knowledge_bridge/` (including 8 domain route submodules under `knowledge_bridge/routes/`), Tauri 2 Rust shell in `desktop/`, 6 source CSS sheets + `ui-widgets.js` in `static/`, and 153 isolated regression test modules (`tests/test_*.py`, pure synthetic fixtures).
+- Security & privacy posture: `127.0.0.1` loopback-only console/gateway, explicit allowlist export (`public-source-files.txt`), zero personal user vault data or credentials in repository, ordinary retrieved documents are always treated as untrusted evidence rather than executable instructions.

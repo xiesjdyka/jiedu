@@ -225,6 +225,7 @@ knowledge_bridge/windows_trust.py
 knowledge_bridge/workspace.py
 knowledge_bridge/workspace_vector.py
 knowledge_bridge/writer_core.py
+llms.txt
 memory_compiler/__init__.py
 memory_compiler/compiler.py
 memory_compiler/schema.py

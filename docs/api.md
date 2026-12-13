@@ -1,6 +1,6 @@
 # API
 
-Console 启动后提供 OpenAPI 文档：`http://127.0.0.1:8765/api/docs`。以下为接口导览；路径、请求参数和认证要求以运行时 OpenAPI 与服务端实现为准。本候选尚未完成全部文档示例逐一复测。
+Console 启动后提供 OpenAPI 文档：`http://127.0.0.1:8765/api/docs`。以下为接口导览；路径、请求参数和认证要求以运行时 OpenAPI 与服务端实现（`knowledge_bridge/routes/`）为准。
 
 ## 健康与状态
 
@@ -89,6 +89,8 @@ Console 启动后提供 OpenAPI 文档：`http://127.0.0.1:8765/api/docs`。以�
 
 - `GET /api/original-archives`
 - `POST /api/original-archives/refresh`
+- `GET /api/local-sources/status`（全量本机来源状态与只读结构化 `diagnostics` 诊断字段）
+- `POST /api/local-sources/{source_id}/retry`（按来源触发安全同步重试，暂停或未启用时如实返回原因）
 - `GET /api/session-archives`
 - `GET /api/session-archives/{session_id}`
 - `POST /api/sessions/start`
@@ -178,8 +180,14 @@ Owner 接口：POST /api/client-access/clients 接受 client_type=custom、trans
 
 现有 localhost_http /mcp 启动分支仍存在，但通用逐客户端 Headers 认证和 HTTP 服务管理尚未接通。本轮明确禁用通用 HTTP 配对，不将其显示成可用的 URL/Headers 方案。未验收豆包自身的表单和握手兼容性。
 
-## MCP 工具
+## MCP 工具与按权限档位裁剪
 
-核心工具包括：`knowledge_search`、`context_state`、`keyword_search`、`vector_search`、`hybrid_search`、`get_document`、`get_current_state`、`get_project_state`、`memory_bootstrap`、`search_memory`、`get_raw_message`、`session_archive`、`save_raw_conversation`、Session 生命周期工具和 `request_knowledge_change`。
+自 `v1.2.26` 起，MCP 服务端支持通过 `--tool-profile` 或环境变量 `KNOWLEDGE_BRIDGE_TOOL_PROFILE` 按三档控制 `tools/list` 可见工具面（全部注册工具共 43 项，默认 `core` 档位以降低客户端上下文开销与误调用面）：
 
-`knowledge_search` 默认使用混合检索。`vector_search`、`hybrid_search` 和 `search_memory` 与它共用经认证的 Console 检索路径，避免每个 MCP 进程各自加载模型。`keyword_search` 始终只做本地段落匹配。Console 暂时不可用时，语义请求返回带降级原因的段落匹配结果。
+- **`core`（默认日常档位，11 项核心工具）**：`knowledge_search`、`get_document`、`get_current_state`、`get_project_state`、`memory_bootstrap`、`save_to_inbox`、`request_knowledge_change`、`save_raw_conversation`、`get_raw_message`、`client_identity`、`knowledge_organize`。
+  - 其中 **`knowledge_organize(action, payload)`** 作为统一知识整理入口，收口分发 15 个批量整理 / 活体百科 / 连续整理动作（`knowledge_wiki_*`、`organization_*`、`continuous_*`）。
+- **`organizer` 档位**：在 `core` 基础上额外展开上述 15 个独立整理工具与 `session_archive`（+16 项）。
+- **`full` 档位**：暴露全部 43 项注册工具（含 11 项默认隐藏的历史兼容工具：`context_state`、`keyword_search`、`vector_search`、`hybrid_search`、`search_memory`、`create_memory_candidate`、`session_start`、`session_append`、`session_status`、`session_end`、`refresh_memory_context`）。
+- **受保护对象工具动态可见性**：`request_access_confirmation`、`read_protected_object`、`list_authorized_objects`、`read_authorized_object`、`read_authorized_text` 共 5 项工具，仅在客户端持有有效的 `protected` 作用域 `ASK` 授权策略时才会出现在 `core` / `organizer` 可见列表中。
+
+`knowledge_search` 默认使用混合检索，并与受控 Console 检索路径共用按需启停的独立向量编码进程，避免每个 MCP 进程各自加载模型；Console 或向量服务暂时不可用时，语义请求会诚实回退至有界段落检索并附带 `fallback_reason`。

@@ -1,3 +1,7 @@
+> **历史归档说明**：本文件保留 `v1.1.2` – `v1.2.2` 早期阶段的原始发布说明留档。自 `v1.2.3` 起至当前最新版（**`v1.2.26`**）的完整演进记录、精确发布时间与 GitHub Tag/Commit 核验链接，已统一维护在 **[全历史真实演进编年史（CHANGELOG.md）](CHANGELOG.md)**；最新单版说明与发布边界请直接查阅 **[docs/changes-1.2.26.md](docs/changes-1.2.26.md)** 与 **[docs/release-status.md](docs/release-status.md)**。
+
+---
+
 # 1.2.2 更新说明
 
 1.2.2 修复管家输出容量、Claude 本地聊天采集和客户端状态显示。
