@@ -23,7 +23,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/workspace.py",
-          "sha256": "532fa23df936f573a9e7d511428939d37719fe331f9da1429cabecf969c4d448",
+          "sha256": "6efcfaa9e9aab689787139b7ecf3f964cb5c4eed69d4ea69cac89d8c900857bf",
           "basis": "implementation_inspected"
         },
         {
@@ -250,7 +250,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/retrieval.py",
-          "sha256": "c5b9872c2f589f84818f60a654781ba9345627797a3d79299ce425baa194d6bb",
+          "sha256": "fd42c0e82d8848291319c8f58b26940e5cb4b0ff54c76639fbc72ab53f9b94a3",
           "basis": "implementation_inspected"
         },
         {
@@ -265,7 +265,7 @@
         },
         {
           "path": "knowledge_bridge/passage_search.py",
-          "sha256": "2b326aac1467ed8945f586e1e031803806e1721ca7b715e0d82808f9da2389ca",
+          "sha256": "9746405608cdced948c3883505f1590e2543d414b09f0a30248b781d421d72ed",
           "basis": "implementation_inspected"
         }
       ],
@@ -372,7 +372,7 @@
         },
         {
           "path": "tests/test_hermes_worker_recovery.py",
-          "sha256": "2aea4662dd1ed4fe13a2ffafb8f2e5646f357deea5a35c5357f29e8d39d1addd",
+          "sha256": "38670ba98204ad2a91cdb2e14416571e0cc970af0eb28c7c2c4ac5cb935154d2",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ]
@@ -655,7 +655,7 @@
         },
         {
           "path": "knowledge_bridge/local_butler.py",
-          "sha256": "cdf474378e6cae8a666a62489f13dd8be4c8e4ea3b7f76d88346ce6ec31422b0",
+          "sha256": "8fa9a186f68fb830715d65a7ffecb3a6e3f2952c3a23742e2503bf865fc680e7",
           "basis": "implementation_inspected_20261001"
         }
       ],
@@ -919,7 +919,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/local_butler.py",
-          "sha256": "cdf474378e6cae8a666a62489f13dd8be4c8e4ea3b7f76d88346ce6ec31422b0",
+          "sha256": "8fa9a186f68fb830715d65a7ffecb3a6e3f2952c3a23742e2503bf865fc680e7",
           "basis": "implementation_inspected_20261001"
         },
         {
@@ -1408,7 +1408,7 @@
         },
         {
           "path": "knowledge_bridge/local_butler.py",
-          "sha256": "cdf474378e6cae8a666a62489f13dd8be4c8e4ea3b7f76d88346ce6ec31422b0",
+          "sha256": "8fa9a186f68fb830715d65a7ffecb3a6e3f2952c3a23742e2503bf865fc680e7",
           "basis": "candidate_implementation"
         },
         {

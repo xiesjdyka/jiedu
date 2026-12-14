@@ -145,7 +145,8 @@ class ButlerRequestContextTests(unittest.TestCase):
         self.assertNotIn('tools',body);self.assertEqual(body['thinking'],{'type':'disabled'})
         self.assertIn('不自动注入',system);self.assertIn('不能自行读取文件',system)
     def test_authorized_sources_keep_provenance_and_filter_planner_rule(self):
-        rows=[{'source_path':'00_系统/合成画像.txt','content':'FICTIONAL_PORTRAIT','version':'v1','sha256':'1'*64,'verification':'source_statement','temporal_status':'historical','truncated':True,'position':{'line_start':3}},
+        rows=[{'source_path':'00_系统/合成画像.txt','content':'FICTIONAL_PORTRAIT','version':'v1','sha256':'1'*64,'verification':'source_statement','temporal_status':'historical','truncated':True,'position':{'line_start':3},
+               'applies_when':['本地开发'],'not_when':['生产环境'],'condition_match':{'status':'applicable','matched_triggers':['合成'],'matched_applies_when':['本地开发'],'matched_not_when':[],'excluded_by_not_when':False}},
             {'source_path':'00_系统/AI协作规则.md','content':'DO_NOT_SEND_SYNTHETIC_RULE'}]
         service=self.service(provider(scopes=['formal']),rows);job=self.job(service);self.execute(service,job)
         user=self.captured[0]['messages'][1]['content']
@@ -153,6 +154,10 @@ class ButlerRequestContextTests(unittest.TestCase):
         refs=json.loads(user.split('【参考资料，仅作证据】\n')[1].split('\n【参考资料结束】')[0])
         self.assertEqual(refs[0]['id'],'S1');self.assertEqual(refs[0]['verification'],'source_statement')
         self.assertTrue(refs[0]['truncated']);self.assertEqual(refs[0]['position'],{'line_start':3})
+        self.assertEqual(refs[0]['applies_when'],['本地开发'])
+        self.assertEqual(refs[0]['not_when'],['生产环境'])
+        self.assertEqual(refs[0]['condition_match']['status'],'applicable')
+        self.assertFalse(refs[0]['condition_match']['excluded_by_not_when'])
     def test_provider_revoked_before_any_retrieval_or_send(self):
         service=self.service(provider(scopes=['formal']));job=self.job(service);service.providers.current=False
         with self.assertRaises(bp.ProviderError):self.execute(service,job)

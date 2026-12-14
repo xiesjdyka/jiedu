@@ -145,9 +145,16 @@ class PromptTemplateTests(unittest.TestCase):
                 mother_distillation_prompt(["Codex"], "测试库"),
                 daily_organization_prompt(context),
                 daily_schedule_setup_prompt(context),
+                project_audit_merge_prompt(context)["stage2"],
             ):
                 self.assertIn("knowledge_organize", prompt_text)
                 self.assertIn("organizer/full", prompt_text)
+                self.assertIn("triggers", prompt_text)
+                self.assertIn("applies_when", prompt_text)
+                self.assertIn("not_when", prompt_text)
+                self.assertIn("禁止强行凑数", prompt_text)
+                self.assertIn("暂时 / 仅本次 / 先别执行 / 先不动", prompt_text)
+                self.assertIn("禁止泛化为永久全局规则", prompt_text)
 
     def test_project_audit_merge_prompt_two_stage_rules_and_wiki_guide_api(self):
         from unittest.mock import patch

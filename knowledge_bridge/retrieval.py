@@ -101,7 +101,7 @@ class RetrievalService:
                         except Exception:
                             model_state=core.local_model_status();reason='本地向量模型加载或检索失败，已回退段落检索'
         result=search_scope(query,scope,limit,self.context,candidate_budget=candidate_budget,excerpt_budget=excerpt_budget,folder=folder,project=project,source_type=source_type,vector_hits=vector,requested_mode=mode,entities=entities)
-        routing=entities.expand_routing(project=project,query=query) if scope=='formal' else {'matched_entity':None,'expanded_aliases':[],'expanded_paths':[],'one_hop_paths':[]}
+        routing=entities.expand_routing(project=project,query=query) if scope=='formal' else {'matched_entity':None,'expanded_aliases':[],'expanded_paths':[],'one_hop_paths':[],'triggered_paths':[],'triggered_docs':[],'suppressed_triggers':[]}
         project_entity=entities.resolve(name=project) if project else None
         entity=project_entity or entities.mentioned(query)
         if scope=='formal' and entity:result['entity_context']=entities.public(entity)
@@ -123,6 +123,18 @@ class RetrievalService:
                 row['superseded_by']=doc_info['superseded_by']
                 row['canonical_redirect']=False
                 row['related']=doc_info['related']
+                doc_cond=entities.evaluate_document_conditions(src_path,query)
+                if doc_cond['triggers'] or doc_cond['applies_when'] or doc_cond['not_when']:
+                    row['triggers']=doc_cond['triggers']
+                    row['applies_when']=doc_cond['applies_when']
+                    row['not_when']=doc_cond['not_when']
+                    row['condition_match']={
+                        'status':doc_cond['status'],
+                        'matched_triggers':doc_cond['matched_triggers'],
+                        'matched_applies_when':doc_cond['matched_applies_when'],
+                        'matched_not_when':doc_cond['matched_not_when'],
+                        'excluded_by_not_when':doc_cond['excluded_by_not_when'],
+                    }
                 if doc_info.get('superseded_by'):
                     row['temporal_status']='historical_explicit'
                     sup=_latest_replacement(entities,doc_info,folder,prefixes)
@@ -146,6 +158,24 @@ class RetrievalService:
                                 if not excerpt:continue
                                 target_doc=entities.document_info(target_p)
                                 target_ent=entities.resolve(path=target_p)
+                                target_cond=entities.evaluate_document_conditions(target_p,query)
+                                if target_cond['excluded_by_not_when']:continue
+                                target_cond_fields=(
+                                    {
+                                        'triggers':target_cond['triggers'],
+                                        'applies_when':target_cond['applies_when'],
+                                        'not_when':target_cond['not_when'],
+                                        'condition_match':{
+                                            'status':target_cond['status'],
+                                            'matched_triggers':target_cond['matched_triggers'],
+                                            'matched_applies_when':target_cond['matched_applies_when'],
+                                            'matched_not_when':target_cond['matched_not_when'],
+                                            'excluded_by_not_when':target_cond['excluded_by_not_when'],
+                                        },
+                                    }
+                                    if (target_cond['triggers'] or target_cond['applies_when'] or target_cond['not_when'])
+                                    else {}
+                                )
                                 byte_start=len(raw_bytes)-len(target_body.lstrip().encode('utf-8'))
                                 line_start=raw_bytes.count(b'\n',0,byte_start)+1
                                 target_chunk_id=f'p1-{target_ver}-{byte_start}'
@@ -183,6 +213,7 @@ class RetrievalService:
                                     'canonical_redirect':True,
                                     'redirected_from':src_path,
                                     'related':target_doc['related'],
+                                    **target_cond_fields,
                                     **({'entity_context':entities.public(target_ent)} if target_ent else {}),
                                 })
                                 pinned_paths.add(target_p)
@@ -206,10 +237,18 @@ class RetrievalService:
             result['results']=combined
             result['returned']=len(combined)
             result['candidate_count']=max(int(result.get('candidate_count') or 0),len(combined))
+        one_hop_paths=[p for p in routing.get('one_hop_paths',[]) if matches_path(p,folder,prefixes)]
+        triggered_paths=[p for p in routing.get('triggered_paths',[]) if matches_path(p,folder,prefixes)]
+        triggered_docs=[d for d in routing.get('triggered_docs',[]) if matches_path(d.get('path',''),folder,prefixes)]
+        suppressed_triggers=[d for d in routing.get('suppressed_triggers',[]) if matches_path(d.get('path',''),folder,prefixes)]
         result['ontology_routing']={
             'matched_entity':routing.get('matched_entity'),
             'expanded_aliases':routing.get('expanded_aliases',[]),
             'expanded_paths':routing.get('expanded_paths',[]),
+            'one_hop_paths':one_hop_paths,
+            'triggered_paths':triggered_paths,
+            'triggered_docs':triggered_docs,
+            'suppressed_triggers':suppressed_triggers,
             'superseded_redirects':superseded_redirects,
         }
         effective=mode if vector and result.get('vector_matched_passages') else 'keyword'

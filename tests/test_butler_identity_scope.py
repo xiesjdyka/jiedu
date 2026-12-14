@@ -60,3 +60,17 @@ class LocalIdentityTests(unittest.TestCase):
             self.assertIn('界渡身份与能力导航',calls[0]['body']['messages'][0]['content']);self.assertIn('本轮工具关闭',messages[0]['content']);self.assertNotIn(str(context.root),messages[0]['content'])
             service.tool_registry=Mock();service.tool_registry.tools={'knowledge_search':object(),'source_read':object()}
             enabled=service._request_system({'tools_enabled':True});self.assertIn('knowledge_search、source_read',enabled);self.assertIn('注册不等于已授权',enabled)
+            # Three core roles and exact replace anchors remain intact across modes.
+            disabled=service._request_system({'tools_enabled':False})
+            external_enabled=service._request_system({'tools_enabled':True},external=True)
+            for text in (disabled,enabled,external_enabled):
+                self.assertIn('产品使用导览',text)
+                self.assertIn('知识库查证溯源',text)
+                self.assertIn('本机排障助手',text)
+                self.assertIn('已确认',text)
+                self.assertIn('未确认聊天原文',text)
+            self.assertIn('没有写文件、执行命令、联网或调用工具的能力',disabled)
+            self.assertNotIn('没有写文件、执行命令、联网或调用工具的能力',enabled)
+            self.assertIn('product_operation',enabled)
+            self.assertNotIn('界渡本地管家',external_enabled)
+            self.assertIn('界渡管家',external_enabled)

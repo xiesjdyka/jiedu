@@ -78,15 +78,76 @@ def relation_label(relation: str | None) -> str:
     return RELATION_LABELS.get(key, key or '相关')
 
 
+_STRING_LIST_KEYS = frozenset({
+    'triggers', '触发词', '触发条件',
+    'applies_when', '适用条件', '适用场景',
+    'not_when', '不适用条件', '排除条件', '不适用场景',
+    'aliases', '别名',
+    'supersedes', '取代',
+})
+
+
+class _QuotedStr(str):
+    """String scalar parsed from paired YAML quotes; never re-split on delimiters."""
+
+
+def _strip_yaml_comment(text: str) -> str:
+    """Strip an unquoted trailing YAML comment (# preceded by start or whitespace)."""
+    quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if quote == '"' and ch == '\\':
+            escaped = True
+            continue
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in {'"', "'"}:
+            quote = ch
+        elif ch == '#' and (idx == 0 or text[idx - 1] in {' ', '\t'}):
+            return text[:idx].rstrip()
+    return text.rstrip()
+
+
+def _is_quoted_scalar(val: str) -> bool:
+    s = val.strip()
+    if len(s) < 2 or s[0] not in {'"', "'"}:
+        return False
+    quote = s[0]
+    idx = 1
+    while idx < len(s):
+        ch = s[idx]
+        if quote == '"' and ch == '\\':
+            idx += 2
+            continue
+        if quote == "'" and ch == "'" and idx + 1 < len(s) and s[idx + 1] == "'":
+            idx += 2
+            continue
+        if ch == quote:
+            return idx == len(s) - 1
+        idx += 1
+    return False
+
+
 def _strip_quotes(val: str) -> str:
-    val = val.strip()
-    if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
-        return val[1:-1].strip()
-    return val
+    s = val.strip()
+    if _is_quoted_scalar(s):
+        quote = s[0]
+        inner = s[1:-1]
+        if quote == '"':
+            inner = inner.replace('\\"', '"').replace('\\\\', '\\')
+        else:
+            inner = inner.replace("''", "'")
+        return inner.strip()
+    return s
 
 
 def _parse_inline_dict(text: str) -> dict | None:
-    s = text.strip()
+    s = _strip_yaml_comment(text).strip()
     if not (s.startswith('{') and s.endswith('}')):
         return None
     inner = s[1:-1].strip()
@@ -102,15 +163,42 @@ def _parse_inline_dict(text: str) -> dict | None:
 
 
 def _parse_inline_list(text: str) -> list:
-    s = text.strip()
+    s = _strip_yaml_comment(text).strip()
     if not (s.startswith('[') and s.endswith(']')):
         return []
     inner = s[1:-1].strip()
     if not inner:
         return []
     items = []
-    for part in inner.split(','):
-        v = _strip_quotes(part)
+    buf: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in inner:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if quote == '"' and ch == '\\':
+            buf.append(ch)
+            escaped = True
+            continue
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in {'"', "'"}:
+            quote = ch
+            buf.append(ch)
+        elif ch == ',':
+            v = _strip_quotes(''.join(buf))
+            if v:
+                items.append(v)
+            buf = []
+        else:
+            buf.append(ch)
+    if buf:
+        v = _strip_quotes(''.join(buf))
         if v:
             items.append(v)
     return items
@@ -118,7 +206,7 @@ def _parse_inline_list(text: str) -> list:
 
 def parse_frontmatter(text: str) -> tuple[dict, str]:
     """Lightweight, deterministic YAML frontmatter parser (no PyYAML required)."""
-    match = re.match(r'\A---\r?\n(.*?)\r?\n---(?:\r?\n|$)', text, re.S)
+    match = re.match(r'\A\ufeff?---\r?\n(.*?)\r?\n---(?:\r?\n|$)', text, re.S)
     if not match:
         return {}, text
     body = text[match.end():]
@@ -136,13 +224,15 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
             continue
         key, rest = raw_line.split(':', 1)
         key = key.strip()
-        val = rest.strip()
+        val = _strip_yaml_comment(rest).strip()
         idx += 1
         if val:
             if val.startswith('[') and val.endswith(']'):
                 meta[key] = _parse_inline_list(val)
             elif val.startswith('{') and val.endswith('}'):
                 meta[key] = _parse_inline_dict(val) or {}
+            elif _is_quoted_scalar(val):
+                meta[key] = _QuotedStr(_strip_quotes(val))
             else:
                 meta[key] = _strip_quotes(val)
             continue
@@ -158,8 +248,13 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
             if indent == 0 and not sub_stripped.startswith('-'):
                 break
             if sub_stripped.startswith('-'):
-                after_dash = sub_stripped[1:].strip()
+                after_dash = _strip_yaml_comment(sub_stripped[1:]).strip()
                 idx += 1
+                if key in _STRING_LIST_KEYS:
+                    cleaned = _strip_quotes(after_dash)
+                    if cleaned:
+                        items.append(cleaned)
+                    continue
                 if not after_dash:
                     # Dict starting on subsequent indented lines
                     entry = {}
@@ -174,7 +269,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
                             break
                         if ':' in nxt_s:
                             ek, ev = nxt_s.split(':', 1)
-                            entry[ek.strip()] = _strip_quotes(ev)
+                            entry[ek.strip()] = _strip_quotes(_strip_yaml_comment(ev))
                         idx += 1
                     if entry:
                         items.append(entry)
@@ -196,7 +291,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
                             break
                         if ':' in nxt_s:
                             nk, nv = nxt_s.split(':', 1)
-                            entry[nk.strip()] = _strip_quotes(nv)
+                            entry[nk.strip()] = _strip_quotes(_strip_yaml_comment(nv))
                         idx += 1
                     items.append(entry)
                 else:
@@ -221,11 +316,74 @@ def _as_str_list(value) -> list[str]:
         out = []
         for item in value:
             if isinstance(item, str) and item.strip():
-                out.append(item.strip())
+                out.append(str(item).strip())
         return out
+    if isinstance(value, _QuotedStr):
+        text = str(value).strip()
+        return [text] if text else []
     if isinstance(value, str):
         return [p.strip() for p in re.split(r'[,，、]', value) if p.strip()]
     return []
+
+
+def _normalize_str_list(value, *, split_scalar: bool = False) -> list[str]:
+    """Normalize YAML scalar/inline-list/block-list into a deduplicated list[str]."""
+    raw_items: list[str] = []
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, str):
+                text = str(item).strip()
+                if text:
+                    raw_items.append(text)
+    elif isinstance(value, _QuotedStr):
+        text = str(value).strip()
+        if text:
+            raw_items.append(text)
+    elif isinstance(value, str):
+        text = value.strip()
+        if text:
+            if split_scalar:
+                raw_items.extend(p.strip() for p in re.split(r'[,，、]', text) if p.strip())
+            else:
+                raw_items.append(text)
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        key = item.casefold()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(item)
+    return deduped
+
+
+def _merge_str_lists(*groups: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        for item in group or ():
+            if not isinstance(item, str):
+                continue
+            cleaned = item.strip()
+            if not cleaned:
+                continue
+            key = cleaned.casefold()
+            if key not in seen:
+                seen.add(key)
+                out.append(cleaned)
+    return out
+
+
+def _phrase_matches_query(phrase: str, query: str) -> bool:
+    """Deterministic phrase match with ASCII word-boundary protection against false positives."""
+    p = str(phrase or '').strip()
+    q = str(query or '').strip()
+    if len(p) < 2 or not q:
+        return False
+    prefix = r'(?<![A-Za-z0-9_])' if p[0].isascii() and (p[0].isalnum() or p[0] == '_') else ''
+    suffix = r'(?![A-Za-z0-9_])' if p[-1].isascii() and (p[-1].isalnum() or p[-1] == '_') else ''
+    if prefix or suffix:
+        return bool(re.search(prefix + re.escape(p) + suffix, q, re.IGNORECASE))
+    return p.casefold() in q.casefold()
 
 
 def _infer_kind(relative: str, declared: str | None) -> str:
@@ -354,6 +512,9 @@ class KnowledgeEntities:
             entry.setdefault('phases', [])
             entry.setdefault('supersedes', [])
             entry.setdefault('related', [])
+            entry.setdefault('triggers', [])
+            entry.setdefault('applies_when', [])
+            entry.setdefault('not_when', [])
             entry.setdefault('canonical_state', None)
             entry.setdefault('superseded_by', None)
             # Mark any manual related edges as owner_confirmed
@@ -413,6 +574,11 @@ class KnowledgeEntities:
             elif not isinstance(raw_related, list):
                 raw_related = []
 
+            is_knowledge_doc = rel.startswith('03_知识/')
+            doc_triggers = _normalize_str_list(_pick(fm, 'triggers', '触发词', '触发条件'), split_scalar=True) if is_knowledge_doc else []
+            doc_applies_when = _normalize_str_list(_pick(fm, 'applies_when', '适用条件', '适用场景'), split_scalar=False) if is_knowledge_doc else []
+            doc_not_when = _normalize_str_list(_pick(fm, 'not_when', '不适用条件', '排除条件', '不适用场景'), split_scalar=False) if is_knowledge_doc else []
+
             wikilinks = re.findall(r'(?<!!)\[\[([^\]\n]+)\]\]', body)
             doc = {
                 'path': rel,
@@ -429,6 +595,9 @@ class KnowledgeEntities:
                 'decl_ename': str(decl_ename).strip() if decl_ename else None,
                 'decl_kind': str(decl_kind).strip() if decl_kind else None,
                 'decl_aliases': decl_aliases,
+                'triggers': doc_triggers,
+                'applies_when': doc_applies_when,
+                'not_when': doc_not_when,
                 'entity_id': None,
             }
             parsed_docs[rel] = doc
@@ -470,6 +639,9 @@ class KnowledgeEntities:
                         'supersedes': [],
                         'superseded_by': None,
                         'related': [],
+                        'triggers': [],
+                        'applies_when': [],
+                        'not_when': [],
                         '_manual': False,
                         '_source': rel,
                     }
@@ -498,6 +670,12 @@ class KnowledgeEntities:
                 if doc['supersedes']:
                     merged_sup = list(dict.fromkeys([*target_entity.get('supersedes', []), *doc['supersedes']]))
                     target_entity['supersedes'] = merged_sup
+                if doc['triggers']:
+                    target_entity['triggers'] = _merge_str_lists(target_entity.get('triggers', []), doc['triggers'])
+                if doc['applies_when']:
+                    target_entity['applies_when'] = _merge_str_lists(target_entity.get('applies_when', []), doc['applies_when'])
+                if doc['not_when']:
+                    target_entity['not_when'] = _merge_str_lists(target_entity.get('not_when', []), doc['not_when'])
 
         # Helper to resolve a target string (path or entity name/alias or unique stem)
         # Returns (display_name, existing_md_path_or_None, group_name_or_None)
@@ -631,6 +809,9 @@ class KnowledgeEntities:
                 'supersedes': doc['supersedes'],
                 'superseded_by': sup_by_obj,
                 'related': merged_doc_edges,
+                'triggers': list(doc['triggers']),
+                'applies_when': list(doc['applies_when']),
+                'not_when': list(doc['not_when']),
             }
 
             if doc['entity_id'] and doc['entity_id'] in by_id:
@@ -749,9 +930,87 @@ class KnowledgeEntities:
             'supersedes': [],
             'superseded_by': None,
             'related': [],
+            'triggers': [],
+            'applies_when': [],
+            'not_when': [],
         }
 
+    def evaluate_document_conditions(self, path: str | None, query: str | None = None) -> dict:
+        """Deterministically evaluate optional triggers/applies_when/not_when against query."""
+        norm = safe_formal_path(str(path or '')) or str(path or '').replace('\\', '/')
+        doc = self.documents.get(norm) or {}
+        triggers = list(doc.get('triggers') or [])
+        applies_when = list(doc.get('applies_when') or [])
+        not_when = list(doc.get('not_when') or [])
+        q = str(query or '').strip()
+        matched_triggers = [t for t in triggers if q and _phrase_matches_query(t, q)]
+        matched_applies_when = [c for c in applies_when if q and _phrase_matches_query(c, q)]
+        matched_not_when = [c for c in not_when if q and _phrase_matches_query(c, q)]
+        excluded = bool(matched_not_when)
+        if excluded:
+            status = 'excluded_by_not_when'
+        elif matched_applies_when:
+            status = 'applicable'
+        elif matched_triggers:
+            status = 'triggered'
+        elif triggers or applies_when or not_when:
+            status = 'unmatched'
+        else:
+            status = 'unconditional'
+        return {
+            'triggers': triggers,
+            'applies_when': applies_when,
+            'not_when': not_when,
+            'matched_triggers': matched_triggers,
+            'matched_applies_when': matched_applies_when,
+            'matched_not_when': matched_not_when,
+            'excluded_by_not_when': excluded,
+            'status': status,
+        }
+
+    def _evaluate_triggers(self, query: str | None) -> tuple[list[str], list[dict], list[dict]]:
+        q = str(query or '').strip()
+        if not q:
+            return [], [], []
+        triggered_paths: list[str] = []
+        triggered_docs: list[dict] = []
+        suppressed_triggers: list[dict] = []
+        for rel in sorted(self.documents.keys()):
+            if not rel.startswith('03_知识/'):
+                continue
+            doc = self.documents[rel]
+            if doc.get('superseded_by'):
+                continue
+            if not doc.get('triggers'):
+                continue
+            cond = self.evaluate_document_conditions(rel, q)
+            if not cond['matched_triggers']:
+                continue
+            if cond['excluded_by_not_when']:
+                suppressed_triggers.append({
+                    'path': rel,
+                    'title': doc['title'],
+                    'matched_triggers': cond['matched_triggers'],
+                    'applies_when': cond['applies_when'],
+                    'not_when': cond['not_when'],
+                    'matched_not_when': cond['matched_not_when'],
+                    'excluded_by_not_when': True,
+                })
+                continue
+            triggered_paths.append(rel)
+            triggered_docs.append({
+                'path': rel,
+                'title': doc['title'],
+                'matched_triggers': cond['matched_triggers'],
+                'applies_when': cond['applies_when'],
+                'matched_applies_when': cond['matched_applies_when'],
+                'not_when': cond['not_when'],
+                'excluded_by_not_when': False,
+            })
+        return triggered_paths, triggered_docs, suppressed_triggers
+
     def expand_routing(self, *, project: str | None = None, query: str | None = None) -> dict:
+        triggered_paths, triggered_docs, suppressed_triggers = self._evaluate_triggers(query)
         entity = (self.resolve(name=project) if project else None) or (self.mentioned(query) if query else None)
         if not entity:
             return {
@@ -759,6 +1018,9 @@ class KnowledgeEntities:
                 'expanded_aliases': [],
                 'expanded_paths': [],
                 'one_hop_paths': [],
+                'triggered_paths': triggered_paths,
+                'triggered_docs': triggered_docs,
+                'suppressed_triggers': suppressed_triggers,
             }
         aliases = list(dict.fromkeys([entity['name'], *entity.get('aliases', [])]))
         paths = list(dict.fromkeys(p for p in entity.get('paths', []) if p))
@@ -779,6 +1041,9 @@ class KnowledgeEntities:
             'expanded_aliases': aliases,
             'expanded_paths': paths,
             'one_hop_paths': one_hop,
+            'triggered_paths': triggered_paths,
+            'triggered_docs': triggered_docs,
+            'suppressed_triggers': suppressed_triggers,
         }
 
     def public(self, row):
@@ -801,6 +1066,9 @@ class KnowledgeEntities:
             'superseded_by': copy.deepcopy(row.get('superseded_by')),
             'supersedes': list(row.get('supersedes', [])),
             'related': copy.deepcopy(row.get('related', [])),
+            'triggers': list(row.get('triggers', [])),
+            'applies_when': list(row.get('applies_when', [])),
+            'not_when': list(row.get('not_when', [])),
         }
 
     def detail(self, name):

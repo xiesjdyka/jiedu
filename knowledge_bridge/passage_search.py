@@ -159,7 +159,7 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
     if entities is None:
         from .knowledge_entities import KnowledgeEntities
         entities=KnowledgeEntities(context)
-    routing=entities.expand_routing(project=project,query=query) if scope=='formal' else {'matched_entity':None,'expanded_aliases':[],'expanded_paths':[],'one_hop_paths':[]}
+    routing=entities.expand_routing(project=project,query=query) if scope=='formal' else {'matched_entity':None,'expanded_aliases':[],'expanded_paths':[],'one_hop_paths':[],'triggered_paths':[],'triggered_docs':[],'suppressed_triggers':[]}
     project_entity=entities.resolve(name=project) if project and scope=='formal' else None
     prefixes=project_prefixes(project,project_entity,routing) if scope=='formal' else ()
     base_qt=terms(query)
@@ -170,10 +170,25 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
                 if t not in base_qt and t not in alias_qt:alias_qt.append(t)
     qt=list(dict.fromkeys(base_qt+alias_qt))
     one_hop_paths=list(routing.get('one_hop_paths') or []) if scope=='formal' else []
+    triggered_by_path={item['path']:item for item in (routing.get('triggered_docs') or []) if item.get('path')} if scope=='formal' else {}
+    def _in_one_hop(rel_path:str)->bool:
+        return bool(one_hop_paths and any(rel_path==p or rel_path.startswith(p.rstrip('/')+'/') for p in one_hop_paths))
+    resolved_root=context.root.resolve()
+    scan_files=list(files)
+    if scope=='formal' and (triggered_by_path or one_hop_paths):
+        def _priority_key(item_path):
+            try:
+                rel_p=item_path.resolve().relative_to(resolved_root).as_posix()
+            except (OSError,ValueError):
+                return 2
+            if rel_p in triggered_by_path:return 0
+            if _in_one_hop(rel_p):return 1
+            return 2
+        scan_files.sort(key=_priority_key)
     documents=[];skipped=Counter();bytes_read=0;file_count=0;rows=[];source_passages={}
-    for path in files:
+    for path in scan_files:
         try:
-            relative=path.resolve().relative_to(context.root.resolve()).as_posix()
+            relative=path.resolve().relative_to(resolved_root).as_posix()
             first=relative.split('/')[0]
             if path.is_symlink():continue
             if scope=='workspace':
@@ -195,8 +210,29 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
             has_messages=any(item.get('message_id') for item in parsed)
             kind='derived_document' if meta.get('jiedu_derived')=='true' else 'raw_chat' if scope=='evidence' and has_messages else 'source_document' if scope in {'evidence','workspace'} else 'vault_document'
             if source_type and source_type not in {kind,'formal_core' if relative.startswith('00_系统/') else kind}:continue
-            doc_terms=set();seen=set();doc_rows=[];previous_char=0;previous_byte=0
+            doc_terms=set();seen=set();fallback_seen=set();doc_rows=[];fallback_candidates=[];previous_char=0;previous_byte=0
             digest=hashlib.sha256(raw).hexdigest() if not partial else None
+            doc_cond=entities.evaluate_document_conditions(relative,query) if scope=='formal' else None
+            has_conditions=bool(doc_cond and (doc_cond['triggers'] or doc_cond['applies_when'] or doc_cond['not_when']))
+            excluded_by_not_when=bool(doc_cond and doc_cond['excluded_by_not_when'])
+            is_one_hop=(scope=='formal') and _in_one_hop(relative)
+            trigger_info=triggered_by_path.get(relative) if scope=='formal' else None
+            trigger_active=bool(trigger_info and not excluded_by_not_when)
+            cond_fields=({'triggers':doc_cond['triggers'],'applies_when':doc_cond['applies_when'],'not_when':doc_cond['not_when'],
+                          'condition_match':{'status':doc_cond['status'],'matched_triggers':doc_cond['matched_triggers'],
+                                             'matched_applies_when':doc_cond['matched_applies_when'],
+                                             'matched_not_when':doc_cond['matched_not_when'],
+                                             'excluded_by_not_when':excluded_by_not_when}}
+                         if has_conditions else {})
+            def _build_row(p_item,present_terms,folded_body,vec_rank,b_start,b_end):
+                sec=p_item['section_title']
+                declared_role=meta.get('document_role','');known_roles={'current_snapshot','historical_record','dated_review','source','evidence','stable_definition'}
+                role=declared_role if declared_role in known_roles else 'source' if scope in {'evidence','workspace'} else declared_role
+                old=role in {'history','historical_record','dated_review'} or bool(meta.get('superseded_by')) or bool(re.search('历史|旧方案|此前|已被.*取代|暂停点',sec))
+                temporal='current_authoritative' if role=='current_snapshot' and not meta.get('valid_until') and not meta.get('superseded_by') else 'historical_explicit' if old else 'source_record' if role in {'source','evidence'} else 'unspecified'
+                dates=re.findall(r'20\d{2}-\d{2}-\d{2}',sec)
+                vector_hit=vector_hits[vec_rank-1] if vec_rank else {}
+                return {**p_item,'role':p_item.get('message_role'),'source_path':relative,'document_title':path.stem,'title':path.stem,'scope':scope,'project':meta.get('project') or (Path(relative).parts[1] if relative.startswith('02_项目/') else None),'source_type':kind,'version':version,'source_version':vector_hit.get('source_version') or digest,'session_id':vector_hit.get('session_id'),'sha256':digest,'chunk_id':f'p1-{version}-{b_start}','position':{'byte_start':b_start,'byte_end':b_end,'line_start':p_item['line_start'],'line_end':p_item['line_end']},'document_date':meta.get('updated') or meta.get('date'),'section_dates':dates,'document_role':role or None,'validity':{k:meta.get(k) for k in ('valid_from','valid_until','superseded_by','supersedes','source_version') if meta.get(k)},'temporal_status':temporal,'source':{k:v for k,v in meta.items() if k.startswith('source_')},'verification':'ocr_unverified' if kind=='derived_document' and ('OCR' in text[:begin+1500] or 'ocr' in text[:begin+1500]) else 'unconfirmed_inbox' if scope=='inbox' else 'raw_evidence' if scope in {'evidence','workspace'} else 'source_statement',**cond_fields,'_present':present_terms,'_folded':folded_body,'_vector_rank':vec_rank,'_one_hop':is_one_hop,'_trigger_active':trigger_active,'_matched_triggers':list(trigger_info.get('matched_triggers') or []) if trigger_active else [],'_matched_applies_when':list(doc_cond['matched_applies_when']) if doc_cond else [],'_excluded_by_not_when':excluded_by_not_when}
             for p in parsed:
                 body=p['text'];folded=body.casefold();section=p['section_title'];searchable=folded+' '+section.casefold()
                 present=[t for t in qt if t in searchable]
@@ -205,18 +241,22 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
                 # Match those current-source parts, but return/read the whole unit.
                 match_texts=[re.sub(r'\s+','',part).casefold() for part in p.get('_match_texts',[body])]
                 vector_rank=next((i+1 for i,v in enumerate(vector_hits) if v.get('source_path')==relative and any(part and part in re.sub(r'\s+','',v.get('content','')).casefold() for part in match_texts)),None)
-                if (not present and not vector_rank) or normalized in seen:continue
+                if not present and not vector_rank:
+                    if (is_one_hop or trigger_active) and not excluded_by_not_when and not (vector_hits and requested_mode=='vector') and normalized not in fallback_seen and len(fallback_candidates)<2:
+                        fallback_seen.add(normalized)
+                        fallback_candidates.append((p,folded))
+                    continue
+                if normalized in seen:continue
                 if vector_hits and requested_mode=='vector' and not vector_rank:continue
                 seen.add(normalized);doc_terms.update(present)
                 byte_start=previous_byte+len(text[previous_char:p['start']].encode('utf-8'));byte_end=byte_start+len(text[p['start']:p['end']].encode('utf-8'))
                 previous_char=p['start'];previous_byte=byte_start
-                declared_role=meta.get('document_role','');known_roles={'current_snapshot','historical_record','dated_review','source','evidence','stable_definition'}
-                role=declared_role if declared_role in known_roles else 'source' if scope in {'evidence','workspace'} else declared_role
-                old=role in {'history','historical_record','dated_review'} or bool(meta.get('superseded_by')) or bool(re.search('历史|旧方案|此前|已被.*取代|暂停点',section))
-                temporal='current_authoritative' if role=='current_snapshot' and not meta.get('valid_until') and not meta.get('superseded_by') else 'historical_explicit' if old else 'source_record' if role in {'source','evidence'} else 'unspecified'
-                dates=re.findall(r'20\d{2}-\d{2}-\d{2}',section)
-                vector_hit=vector_hits[vector_rank-1] if vector_rank else {}
-                doc_rows.append({**p,'role':p.get('message_role'),'source_path':relative,'document_title':path.stem,'title':path.stem,'scope':scope,'project':meta.get('project') or (Path(relative).parts[1] if relative.startswith('02_项目/') else None),'source_type':kind,'version':version,'source_version':vector_hit.get('source_version') or digest,'session_id':vector_hit.get('session_id'),'sha256':digest,'chunk_id':f'p1-{version}-{byte_start}','position':{'byte_start':byte_start,'byte_end':byte_end,'line_start':p['line_start'],'line_end':p['line_end']},'document_date':meta.get('updated') or meta.get('date'),'section_dates':dates,'document_role':role or None,'validity':{k:meta.get(k) for k in ('valid_from','valid_until','superseded_by','supersedes','source_version') if meta.get(k)},'temporal_status':temporal,'source':{k:v for k,v in meta.items() if k.startswith('source_')},'verification':'ocr_unverified' if kind=='derived_document' and ('OCR' in text[:begin+1500] or 'ocr' in text[:begin+1500]) else 'unconfirmed_inbox' if scope=='inbox' else 'raw_evidence' if scope in {'evidence','workspace'} else 'source_statement','_present':present,'_folded':folded,'_vector_rank':vector_rank})
+                doc_rows.append(_build_row(p,present,folded,vector_rank,byte_start,byte_end))
+            if not doc_rows and fallback_candidates:
+                for p,folded in fallback_candidates:
+                    byte_start=len(text[:p['start']].encode('utf-8'))
+                    byte_end=byte_start+len(text[p['start']:p['end']].encode('utf-8'))
+                    doc_rows.append(_build_row(p,[],folded,None,byte_start,byte_end))
             documents.append(doc_terms);rows.extend(doc_rows)
         except (OSError,ValueError,UnicodeError):skipped['unreadable_or_encoding']+=1
     df=Counter(t for r in rows for t in set(r['_present']));n=max(1,len(rows));project_names={r['project'] for r in rows if r.get('project')}
@@ -231,11 +271,9 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
     historic=bool(re.search(r'以前|当时|旧方案|历史方案|历史决定|最初|早期|20\d{2}-\d{2}-\d{2}',query))
     current_intent=bool(re.search('现在|目前|最新|当前',query)) and not historic
     alias_set=set(alias_qt)
-    def _in_one_hop(rel_path:str)->bool:
-        return bool(one_hop_paths and any(rel_path==p or rel_path.startswith(p.rstrip('/')+'/') for p in one_hop_paths))
-    rows=[r for r in rows if (not named or not r.get('project') or r['project'] in named or _in_one_hop(r['source_path']))
+    rows=[r for r in rows if (not named or not r.get('project') or r['project'] in named or _in_one_hop(r['source_path']) or r.get('_trigger_active'))
           and (r['_vector_rank'] or (project_only and r.get('project') in named) or
-               _in_one_hop(r['source_path']) or
+               _in_one_hop(r['source_path']) or r.get('_trigger_active') or
                any(t in r['_folded'] and (t in alias_set or not any(t in p for p in named)) for t in r['_present']))]
     for r in rows:
         matched=r['_present'];body=r['_folded'];section=r['section_title'].casefold()
@@ -243,6 +281,14 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
         score/=1+max(0,len(body)-300)/1800
         if query.casefold() in body:score+=8
         if named and r.get('project') not in named:score*=.2
+        if r.get('_trigger_active'):
+            score+=1.2+0.3*min(len(r.get('_matched_triggers') or []),4)+(0.8 if r.get('_matched_applies_when') else 0.0)
+        elif not matched and r.get('_one_hop') and not r.get('_excluded_by_not_when'):
+            score=max(score,0.45)
+        if not r.get('_trigger_active') and r.get('_matched_applies_when') and not r.get('_excluded_by_not_when'):
+            score*=1.15
+        if r.get('_excluded_by_not_when'):
+            score*=.25
         if r['temporal_status']=='current_authoritative':score*=.72 if historic else 1.65
         elif r['temporal_status']=='historical_explicit':score*=1.35 if historic else .48
         if historic and any(d in query for d in r['section_dates']):score*=1.4
@@ -252,7 +298,7 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
         # we actually return so a short adjacent boilerplate message cannot
         # outrank an exact current decision merely because its neighbor matched.
         r['_lexical_score']=score
-        if r['_vector_rank']:score+=100/(20+r['_vector_rank'])
+        if r['_vector_rank']:score+=(100/(20+r['_vector_rank']))*(.25 if r.get('_excluded_by_not_when') else 1.0)
         r['score']=round(score,6);r['match_count']=r['score'];r['matched_terms']=matched[:20]
     if requested_mode=='hybrid' and any(r['_vector_rank'] for r in rows):
         # Fuse ranks, not incomparable raw lexical scores and semantic ranks.
@@ -260,9 +306,11 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
         lexical=sorted((r for r in rows if r['_lexical_score']>0),key=lambda r:-r['_lexical_score'])
         for rank,r in enumerate(lexical,1):r['_lexical_rank']=rank
         for r in rows:
-            r['score']=round(sum(1/(60+rank) for rank in (r.get('_lexical_rank'),r['_vector_rank']) if rank),8)
+            fused=sum(1/(60+rank) for rank in (r.get('_lexical_rank'),r['_vector_rank']) if rank)
+            if r.get('_excluded_by_not_when'):fused*=.25
+            r['score']=round(fused,8)
             r['match_count']=r['score']
-    rows.sort(key=lambda r:(bool(current_intent and r['temporal_status']=='historical_explicit'),-r['score'],r['source_path'],r['start']))
+    rows.sort(key=lambda r:(bool(current_intent and r['temporal_status']=='historical_explicit'),bool(r.get('_excluded_by_not_when')),-r['score'],r['source_path'],r['start']))
     # Candidate computation and returned body are separately bounded.
     candidates=rows[:max(limit,min(200,candidate_budget))];selected=[];selected_rows=[];seen={};per_file=Counter();used=0
     for r in candidates:

@@ -428,6 +428,42 @@ class ImportTimePathsGuardTests(unittest.TestCase):
             workspace.switch_runtime_workspace(ws_a)
             self.assertEqual(before_len, len(events))
 
+    def test_runtime_workspace_override_restores_pointers_when_entry_hook_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_a = workspace.initialize_workspace(root / "ws-a")
+            ws_b = workspace.initialize_workspace(root / "ws-b")
+            local_a = root / "local-a"
+            local_b = root / "local-b"
+            local_a.mkdir()
+            local_b.mkdir()
+
+            workspace.switch_runtime_workspace(ws_a, local_data=local_a, notify=False)
+            seen: list[tuple[str | None, str | None, int]] = []
+            body_entered = False
+
+            def _flaky_hook(prev, cur, gen):
+                seen.append((prev.workspace_id if prev else None, cur.workspace_id if cur else None, gen))
+                if cur == ws_b:
+                    raise RuntimeError("synthetic entry hook failure")
+
+            unregister = workspace.on_workspace_switch(_flaky_hook)
+            try:
+                with self.assertRaisesRegex(RuntimeError, "synthetic entry hook failure"):
+                    with workspace.runtime_workspace_override(ws_b, local_data=local_b, notify=True):
+                        body_entered = True
+            finally:
+                unregister()
+
+            self.assertFalse(body_entered)
+            self.assertEqual(ws_a, workspace.runtime_workspace())
+            self.assertEqual(ws_a, workspace.active_workspace())
+            self.assertEqual(local_a.resolve(), workspace.LOCAL_DATA_ROOT)
+            self.assertEqual(
+                [(ws_a.workspace_id, ws_b.workspace_id, 2), (ws_b.workspace_id, ws_a.workspace_id, 3)],
+                seen,
+            )
+
     def test_function_local_from_workspace_import_local_data_root_is_dynamic_under_pep562(self):
         from knowledge_bridge import web
 

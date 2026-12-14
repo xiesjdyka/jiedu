@@ -322,10 +322,10 @@ def runtime_workspace_override(
         _runtime_generation += 1
         generation = _runtime_generation
         hooks = list(_switch_hooks)
-    if notify:
-        for hook in hooks:
-            hook(prev_ws, context, generation)
     try:
+        if notify:
+            for hook in hooks:
+                hook(prev_ws, context, generation)
         yield context
     finally:
         with _runtime_lock:
