@@ -26,7 +26,14 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 
 from fastapi.staticfiles import StaticFiles
 
-from .core import ROOT, overview, state, search, search_detailed, message_context, get_document, all_rows, MAP_PATH, build_map, graph
+from ._lazy_paths import lazy_paths
+
+from . import core as _core
+
+from .core import ROOT, overview, state, search, search_detailed, message_context, get_document, all_rows, build_map, graph
+
+_paths = lazy_paths(globals(), {"MAP_PATH": lambda _g: _core.MAP_PATH})
+__getattr__, __dir__ = _paths.module_getattr, _paths.module_dir
 
 from .workspace import active_workspace, local_path, workspace_runtime_status
 

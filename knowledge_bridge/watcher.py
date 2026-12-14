@@ -2,8 +2,13 @@ import logging,os,threading,time
 from pathlib import Path
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
-from .core import VAULT, is_allowed, rel, recover_index_writer, sync
+from . import core as _core
+from ._lazy_paths import lazy_paths
+from .core import is_allowed, rel, recover_index_writer, sync
 from .workspace import active_workspace
+
+_paths = lazy_paths(globals(), {"VAULT": lambda _g: _core.VAULT})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
 
 INTERNAL_ROOTS={'.jiedu','.knowledge-bridge','.obsidian','.git','node_modules','__pycache__'}
 SCOPE_QUIET_SECONDS=5.0
@@ -15,7 +20,7 @@ def _normalized(path):
     elif value.startswith('\\\\?\\'):value=value[4:]
     return Path(value)
 
-def _relative(path):return _normalized(path).relative_to(_normalized(VAULT))
+def _relative(path):return _normalized(path).relative_to(_normalized(_p("VAULT")))
 
 class Handler(FileSystemEventHandler):
     def __init__(self):
@@ -117,8 +122,9 @@ def run(stop_event=None):
     # Subscribe only to user-facing knowledge roots.  Watching the whole vault
     # also receives every LanceDB, audit and runtime write before Handler can
     # reject it, which can saturate one core during an incremental generation.
+    vault=Path(_p("VAULT"))
     for name in WATCH_ROOTS:
-        path=VAULT/name
+        path=vault/name
         if path.is_dir():observer.schedule(handler,str(path),recursive=True)
     observer.start()
     publish_process("watch",ready=True)

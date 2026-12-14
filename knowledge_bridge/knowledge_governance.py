@@ -9,10 +9,14 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import core as _core
+from ._lazy_paths import lazy_paths
 from .bridge_settings import load_settings, save_settings
-from .core import VAULT
 from .session_archive import list_archives
 from .workspace import active_workspace
+
+_paths = lazy_paths(globals(), {"VAULT": lambda _g: _core.VAULT})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
 
 
 _REFRESH_LOCK = threading.Lock()
@@ -42,7 +46,7 @@ def _save_cache(value: dict) -> None:
 
 
 def _project_names() -> list[str]:
-    root = VAULT / "02_项目"
+    root = Path(_p("VAULT")) / "02_项目"
     if not root.is_dir():
         return []
     return sorted({item.name for item in root.iterdir() if item.is_dir() and not item.name.startswith(".")})

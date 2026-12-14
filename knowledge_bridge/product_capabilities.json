@@ -70,7 +70,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/web.py",
-          "sha256": "c7bddf7d08c6cc386352f4a4f6d819480cf5f583be618ccfba0f11f115e55317",
+          "sha256": "aa9cb278b3d499ba68655e280d2572c0010c28aff86fedc688ac01edce388c66",
           "basis": "implementation_inspected"
         },
         {
@@ -85,7 +85,7 @@
         },
         {
           "path": "knowledge_bridge/core.py",
-          "sha256": "407071d21bfdc124f6f5011e9ca2f15c2f45a71be96bf4c75524cca5a2169ff0",
+          "sha256": "e74ad9a161ddf29651fdf800dbf98b58156ebb36088a81cfe4ea0095f6f2708e",
           "basis": "implementation_inspected"
         }
       ],
@@ -650,7 +650,7 @@
         },
         {
           "path": "knowledge_bridge/core.py",
-          "sha256": "407071d21bfdc124f6f5011e9ca2f15c2f45a71be96bf4c75524cca5a2169ff0",
+          "sha256": "e74ad9a161ddf29651fdf800dbf98b58156ebb36088a81cfe4ea0095f6f2708e",
           "basis": "implementation_inspected"
         },
         {
@@ -1367,12 +1367,12 @@
       "evidence": [
         {
           "path": "knowledge_bridge/web.py",
-          "sha256": "c7bddf7d08c6cc386352f4a4f6d819480cf5f583be618ccfba0f11f115e55317",
+          "sha256": "aa9cb278b3d499ba68655e280d2572c0010c28aff86fedc688ac01edce388c66",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/core.py",
-          "sha256": "407071d21bfdc124f6f5011e9ca2f15c2f45a71be96bf4c75524cca5a2169ff0",
+          "sha256": "e74ad9a161ddf29651fdf800dbf98b58156ebb36088a81cfe4ea0095f6f2708e",
           "basis": "implementation_inspected"
         }
       ],

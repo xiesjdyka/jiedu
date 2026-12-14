@@ -1,8 +1,10 @@
-"""Static AST guard against import-time workspace/local path freezing + Batch 1 runtime tests.
+"""Static AST guard against import-time workspace/local path freezing + Batch 1-2 runtime tests.
 
-The allowlists below track ONLY the remaining unmigrated Batch 2-4 modules.
+The allowlists below track ONLY the remaining unmigrated Batch 3-4 modules.
 Batch 1 modules (workspace, _lazy_paths, bridge_settings, provider_config,
-claude_extension, local_ai, client_config) MUST stay 100% outside all allowlists.
+claude_extension, local_ai, client_config) and Batch 2 modules (core,
+session_manager, web, watcher, knowledge_governance) MUST stay 100% outside
+all allowlists.
 """
 from __future__ import annotations
 
@@ -16,14 +18,20 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
+
 from knowledge_bridge import (
     _lazy_paths,
     bridge_settings,
     claude_extension,
     client_config,
     core,
+    knowledge_governance,
     local_ai,
     provider_config,
+    session_manager,
+    watcher,
+    web,
     workspace,
 )
 
@@ -39,7 +47,7 @@ _PATH_SOURCE_FUNCS = frozenset({
 })
 _ENV_PATH_KEYS = frozenset({"KNOWLEDGE_BRIDGE_LOCAL_DATA", "KNOWLEDGE_BRIDGE_VAULT"})
 
-# Migrated dynamic exports: NEVER allowed as top-level `from .x import CONST` anywhere.
+# Migrated dynamic exports: NEVER allowed as top-level `from .x import CONST` outside shrinking Batch 3-4 allowlist.
 _MIGRATED_DYNAMIC_EXPORTS: dict[str, frozenset[str]] = {
     "workspace": frozenset({"LOCAL_DATA_ROOT"}),
     "bridge_settings": frozenset({"SETTINGS_PATH"}),
@@ -47,6 +55,14 @@ _MIGRATED_DYNAMIC_EXPORTS: dict[str, frozenset[str]] = {
     "claude_extension": frozenset({"BUNDLE"}),
     "local_ai": frozenset({"STATE_PATH"}),
     "client_config": frozenset({"DATA", "BACKUPS", "AUDIT", "PENDING", "VAULT"}),
+    "core": frozenset({
+        "_WORKSPACE", "VAULT", "DB_PATH", "STATE_PATH",
+        "ACTIVE_INDEX_PATH", "GENERATION_ROOT", "MAP_PATH",
+    }),
+    "session_manager": frozenset({"_WORKSPACE", "SESSION_ROOT", "SESSIONS_PATH", "ARCHIVE_ROOT"}),
+    "web": frozenset({"MAP_PATH"}),
+    "watcher": frozenset({"VAULT"}),
+    "knowledge_governance": frozenset({"VAULT"}),
 }
 
 _BATCH1_MODULES = frozenset({
@@ -59,11 +75,16 @@ _BATCH1_MODULES = frozenset({
     "client_config",
 })
 
-# Shrinking allowlists for unmigrated Batch 2-4 modules (zero Batch 1 modules permitted).
+_BATCH2_MODULES = frozenset({
+    "core",
+    "session_manager",
+    "web",
+    "watcher",
+    "knowledge_governance",
+})
+
+# Shrinking allowlists for unmigrated Batch 3-4 modules (zero Batch 1-2 modules permitted).
 _ALLOW_TOP_LEVEL_PATH_CONSTANTS: dict[str, set[str]] = {
-    # Batch 2 (root providers)
-    "core": {"ACTIVE_INDEX_PATH", "DB_PATH", "GENERATION_ROOT", "MAP_PATH", "STATE_PATH", "VAULT", "_WORKSPACE"},
-    "session_manager": {"ARCHIVE_ROOT", "SESSIONS_PATH", "SESSION_ROOT", "_WORKSPACE"},
     # Batch 3 (evidence / session chain)
     "session_archive": {"ATTACHMENT_MANIFEST", "CANONICAL_ROOT", "DISPLAY_CACHE"},
     "manual_extraction": {"PACKAGES", "RESULTS", "STATE", "STORE"},
@@ -86,10 +107,6 @@ _ALLOW_TOP_LEVEL_PATH_CONSTANTS: dict[str, set[str]] = {
 }
 
 _ALLOW_TOP_LEVEL_FROZEN_IMPORTS: dict[str, set[str]] = {
-    # Batch 2
-    "web": {"MAP_PATH"},
-    "watcher": {"VAULT"},
-    "knowledge_governance": {"VAULT"},
     # Batch 3
     "session_archive": {"ARCHIVE_ROOT", "SESSIONS_PATH", "VAULT"},
     "manual_extraction": {"ARCHIVE_ROOT", "SESSIONS_PATH"},
@@ -104,22 +121,6 @@ _ALLOW_TOP_LEVEL_FROZEN_IMPORTS: dict[str, set[str]] = {
 }
 
 _ALLOW_DEFAULT_ARG_BINDINGS: dict[str, set[tuple[str, str]]] = {
-    # Batch 2
-    "session_manager": {
-        ("_archive_path", "ARCHIVE_ROOT"),
-        ("_load", "SESSIONS_PATH"),
-        ("_save", "SESSIONS_PATH"),
-        ("list_sessions", "SESSIONS_PATH"),
-        ("record_bootstrap", "SESSIONS_PATH"),
-        ("refresh_memory_context", "SESSIONS_PATH"),
-        ("session_append", "ARCHIVE_ROOT"),
-        ("session_append", "SESSIONS_PATH"),
-        ("session_end", "SESSIONS_PATH"),
-        ("session_start", "ARCHIVE_ROOT"),
-        ("session_start", "SESSIONS_PATH"),
-        ("session_status", "SESSIONS_PATH"),
-        ("update_session_metadata", "SESSIONS_PATH"),
-    },
     # Batch 3
     "manual_extraction": {
         ("_load", "STATE"),
@@ -278,27 +279,28 @@ class ImportTimePathsGuardTests(unittest.TestCase):
     def tearDown(self) -> None:
         workspace._reset_runtime_for_tests(clear_hooks=False)
 
-    def test_ast_guard_matches_shrinking_allowlist_and_excludes_batch1(self):
-        # Verify Batch 1 modules are completely removed from all allowlists.
-        self.assertTrue(_BATCH1_MODULES.isdisjoint(_ALLOW_TOP_LEVEL_PATH_CONSTANTS.keys()))
-        self.assertTrue(_BATCH1_MODULES.isdisjoint(_ALLOW_TOP_LEVEL_FROZEN_IMPORTS.keys()))
-        self.assertTrue(_BATCH1_MODULES.isdisjoint(_ALLOW_DEFAULT_ARG_BINDINGS.keys()))
+    def test_ast_guard_matches_shrinking_allowlist_and_excludes_batch1_and_batch2(self):
+        # Verify Batch 1 and Batch 2 modules are completely removed from all allowlists.
+        migrated = _BATCH1_MODULES | _BATCH2_MODULES
+        self.assertTrue(migrated.isdisjoint(_ALLOW_TOP_LEVEL_PATH_CONSTANTS.keys()))
+        self.assertTrue(migrated.isdisjoint(_ALLOW_TOP_LEVEL_FROZEN_IMPORTS.keys()))
+        self.assertTrue(migrated.isdisjoint(_ALLOW_DEFAULT_ARG_BINDINGS.keys()))
 
         constants, frozen, defaults = _scan_package_import_time_paths(_PKG_ROOT)
         self.assertEqual(
             _ALLOW_TOP_LEVEL_PATH_CONSTANTS,
             constants,
-            "Import-time top-level path constants drifted from Batch 2-4 allowlist",
+            "Import-time top-level path constants drifted from Batch 3-4 allowlist",
         )
         self.assertEqual(
             _ALLOW_TOP_LEVEL_FROZEN_IMPORTS,
             frozen,
-            "Top-level frozen path imports drifted from Batch 2-4 allowlist",
+            "Top-level frozen path imports drifted from Batch 3-4 allowlist",
         )
         self.assertEqual(
             _ALLOW_DEFAULT_ARG_BINDINGS,
             defaults,
-            "Default-argument path bindings drifted from Batch 2-4 allowlist",
+            "Default-argument path bindings drifted from Batch 3-4 allowlist",
         )
 
     def test_ast_guard_self_check_catches_newly_introduced_freezing(self):
@@ -587,6 +589,280 @@ class ImportTimePathsGuardTests(unittest.TestCase):
                     self.assertEqual(alt_vault_2, client_config.VAULT)
                     self.assertEqual(alt_vault_1, core.VAULT)
                 self.assertEqual(alt_vault_1, client_config.VAULT)
+
+    def test_batch2_core_dynamic_paths_dual_patch_hot_path_snapshot_and_switch_hook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_a = workspace.initialize_workspace(root / "ws-a")
+            ws_b = workspace.initialize_workspace(root / "ws-b")
+            local_dir = root / "local-data"
+            local_dir.mkdir()
+            (local_dir / "knowledge-base.json").write_text(
+                json.dumps({"vault_path": str(ws_a.root)}), encoding="utf-8"
+            )
+            (ws_a.knowledge / "alpha.md").write_text("# Alpha\n\nalpha content", encoding="utf-8")
+            (ws_a.knowledge / "alpha2.md").write_text("# Alpha2\n\nalpha2 content", encoding="utf-8")
+            (ws_b.knowledge / "beta.md").write_text("# Beta\n\nbeta content", encoding="utf-8")
+
+            # 1. Dynamic runtime pointer + Pitfall 1 ("loaded != configured"): writing
+            # knowledge-base.json while pinned to ws_a must NOT silently move core.VAULT.
+            with patch.dict(os.environ, {"KNOWLEDGE_BRIDGE_VAULT": "", "KNOWLEDGE_BRIDGE_LOCAL_DATA": str(local_dir)}):
+                workspace.switch_runtime_workspace(ws_a, local_data=local_dir, notify=True)
+                self.assertEqual(ws_a.root, core.VAULT)
+                self.assertEqual(ws_a.index_root("formal") / "lancedb", core.DB_PATH)
+                self.assertEqual(ws_a.index_root("formal") / "state.json", core.STATE_PATH)
+                self.assertEqual(ws_a.index_root("formal") / "active.json", core.ACTIVE_INDEX_PATH)
+                self.assertEqual(ws_a.index_root("formal") / "generations", core.GENERATION_ROOT)
+                self.assertEqual(ws_a.cache / "vector_map.json", core.MAP_PATH)
+                (local_dir / "knowledge-base.json").write_text(
+                    json.dumps({"vault_path": str(ws_b.root)}), encoding="utf-8"
+                )
+                self.assertEqual(ws_b.root.resolve(), workspace.configured_workspace_root())
+                self.assertEqual(ws_a.root, core.VAULT)
+
+            # 2. Dual-path patch compatibility: active_workspace patch cascades; single-constant patches win.
+            with patch.object(core, "active_workspace", return_value=ws_b):
+                self.assertEqual(ws_b.root, core.VAULT)
+                self.assertEqual(["03_知识/beta.md"], [core.rel(p) for p in core.scan_files()])
+            with patch.object(core, "VAULT", ws_b.root):
+                self.assertEqual(["03_知识/beta.md"], [core.rel(p) for p in core.scan_files()])
+                self.assertTrue(core.is_allowed(ws_b.knowledge / "beta.md"))
+                self.assertFalse(core.is_allowed(ws_a.knowledge / "alpha.md"))
+            custom_state = root / "custom-state.json"
+            with patch.object(core, "STATE_PATH", custom_state):
+                core.save_state({"files": {"03_知识/custom.md": {"hash": "abc", "chunks": 1}}, "last_sync": "now", "last_result": {}})
+                self.assertTrue(custom_state.is_file())
+                self.assertIn("03_知识/custom.md", core.state()["files"])
+
+            # 3. Hot path scan_files resolves active_workspace once across multiple files.
+            workspace._reset_runtime_for_tests(clear_hooks=False)
+            calls = {"n": 0}
+
+            def _counting_ws():
+                calls["n"] += 1
+                return ws_a
+
+            with patch.object(core, "active_workspace", side_effect=_counting_ws):
+                scanned = core.scan_files()
+            self.assertEqual(2, len(scanned))
+            self.assertEqual(1, calls["n"])
+
+            # 3b. On-demand lazy snapshot: patching only core.VAULT never touches active_workspace().
+            with patch.object(core, "VAULT", ws_b.root), \
+                 patch.object(core, "active_workspace", side_effect=AssertionError("must not read host workspace")):
+                self.assertEqual(["03_知识/beta.md"], [core.rel(p) for p in core.scan_files()])
+
+            # 4. Single-operation snapshot in rebuild_index prevents mid-operation switch tearing.
+            workspace.switch_runtime_workspace(ws_a, notify=True)
+            switched_mid_rebuild = {"done": False}
+
+            def _fake_embed_and_switch(texts, **_kw):
+                if not switched_mid_rebuild["done"]:
+                    switched_mid_rebuild["done"] = True
+                    workspace.switch_runtime_workspace(ws_b, notify=True)
+                return np.asarray([[float(i + 1), 0.0, 0.0, 1.0] for i, _ in enumerate(texts)], dtype="float32")
+
+            with patch.object(core, "embed", side_effect=_fake_embed_and_switch):
+                rebuilt = core.rebuild_index(operation="test_snapshot_isolation")
+            self.assertEqual("rebuilt", rebuilt["status"])
+            self.assertEqual(ws_b, workspace.active_workspace())
+            # Generation pointer and state MUST have been written strictly to ws_a, never torn into ws_b.
+            self.assertTrue((ws_a.index_root("formal") / "active.json").is_file())
+            self.assertFalse((ws_b.index_root("formal") / "active.json").exists())
+            desc_a = json.loads((ws_a.index_root("formal") / "active.json").read_text("utf-8"))
+            self.assertEqual(ws_a.workspace_id, desc_a["workspace_id"])
+
+            # 4b. Single-operation snapshot in _sync_locked prevents mid-operation switch tearing.
+            workspace.switch_runtime_workspace(ws_a, notify=True)
+            (ws_a.knowledge / "alpha3.md").write_text("# Alpha3\n\nalpha3 incremental content", encoding="utf-8")
+            switched_mid_sync = {"done": False}
+
+            def _fake_sync_embed(texts, **_kw):
+                if not switched_mid_sync["done"]:
+                    switched_mid_sync["done"] = True
+                    workspace.switch_runtime_workspace(ws_b, notify=True)
+                return np.asarray([[float(i + 1), 0.0, 0.0, 1.0] for i, _ in enumerate(texts)], dtype="float32")
+
+            with patch.object(core, "embed", side_effect=_fake_sync_embed):
+                synced = core._sync_locked(paths=["03_知识/alpha3.md"], operation="test_sync_snapshot")
+            self.assertEqual("incremental_synced", synced["status"])
+            self.assertEqual(ws_b, workspace.active_workspace())
+            self.assertTrue((ws_a.audit / "index-incremental.jsonl").is_file())
+            self.assertFalse((ws_b.audit / "index-incremental.jsonl").exists())
+            with workspace.runtime_workspace_override(ws_a):
+                self.assertIn("03_知识/alpha3.md", core.state()["files"])
+
+            # 4c. Single-operation snapshot in search_detailed keeps retrieval pinned to ws_a across embed().
+            workspace.switch_runtime_workspace(ws_a, notify=True)
+            switched_mid_search = {"done": False}
+
+            def _fake_search_embed(texts, **_kw):
+                if not switched_mid_search["done"]:
+                    switched_mid_search["done"] = True
+                    workspace.switch_runtime_workspace(ws_b, notify=True)
+                return np.asarray([[1.0, 0.0, 0.0, 1.0] for _ in texts], dtype="float32")
+
+            with patch.object(core, "embed", side_effect=_fake_search_embed):
+                detailed = core.search_detailed("alpha3", limit=5, include_context=False)
+            self.assertEqual(ws_b, workspace.active_workspace())
+            self.assertTrue(any(r["source_path"] == "03_知识/alpha3.md" for r in detailed["results"]))
+            self.assertFalse(any(r["source_path"] == "03_知识/beta.md" for r in detailed["results"]))
+
+            # 5. Switch hook clears _freshness_cache & _file_hash_cache idempotently without deadlock.
+            workspace.switch_runtime_workspace(ws_a, notify=True)
+            core.index_freshness(max_age_seconds=60.0)
+            self.assertIsNotNone(core._freshness_cache)
+            workspace.switch_runtime_workspace(ws_b, notify=True)
+            self.assertIsNone(core._freshness_cache)
+            self.assertEqual({}, core._file_hash_cache)
+            # Idempotent second switch with already-empty cache succeeds cleanly.
+            workspace.switch_runtime_workspace(ws_b, notify=True)
+            self.assertIsNone(core._freshness_cache)
+
+    def test_batch2_session_manager_dynamic_paths_and_none_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_a = workspace.initialize_workspace(root / "ws-a")
+            ws_b = workspace.initialize_workspace(root / "ws-b")
+
+            with workspace.runtime_workspace_override(ws_a):
+                self.assertEqual(ws_a.state, session_manager.SESSION_ROOT)
+                self.assertEqual(ws_a.sessions_state, session_manager.SESSIONS_PATH)
+                self.assertEqual(ws_a.raw_message_store, session_manager.ARCHIVE_ROOT)
+                session_manager.session_start("s-a", "codex", "codex", memory_mode="full", session_title="A1")
+                session_manager.session_append(
+                    "s-a", "m1", "user", "hello A", "2026-12-14T10:00:00Z", materialize_archive=False
+                )
+                session_manager.update_session_metadata("s-a", session_title="A2")
+                session_manager.record_bootstrap("s-a", version="v1")
+                session_manager.refresh_memory_context("s-a", supports_push=True)
+                ended = session_manager.session_end("s-a")
+                self.assertEqual("A2", ended["session_title"])
+                self.assertEqual(1, len(session_manager.list_sessions()))
+                self.assertTrue(ws_a.sessions_state.is_file())
+                self.assertFalse(ws_b.sessions_state.exists())
+
+            with workspace.runtime_workspace_override(ws_b):
+                self.assertEqual([], session_manager.list_sessions())
+                session_manager.session_start("s-b", "codex", "codex", memory_mode="full")
+                self.assertEqual(["s-b"], [r["session_id"] for r in session_manager.list_sessions()])
+                self.assertTrue(ws_b.sessions_state.is_file())
+
+            # Dual-path patch: active_workspace patch AND single-constant SESSIONS_PATH/ARCHIVE_ROOT patch.
+            with patch.object(session_manager, "active_workspace", return_value=ws_b):
+                self.assertEqual(ws_b.state, session_manager.SESSION_ROOT)
+                self.assertEqual(ws_b.sessions_state, session_manager.SESSIONS_PATH)
+                self.assertEqual(ws_b.raw_message_store, session_manager.ARCHIVE_ROOT)
+                self.assertEqual(["s-b"], [r["session_id"] for r in session_manager.list_sessions()])
+
+            # Single-snapshot anti-tearing in session_append: _WORKSPACE is resolved ONCE for both
+            # default_state and default_archive even if a workspace switch happens immediately after.
+            ws_snap_calls = {"n": 0}
+
+            def _switching_ws():
+                ws_snap_calls["n"] += 1
+                return ws_a if ws_snap_calls["n"] == 1 else ws_b
+
+            with patch.object(session_manager, "active_workspace", side_effect=_switching_ws):
+                appended = session_manager.session_append(
+                    "s-a", "m2", "user", "single snapshot msg", "2026-12-14T10:02:00Z", materialize_archive=False
+                )
+            self.assertTrue(appended["saved"])
+            self.assertEqual(1, ws_snap_calls["n"])
+            self.assertTrue(session_manager._archive_path("s-a", ws_a.raw_message_store).is_file())
+            self.assertFalse(session_manager._archive_path("s-a", ws_b.raw_message_store).exists())
+
+            custom_state = root / "custom-sessions.json"
+            custom_archive = root / "custom-raw"
+            with patch.object(session_manager, "SESSIONS_PATH", custom_state), \
+                 patch.object(session_manager, "ARCHIVE_ROOT", custom_archive):
+                session_manager.session_start("s-custom", "codex", "codex", memory_mode="full")
+                session_manager.session_append(
+                    "s-custom", "mc1", "user", "custom msg", "2026-12-14T10:05:00Z", materialize_archive=False
+                )
+                self.assertTrue(custom_state.is_file())
+                self.assertTrue(session_manager._archive_path("s-custom").is_file())
+                self.assertEqual("s-custom", session_manager.session_status("s-custom")["session_id"])
+
+            # Explicit custom state_path != default skips L0 materialize cleanly.
+            isolated_state = root / "isolated-sessions.json"
+            isolated_archive = root / "isolated-raw"
+            with workspace.runtime_workspace_override(ws_a):
+                session_manager.session_start("s-iso", "codex", "codex", memory_mode="full", state_path=isolated_state)
+                with patch("knowledge_bridge.session_archive.materialize", side_effect=AssertionError("must not materialize")):
+                    res = session_manager.session_append(
+                        "s-iso", "mi1", "user", "isolated", "2026-12-14T10:06:00Z",
+                        state_path=isolated_state, archive_root=isolated_archive, materialize_archive=True,
+                    )
+                self.assertTrue(res["saved"])
+                self.assertNotIn("l0_archive", res)
+
+    def test_batch2_web_facade_watcher_and_knowledge_governance_forwarding(self):
+        from fastapi.routing import APIRoute
+        from knowledge_bridge.routes import knowledge_base as routes_kb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_a = workspace.initialize_workspace(root / "ws-a")
+            ws_b = workspace.initialize_workspace(root / "ws-b")
+            (ws_a.projects / "项目甲").mkdir(parents=True, exist_ok=True)
+            (ws_b.projects / "项目乙").mkdir(parents=True, exist_ok=True)
+
+            (ws_a.cache / "vector_map.json").write_text(
+                json.dumps([{"chunk_id": "c-a", "source_path": "03_知识/a.md", "x": 1.0, "y": 2.0}], ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (ws_b.cache / "vector_map.json").write_text(
+                json.dumps([{"chunk_id": "c-b", "source_path": "03_知识/b.md", "x": 3.0, "y": 4.0}], ensure_ascii=False),
+                encoding="utf-8",
+            )
+            custom_map = root / "custom_vector_map.json"
+            custom_map.write_text(
+                json.dumps([{"chunk_id": "c-custom", "source_path": "03_知识/custom.md", "x": 9.0, "y": 9.0}], ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            # 1. web Facade __getattr__ / __dir__ + routes/knowledge_base.py w.MAP_PATH (unpatched & patched).
+            self.assertIn("MAP_PATH", dir(web))
+            self.assertEqual(263, sum(1 for r in web.app.routes if isinstance(r, APIRoute)))
+            with patch.object(web, "all_rows", return_value=[]):
+                with workspace.runtime_workspace_override(ws_a):
+                    self.assertEqual(ws_a.cache / "vector_map.json", web.MAP_PATH)
+                    vm_a = routes_kb.vector_map()
+                    self.assertEqual("ready", vm_a["status"])
+                    self.assertEqual(["c-a"], [p["chunk_id"] for p in vm_a["points"]])
+                with workspace.runtime_workspace_override(ws_b):
+                    self.assertEqual(ws_b.cache / "vector_map.json", web.MAP_PATH)
+                    vm_b = routes_kb.vector_map()
+                    self.assertEqual(["c-b"], [p["chunk_id"] for p in vm_b["points"]])
+                    with patch.object(web, "MAP_PATH", custom_map):
+                        self.assertEqual(custom_map, web.MAP_PATH)
+                        self.assertEqual(ws_b.cache / "vector_map.json", core.MAP_PATH)
+                        vm_custom = routes_kb.vector_map()
+                        self.assertEqual(["c-custom"], [p["chunk_id"] for p in vm_custom["points"]])
+                    # After exiting patch.object(web, "MAP_PATH", ...), dynamic forwarding resumes cleanly.
+                    self.assertEqual(ws_b.cache / "vector_map.json", web.MAP_PATH)
+
+            # 2. watcher.VAULT & knowledge_governance.VAULT follow runtime switch, core patch, and direct patch.
+            with workspace.runtime_workspace_override(ws_a):
+                self.assertEqual(ws_a.root, watcher.VAULT)
+                self.assertEqual(ws_a.root, knowledge_governance.VAULT)
+                self.assertEqual("03_知识/note.md", watcher._relative(ws_a.knowledge / "note.md").as_posix())
+                self.assertEqual(["项目甲"], knowledge_governance._project_names())
+            with workspace.runtime_workspace_override(ws_b):
+                self.assertEqual(ws_b.root, watcher.VAULT)
+                self.assertEqual(ws_b.root, knowledge_governance.VAULT)
+                self.assertEqual("03_知识/note.md", watcher._relative(ws_b.knowledge / "note.md").as_posix())
+                self.assertEqual(["项目乙"], knowledge_governance._project_names())
+                with patch.object(watcher, "VAULT", ws_a.root):
+                    self.assertEqual("03_知识/note.md", watcher._relative(ws_a.knowledge / "note.md").as_posix())
+                with patch.object(knowledge_governance, "VAULT", ws_a.root):
+                    self.assertEqual(["项目甲"], knowledge_governance._project_names())
+                with patch.object(core, "VAULT", ws_a.root):
+                    self.assertEqual(ws_a.root, watcher.VAULT)
+                    self.assertEqual(ws_a.root, knowledge_governance.VAULT)
+                    self.assertEqual("03_知识/note.md", watcher._relative(ws_a.knowledge / "note.md").as_posix())
+                    self.assertEqual(["项目甲"], knowledge_governance._project_names())
 
 
 if __name__ == "__main__":

@@ -1,11 +1,14 @@
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib, json, math, os, re, threading, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 import lancedb
 import numpy as np
 import pyarrow as pa
-from .workspace import FORMAL_LAYERS, PROGRAM_ROOT, active_workspace, configured_workspace_root
+from ._lazy_paths import lazy_paths
+from .workspace import FORMAL_LAYERS, PROGRAM_ROOT, active_workspace, on_workspace_switch
 from .index_gate import IndexBusyError, IndexWriteGate
 
 ROOT = PROGRAM_ROOT
@@ -13,13 +16,44 @@ CFG = json.loads((ROOT / ("config.json" if (ROOT / "config.json").exists() else 
 from .package_layout import component
 if component('models', ROOT) is not None:
     CFG['model_cache'] = str(component('models', ROOT))
-VAULT = configured_workspace_root()
-_WORKSPACE = active_workspace()
-DB_PATH = _WORKSPACE.index_root("formal") / "lancedb"
-STATE_PATH = _WORKSPACE.index_root("formal") / "state.json"
-ACTIVE_INDEX_PATH = _WORKSPACE.index_root("formal") / "active.json"
-GENERATION_ROOT = _WORKSPACE.index_root("formal") / "generations"
-MAP_PATH = _WORKSPACE.cache / "vector_map.json"
+
+_OP_SNAPSHOT: ContextVar[dict | None] = ContextVar("jiedu_core_op_snapshot", default=None)
+
+
+def _snap_val(key: str, fallback):
+    snap = _OP_SNAPSHOT.get()
+    if snap is None:
+        return fallback()
+    if key not in snap:
+        snap[key] = fallback()
+    return snap[key]
+
+
+_paths = lazy_paths(globals(), {
+    "_WORKSPACE": lambda _g: _snap_val("workspace", active_workspace),
+    "VAULT": lambda g: _snap_val("vault", lambda: g("_WORKSPACE").root),
+    "DB_PATH": lambda g: _snap_val("db_path", lambda: g("_WORKSPACE").index_root("formal") / "lancedb"),
+    "STATE_PATH": lambda g: _snap_val("state_path", lambda: g("_WORKSPACE").index_root("formal") / "state.json"),
+    "ACTIVE_INDEX_PATH": lambda g: _snap_val("active_index_path", lambda: g("_WORKSPACE").index_root("formal") / "active.json"),
+    "GENERATION_ROOT": lambda g: _snap_val("generation_root", lambda: g("_WORKSPACE").index_root("formal") / "generations"),
+    "MAP_PATH": lambda g: _snap_val("map_path", lambda: g("_WORKSPACE").cache / "vector_map.json"),
+})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
+
+
+@contextmanager
+def _operation_snapshot():
+    """Pin one consistent on-demand workspace/path snapshot for the duration of an operation."""
+    existing = _OP_SNAPSHOT.get()
+    if existing is not None:
+        yield existing
+        return
+    snap: dict[str, object] = {}
+    token = _OP_SNAPSHOT.set(snap)
+    try:
+        yield snap
+    finally:
+        _OP_SNAPSHOT.reset(token)
 EXCLUDED = {".jiedu", ".obsidian", ".knowledge-bridge", ".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build"}
 DEDICATED_MEMORY_SOURCES={"00_系统/我的长期画像.md","00_系统/AI协作规则.md","00_系统/AI错误与教训.md"}
 SECRET_PATTERNS = [
@@ -59,18 +93,22 @@ def configured_embedding_duty_cycle():
     return value
 
 def utcnow(): return datetime.now(timezone.utc).isoformat()
-def rel(path: Path): return path.resolve().relative_to(VAULT).as_posix()
+def _vault_path() -> Path: return Path(_p("VAULT"))
+def rel(path: Path): return path.resolve().relative_to(_vault_path()).as_posix()
 def is_allowed(path: Path):
-    try: parts = path.resolve().relative_to(VAULT).parts
+    try: parts = path.resolve().relative_to(_vault_path()).parts
     except ValueError: return False
     source=Path(*parts).as_posix()
     return bool(parts) and parts[0] in FORMAL_LAYERS and path.suffix.lower() == ".md" and source not in DEDICATED_MEMORY_SOURCES and not any(p in EXCLUDED or p.startswith(".") for p in parts[:-1])
 def is_formal_document(path: Path):
     """Direct-read policy for formal Markdown, independent from index ingestion."""
-    try: parts=path.resolve().relative_to(VAULT.resolve()).parts
+    try: parts=path.resolve().relative_to(_vault_path().resolve()).parts
     except ValueError:return False
     return bool(parts) and parts[0] in FORMAL_LAYERS and path.suffix.lower()==".md" and not any(p in EXCLUDED or p.startswith(".") for p in parts[:-1])
-def scan_files(): return sorted(p for name in FORMAL_LAYERS for p in (VAULT/name).rglob("*.md") if is_allowed(p))
+def scan_files():
+    with _operation_snapshot():
+        vault = _vault_path()
+        return sorted(p for name in FORMAL_LAYERS for p in (vault/name).rglob("*.md") if is_allowed(p))
 def redact(text: str):
     for p in SECRET_PATTERNS: text = p.sub(lambda m: (m.group(1) if m.lastindex else "") + "[REDACTED]", text)
     return text
@@ -81,7 +119,7 @@ def layer_project(source: str):
     return layer, project
 def _chat_context(source: str):
     """Load manifest-backed context for a normalized raw-chat Markdown file."""
-    path=(VAULT/source).resolve()
+    path=(_vault_path()/source).resolve()
     if not path.parent.name.startswith("02_"): return None
     manifest_path=path.parent.parent/"manifest.json"
     if not manifest_path.exists(): return None
@@ -276,87 +314,102 @@ def _path_stat_sig(path: Path):
 
 def index_freshness(*,max_age_seconds=60.0):
     global _freshness_cache
-    now=time.monotonic()
-    ttl=max(0,float(max_age_seconds))
-    ws_key=str(VAULT)
-    with _freshness_lock:
-        if ttl>0 and _freshness_cache and _freshness_cache.get('workspace')==ws_key and now-_freshness_cache['at']<=ttl:
-            return _freshness_cache['value']
-    state_sig=_path_stat_sig(_active_state_path()) if active_workspace().initialized else None
-    scanned=scan_files()
-    entries=[]
-    for path in scanned:
-        entries.append((path,rel(path),_path_stat_sig(path)))
-    fingerprint=(ws_key,state_sig,tuple((r,s) for _,r,s in entries))
-    with _freshness_lock:
-        if ttl>0 and _freshness_cache and _freshness_cache.get('fingerprint')==fingerprint:
-            _freshness_cache['at']=now
-            return _freshness_cache['value']
-    indexed=state().get("files",{});current={};unreadable=[]
-    for path,relative,sig in entries:
-        cache_key=str(path)
-        digest=None
-        if ttl>0 and sig is not None:
-            with _freshness_lock:
-                hit=_file_hash_cache.get(cache_key)
-                if hit and hit[0]==sig[0] and hit[1]==sig[1]:
-                    digest=hit[2]
-        if digest is None:
-            try:
-                raw,_=parse_markdown(path);digest=sha(raw)
-                if sig is not None:
-                    with _freshness_lock:
-                        if len(_file_hash_cache)>8192:_file_hash_cache.clear()
-                        _file_hash_cache[cache_key]=(sig[0],sig[1],digest)
-            except (OSError,UnicodeError,ValueError):
-                unreadable.append(relative);continue
-        current[relative]=digest
-    stale=sorted(path for path,digest in current.items() if path not in indexed or indexed[path].get("hash")!=digest)
-    missing=sorted(path for path in indexed if path not in current)
-    value={"fresh":not stale and not missing and not unreadable,"actual_files":len(current),"indexed_files":len(indexed),
-           "stale_or_unindexed":stale,"indexed_but_missing":missing,"unreadable":unreadable,"checked_at":utcnow(),"cache_ttl_seconds":ttl}
-    with _freshness_lock:_freshness_cache={'at':now,'workspace':ws_key,'fingerprint':fingerprint,'value':value}
-    return value
+    with _operation_snapshot():
+        now=time.monotonic()
+        ttl=max(0,float(max_age_seconds))
+        ws_key=str(_vault_path())
+        with _freshness_lock:
+            if ttl>0 and _freshness_cache and _freshness_cache.get('workspace')==ws_key and now-_freshness_cache['at']<=ttl:
+                return _freshness_cache['value']
+        state_sig=_path_stat_sig(_active_state_path()) if _p("_WORKSPACE").initialized else None
+        scanned=scan_files()
+        entries=[]
+        for path in scanned:
+            entries.append((path,rel(path),_path_stat_sig(path)))
+        fingerprint=(ws_key,state_sig,tuple((r,s) for _,r,s in entries))
+        with _freshness_lock:
+            if ttl>0 and _freshness_cache and _freshness_cache.get('fingerprint')==fingerprint:
+                _freshness_cache['at']=now
+                return _freshness_cache['value']
+        indexed=state().get("files",{});current={};unreadable=[]
+        for path,relative,sig in entries:
+            cache_key=str(path)
+            digest=None
+            if ttl>0 and sig is not None:
+                with _freshness_lock:
+                    hit=_file_hash_cache.get(cache_key)
+                    if hit and hit[0]==sig[0] and hit[1]==sig[1]:
+                        digest=hit[2]
+            if digest is None:
+                try:
+                    raw,_=parse_markdown(path);digest=sha(raw)
+                    if sig is not None:
+                        with _freshness_lock:
+                            if len(_file_hash_cache)>8192:_file_hash_cache.clear()
+                            _file_hash_cache[cache_key]=(sig[0],sig[1],digest)
+                except (OSError,UnicodeError,ValueError):
+                    unreadable.append(relative);continue
+            current[relative]=digest
+        stale=sorted(path for path,digest in current.items() if path not in indexed or indexed[path].get("hash")!=digest)
+        missing=sorted(path for path in indexed if path not in current)
+        value={"fresh":not stale and not missing and not unreadable,"actual_files":len(current),"indexed_files":len(indexed),
+               "stale_or_unindexed":stale,"indexed_but_missing":missing,"unreadable":unreadable,"checked_at":utcnow(),"cache_ttl_seconds":ttl}
+        with _freshness_lock:_freshness_cache={'at':now,'workspace':ws_key,'fingerprint':fingerprint,'value':value}
+        return value
 def invalidate_index_freshness():
     global _freshness_cache
     with _freshness_lock:
         _freshness_cache=None
         _file_hash_cache.clear()
+def _on_workspace_switch(_previous, _current, _generation):
+    invalidate_index_freshness()
+on_workspace_switch(_on_workspace_switch)
 def _atomic_json(path: Path, value: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary=path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     temporary.write_text(json.dumps(value,ensure_ascii=False,indent=2)+"\n","utf-8")
     os.replace(temporary,path)
 def _active_descriptor():
+    active_index_path=Path(_p("ACTIVE_INDEX_PATH"))
+    state_path=Path(_p("STATE_PATH"))
     try:
-        value=json.loads(ACTIVE_INDEX_PATH.read_text("utf-8"))
+        value=json.loads(active_index_path.read_text("utf-8"))
         if isinstance(value,dict) and value.get("version")==1:return value
     except (OSError,ValueError):pass
-    return {"version":0,"table":"chunks","state_file":STATE_PATH.name}
+    return {"version":0,"table":"chunks","state_file":state_path.name}
 def _active_state_path():
-    descriptor=_active_descriptor();relative=Path(str(descriptor.get("state_file") or STATE_PATH.name))
-    if relative.is_absolute() or ".." in relative.parts:return STATE_PATH
-    return _WORKSPACE.index_root("formal")/relative
+    descriptor=_active_descriptor();state_path=Path(_p("STATE_PATH"))
+    relative=Path(str(descriptor.get("state_file") or state_path.name))
+    if relative.is_absolute() or ".." in relative.parts:return state_path
+    if descriptor.get("version")!=1 and relative==Path(state_path.name) and _paths.is_overridden("STATE_PATH"):
+        return state_path
+    return _p("_WORKSPACE").index_root("formal")/relative
 def state():
-    if not active_workspace().initialized: return {"files":{},"last_sync":None,"last_result":{"status":"workspace_required"},"model":CFG["model_name"]}
-    state_path=_active_state_path()
-    if state_path.exists(): return json.loads(state_path.read_text("utf-8"))
-    return {"files":{},"last_sync":None,"last_result":{},"model":CFG["model_name"]}
+    with _operation_snapshot():
+        if not _p("_WORKSPACE").initialized: return {"files":{},"last_sync":None,"last_result":{"status":"workspace_required"},"model":CFG["model_name"]}
+        state_path=_active_state_path()
+        if state_path.exists(): return json.loads(state_path.read_text("utf-8"))
+        return {"files":{},"last_sync":None,"last_result":{},"model":CFG["model_name"]}
 def save_state(s,path:Path|None=None):
-    _atomic_json(path or _active_state_path(),s);invalidate_index_freshness()
+    with _operation_snapshot():
+        target=Path(path) if path is not None else _active_state_path()
+        _atomic_json(target,s);invalidate_index_freshness()
 def db():
-    if not active_workspace().initialized: raise RuntimeError("尚未选择或初始化工作区")
-    DB_PATH.mkdir(parents=True,exist_ok=True); return lancedb.connect(DB_PATH)
+    with _operation_snapshot():
+        if not _p("_WORKSPACE").initialized: raise RuntimeError("尚未选择或初始化工作区")
+        db_path=Path(_p("DB_PATH"))
+        db_path.mkdir(parents=True,exist_ok=True); return lancedb.connect(db_path)
 def table():
-    if not active_workspace().initialized:return None
-    d=db();name=_active_descriptor().get("table")
-    if not name:return None
-    # table_names() is paginated (ten by default); an active generation can be
-    # outside its first page. Open the exact atomically published name instead.
-    try:return d.open_table(name)
-    except ValueError as exc:
-        if 'was not found' in str(exc):return None
-        raise
+    with _operation_snapshot():
+        if not _p("_WORKSPACE").initialized:return None
+        d=db();name=_active_descriptor().get("table")
+        if not name:return None
+        # table_names() is paginated (ten by default); an active generation can be
+        # outside its first page. Open the exact atomically published name instead.
+        try:return d.open_table(name)
+        except ValueError as exc:
+            if 'was not found' in str(exc):return None
+            raise
 def _fts(t):
     t.create_fts_index("content",replace=True,base_tokenizer="ngram",ngram_min_length=2,ngram_max_length=4,stem=False,remove_stop_words=False,ascii_folding=False,with_position=True)
 def _source_version(files):
@@ -373,102 +426,109 @@ def _project_rows_for_table(t, rows: list[dict]) -> list[dict]:
 
 
 def _sync_locked(paths=None,operation='incremental'):
-    if not active_workspace().initialized:
-        return {"status":"workspace_required","error":"workspace_not_initialized","message":"尚未选择或初始化工作区","added_or_modified":0,"deleted":0,"unchanged":0,"embedded_chunks":0,"changed_paths":[]}
-    with _lock:
-        started=time.perf_counter();s=state();before_version=_source_version(s.get('files',{}));descriptor=_active_descriptor();files=scan_files(); selected=set(rel(Path(p)) if Path(p).is_absolute() else str(p).replace("\\","/") for p in paths) if paths else None
-        current={rel(p):p for p in files}; prior=set(s["files"]); changed=[]; unchanged=[]
-        for source,p in current.items():
-            if selected is not None and source not in selected: continue
-            raw,_=parse_markdown(p); h=sha(raw)
-            if source not in s["files"] or s["files"][source]["hash"] != h: changed.append((source,p,h))
-            else: unchanged.append(source)
-        deleted=[x for x in prior-set(current) if selected is None or x in selected]
-        t=table()
-        for source in deleted:
-            if t: t.delete(f"source_path = '{source.replace(chr(39), chr(39)*2)}'")
-            s["files"].pop(source,None)
-        added_rows=[]
-        for source,p,h in changed:
-            raw,rows=parse_markdown(p)
-            if t: t.delete(f"source_path = '{source.replace(chr(39), chr(39)*2)}'")
-            if rows:
-                vectors=embed([r["content"] for r in rows],local_only=True)
-                for r,v in zip(rows,vectors): r["vector"]=v.tolist()
-                if t is None:
-                    table_name=_active_descriptor().get("table") or "chunks"
-                    t=db().create_table(table_name,data=rows);_fts(t)
-                else: t.add(_project_rows_for_table(t,rows))
-                added_rows.extend(rows)
-            s["files"][source]={"hash":h,"mtime":p.stat().st_mtime,"chunks":len(rows)}
-        if t and (changed or deleted):
-            try:_fts(t)
-            except Exception: pass
-        result={"status":"incremental_synced","operation":operation,"generation":descriptor.get('generation'),
-                "added_or_modified":len(changed),"deleted":len(deleted),"unchanged":len(unchanged),"embedded_chunks":len(added_rows),
-                "changed_paths":[x[0] for x in changed],"deleted_paths":deleted,"source_version_before":before_version,
-                "source_version_after":_source_version(s.get('files',{})),"model_process":{"pid":os.getpid(),**local_model_status()},
-                "elapsed_ms":round((time.perf_counter()-started)*1000,3)}
-        s["last_sync"]=utcnow(); s["source_version"]=result['source_version_after'];s["last_result"]=result; save_state(s)
-        audit=_WORKSPACE.audit/'index-incremental.jsonl';audit.parent.mkdir(parents=True,exist_ok=True)
-        with audit.open('a',encoding='utf-8',newline='\n') as handle:
-            handle.write(json.dumps({'at':s['last_sync'],**result},ensure_ascii=False,separators=(',',':'))+'\n')
-        # The semantic map is a separately frozen projection. Ordinary Markdown
-        # indexing must not trigger an expensive full UMAP recomputation.
-        return result
+    with _operation_snapshot():
+        ws=_p("_WORKSPACE")
+        if not ws.initialized:
+            return {"status":"workspace_required","error":"workspace_not_initialized","message":"尚未选择或初始化工作区","added_or_modified":0,"deleted":0,"unchanged":0,"embedded_chunks":0,"changed_paths":[]}
+        with _lock:
+            started=time.perf_counter();s=state();before_version=_source_version(s.get('files',{}));descriptor=_active_descriptor();files=scan_files(); selected=set(rel(Path(p)) if Path(p).is_absolute() else str(p).replace("\\","/") for p in paths) if paths else None
+            current={rel(p):p for p in files}; prior=set(s["files"]); changed=[]; unchanged=[]
+            for source,p in current.items():
+                if selected is not None and source not in selected: continue
+                raw,_=parse_markdown(p); h=sha(raw)
+                if source not in s["files"] or s["files"][source]["hash"] != h: changed.append((source,p,h))
+                else: unchanged.append(source)
+            deleted=[x for x in prior-set(current) if selected is None or x in selected]
+            t=table()
+            for source in deleted:
+                if t: t.delete(f"source_path = '{source.replace(chr(39), chr(39)*2)}'")
+                s["files"].pop(source,None)
+            added_rows=[]
+            for source,p,h in changed:
+                raw,rows=parse_markdown(p)
+                if t: t.delete(f"source_path = '{source.replace(chr(39), chr(39)*2)}'")
+                if rows:
+                    vectors=embed([r["content"] for r in rows],local_only=True)
+                    for r,v in zip(rows,vectors): r["vector"]=v.tolist()
+                    if t is None:
+                        table_name=_active_descriptor().get("table") or "chunks"
+                        t=db().create_table(table_name,data=rows);_fts(t)
+                    else: t.add(_project_rows_for_table(t,rows))
+                    added_rows.extend(rows)
+                s["files"][source]={"hash":h,"mtime":p.stat().st_mtime,"chunks":len(rows)}
+            if t and (changed or deleted):
+                try:_fts(t)
+                except Exception: pass
+            result={"status":"incremental_synced","operation":operation,"generation":descriptor.get('generation'),
+                    "added_or_modified":len(changed),"deleted":len(deleted),"unchanged":len(unchanged),"embedded_chunks":len(added_rows),
+                    "changed_paths":[x[0] for x in changed],"deleted_paths":deleted,"source_version_before":before_version,
+                    "source_version_after":_source_version(s.get('files',{})),"model_process":{"pid":os.getpid(),**local_model_status()},
+                    "elapsed_ms":round((time.perf_counter()-started)*1000,3)}
+            s["last_sync"]=utcnow(); s["source_version"]=result['source_version_after'];s["last_result"]=result; save_state(s)
+            audit=ws.audit/'index-incremental.jsonl';audit.parent.mkdir(parents=True,exist_ok=True)
+            with audit.open('a',encoding='utf-8',newline='\n') as handle:
+                handle.write(json.dumps({'at':s['last_sync'],**result},ensure_ascii=False,separators=(',',':'))+'\n')
+            # The semantic map is a separately frozen projection. Ordinary Markdown
+            # indexing must not trigger an expensive full UMAP recomputation.
+            return result
 def rebuild_index(*,lock_timeout:float=8.0,operation:str="manual_rebuild"):
     """Build and validate a complete generation before an atomic pointer switch."""
-    if not active_workspace().initialized:
-        return {"status":"workspace_required","error":"workspace_not_initialized","message":"尚未选择或初始化工作区"}
-    gate=IndexWriteGate(active_workspace())
-    try:
-        with gate.hold(operation,lock_timeout):
-            files=scan_files();rows=[];file_state={}
-            for path in files:
-                raw,parsed=parse_markdown(path);source=rel(path);digest=sha(raw)
-                if parsed:
-                    vectors=embed([row["content"] for row in parsed],local_only=True)
-                    for row,vector in zip(parsed,vectors):row["vector"]=vector.tolist()
-                    rows.extend(parsed)
-                file_state[source]={"hash":digest,"mtime":path.stat().st_mtime,"chunks":len(parsed)}
-            chunk_ids=[row["chunk_id"] for row in rows]
-            if len(chunk_ids)!=len(set(chunk_ids)):
-                raise RuntimeError("索引重建校验失败：知识块身份重复")
-            expected=sum(item["chunks"] for item in file_state.values())
-            if expected!=len(rows):raise RuntimeError("索引重建校验失败：知识块数量不一致")
-            generation=uuid.uuid4().hex
-            table_name=f"chunks_{generation}"
-            state_relative=f"generations/state-{generation}.json"
-            state_path=_WORKSPACE.index_root("formal")/state_relative
-            if rows:
-                created=db().create_table(table_name,data=rows);_fts(created)
-                written=created.to_arrow().to_pylist()
-                if len(written)!=len(rows) or len({row["chunk_id"] for row in written})!=len(rows):
-                    db().drop_table(table_name)
-                    raise RuntimeError("索引重建校验失败：落盘数据重复或缺失")
-            source_version=_source_version(file_state)
-            rebuilt={"files":file_state,"source_version":source_version,"last_sync":utcnow(),"last_result":{
-                "status":"rebuilt","added_or_modified":len(files),"deleted":0,"unchanged":0,
-                "embedded_chunks":len(rows),"changed_paths":sorted(file_state),"generation":generation,"source_version_after":source_version,
-            },"model":CFG["model_name"]}
-            save_state(rebuilt,state_path)
-            descriptor={"version":1,"workspace_id":active_workspace().workspace_id,
-                        "generation":generation,"table":table_name if rows else None,
-                        "state_file":state_relative,"activated_at":utcnow()}
-            _atomic_json(ACTIVE_INDEX_PATH,descriptor)
-            from .index_retention import after_publish
-            after_publish(_WORKSPACE,'formal')
-            return rebuilt["last_result"]|{"file_count":len(files),"unique_chunks":len(chunk_ids)}
-    except IndexBusyError as exc:return exc.public_status()
+    with _operation_snapshot():
+        ws=_p("_WORKSPACE")
+        if not ws.initialized:
+            return {"status":"workspace_required","error":"workspace_not_initialized","message":"尚未选择或初始化工作区"}
+        gate=IndexWriteGate(ws)
+        try:
+            with gate.hold(operation,lock_timeout):
+                files=scan_files();rows=[];file_state={}
+                for path in files:
+                    raw,parsed=parse_markdown(path);source=rel(path);digest=sha(raw)
+                    if parsed:
+                        vectors=embed([row["content"] for row in parsed],local_only=True)
+                        for row,vector in zip(parsed,vectors):row["vector"]=vector.tolist()
+                        rows.extend(parsed)
+                    file_state[source]={"hash":digest,"mtime":path.stat().st_mtime,"chunks":len(parsed)}
+                chunk_ids=[row["chunk_id"] for row in rows]
+                if len(chunk_ids)!=len(set(chunk_ids)):
+                    raise RuntimeError("索引重建校验失败：知识块身份重复")
+                expected=sum(item["chunks"] for item in file_state.values())
+                if expected!=len(rows):raise RuntimeError("索引重建校验失败：知识块数量不一致")
+                generation=uuid.uuid4().hex
+                table_name=f"chunks_{generation}"
+                state_relative=f"generations/state-{generation}.json"
+                state_path=ws.index_root("formal")/state_relative
+                if rows:
+                    created=db().create_table(table_name,data=rows);_fts(created)
+                    written=created.to_arrow().to_pylist()
+                    if len(written)!=len(rows) or len({row["chunk_id"] for row in written})!=len(rows):
+                        db().drop_table(table_name)
+                        raise RuntimeError("索引重建校验失败：落盘数据重复或缺失")
+                source_version=_source_version(file_state)
+                rebuilt={"files":file_state,"source_version":source_version,"last_sync":utcnow(),"last_result":{
+                    "status":"rebuilt","added_or_modified":len(files),"deleted":0,"unchanged":0,
+                    "embedded_chunks":len(rows),"changed_paths":sorted(file_state),"generation":generation,"source_version_after":source_version,
+                },"model":CFG["model_name"]}
+                save_state(rebuilt,state_path)
+                descriptor={"version":1,"workspace_id":ws.workspace_id,
+                            "generation":generation,"table":table_name if rows else None,
+                            "state_file":state_relative,"activated_at":utcnow()}
+                _atomic_json(Path(_p("ACTIVE_INDEX_PATH")),descriptor)
+                from .index_retention import after_publish
+                after_publish(ws,'formal')
+                return rebuilt["last_result"]|{"file_count":len(files),"unique_chunks":len(chunk_ids)}
+        except IndexBusyError as exc:return exc.public_status()
 def sync(force=False,paths=None,*,operation:str="incremental",lock_timeout:float=8.0):
     if force:return rebuild_index(lock_timeout=lock_timeout,operation=operation if operation!="incremental" else "forced_rebuild")
-    if not active_workspace().initialized:return _sync_locked(paths,operation)
-    try:
-        with IndexWriteGate(active_workspace()).hold(operation,lock_timeout):return _sync_locked(paths,operation)
-    except IndexBusyError as exc:return exc.public_status()
+    with _operation_snapshot():
+        ws=_p("_WORKSPACE")
+        if not ws.initialized:return _sync_locked(paths,operation)
+        try:
+            with IndexWriteGate(ws).hold(operation,lock_timeout):return _sync_locked(paths,operation)
+        except IndexBusyError as exc:return exc.public_status()
 def recover_index_writer():
-    if not active_workspace().initialized:return False
-    return IndexWriteGate(active_workspace()).recover_if_abandoned()
+    ws=_p("_WORKSPACE")
+    if not ws.initialized:return False
+    return IndexWriteGate(ws).recover_if_abandoned()
 def rows_from_arrow(data): return data.to_pylist()
 def _format(rows, method):
     out=[]
@@ -502,7 +562,7 @@ def _expand_project_filter(project:str|None,entities=None):
     try:
         if entities is None:
             from .knowledge_entities import KnowledgeEntities
-            entities=KnowledgeEntities(active_workspace())
+            entities=KnowledgeEntities(_p("_WORKSPACE"))
         routing=entities.expand_routing(project=project)
         if routing.get("matched_entity"):
             names={n.casefold() for n in routing.get("expanded_aliases",[])}
@@ -518,7 +578,7 @@ def _expand_query_terms(query:str,project:str|None=None,entities=None):
     try:
         if entities is None:
             from .knowledge_entities import KnowledgeEntities
-            entities=KnowledgeEntities(active_workspace())
+            entities=KnowledgeEntities(_p("_WORKSPACE"))
         routing=entities.expand_routing(project=project,query=query)
         extra=[]
         for alias in routing.get("expanded_aliases") or []:
@@ -568,36 +628,38 @@ def _quality(row,query):
     return factor
 
 def _keyword_rows(query,limit,source_type=None,folder=None,project=None,*,entities=None):
-    expanded_names,expanded_paths=_expand_project_filter(project,entities=entities)
-    rows=[r for r in all_rows() if _matches_filters(r,source_type,folder,project,expanded_names,expanded_paths)]
-    # Three formal mother documents are deliberately outside the vector table.
-    # Make all four formal Core sources retrievable as exact, read-only evidence
-    # without creating vectors or treating the compiled Core as a fifth source.
-    if source_type in (None,"formal_core") and project is None:
-        for path in (VAULT/"00_系统").glob("*.md"):
-            source=rel(path)
-            if source not in {"00_系统/我的长期画像.md","00_系统/AI协作规则.md","00_系统/AI错误与教训.md","00_系统/知识库规则.md"}: continue
-            if folder and not source.startswith(folder.rstrip("/")+"/"): continue
-            text=path.read_text("utf-8-sig")
-            rows.append({"chunk_id":"formal-core-"+hashlib.sha256(source.encode()).hexdigest()[:12],"source_path":source,"document_title":path.stem,"section_title":"正式母档全文","content":text,"knowledge_layer":"00_系统","project":"","source_type":"formal_core","raw_source":"","standardized_file":"","message_id":"","role":"","image_refs":"[]","message_order":-1,"chunk_index_in_message":0})
-    terms=_expand_query_terms(query,project=project,entities=entities)
-    if not terms: return []
-    folded=[r.get("content","").casefold() for r in rows]
-    dfs={term:sum(term in text for text in folded) for term in terms}
-    terms=sorted((term for term in terms if dfs[term]),key=lambda term:(math.log((len(rows)+1)/(dfs[term]+1))+1)*(len(term)**1.35),reverse=True)[:12]
-    scored=[]; total=max(1,len(rows))
-    for row,text in zip(rows,folded):
-        score=0.0
-        for term in terms:
-            hits=text.count(term)
-            if hits: score+=(1+math.log(hits))*(math.log((total+1)/(dfs[term]+1))+1)*(len(term)**1.35)
-        # Metadata remains searchable, but can never outweigh substantive body matches.
-        meta=(row.get("document_title","")+" "+row.get("section_title","")).casefold()
-        score+=sum((math.log((total+1)/(dfs[t]+1))+1)*len(t)*.04 for t in terms if t in meta)
-        if score:
-            item=dict(row); item["_score"]=score*_quality(row,query); scored.append(item)
-    scored.sort(key=lambda r:r["_score"],reverse=True)
-    return scored[:limit]
+    with _operation_snapshot():
+        expanded_names,expanded_paths=_expand_project_filter(project,entities=entities)
+        rows=[r for r in all_rows() if _matches_filters(r,source_type,folder,project,expanded_names,expanded_paths)]
+        # Three formal mother documents are deliberately outside the vector table.
+        # Make all four formal Core sources retrievable as exact, read-only evidence
+        # without creating vectors or treating the compiled Core as a fifth source.
+        if source_type in (None,"formal_core") and project is None:
+            vault=_vault_path()
+            for path in (vault/"00_系统").glob("*.md"):
+                source=rel(path)
+                if source not in {"00_系统/我的长期画像.md","00_系统/AI协作规则.md","00_系统/AI错误与教训.md","00_系统/知识库规则.md"}: continue
+                if folder and not source.startswith(folder.rstrip("/")+"/"): continue
+                text=path.read_text("utf-8-sig")
+                rows.append({"chunk_id":"formal-core-"+hashlib.sha256(source.encode()).hexdigest()[:12],"source_path":source,"document_title":path.stem,"section_title":"正式母档全文","content":text,"knowledge_layer":"00_系统","project":"","source_type":"formal_core","raw_source":"","standardized_file":"","message_id":"","role":"","image_refs":"[]","message_order":-1,"chunk_index_in_message":0})
+        terms=_expand_query_terms(query,project=project,entities=entities)
+        if not terms: return []
+        folded=[r.get("content","").casefold() for r in rows]
+        dfs={term:sum(term in text for text in folded) for term in terms}
+        terms=sorted((term for term in terms if dfs[term]),key=lambda term:(math.log((len(rows)+1)/(dfs[term]+1))+1)*(len(term)**1.35),reverse=True)[:12]
+        scored=[]; total=max(1,len(rows))
+        for row,text in zip(rows,folded):
+            score=0.0
+            for term in terms:
+                hits=text.count(term)
+                if hits: score+=(1+math.log(hits))*(math.log((total+1)/(dfs[term]+1))+1)*(len(term)**1.35)
+            # Metadata remains searchable, but can never outweigh substantive body matches.
+            meta=(row.get("document_title","")+" "+row.get("section_title","")).casefold()
+            score+=sum((math.log((total+1)/(dfs[t]+1))+1)*len(t)*.04 for t in terms if t in meta)
+            if score:
+                item=dict(row); item["_score"]=score*_quality(row,query); scored.append(item)
+        scored.sort(key=lambda r:r["_score"],reverse=True)
+        return scored[:limit]
 
 def _result_key(row): return ("message",row["message_id"]) if row.get("message_id") else ("chunk",row["chunk_id"])
 def _diversify(rows,limit):
@@ -625,51 +687,53 @@ def _vector_rows(query,query_vector,limit,source_type=None,folder=None,project=N
     return _format(ranked[:limit],"vector")
 
 def search_detailed(query,limit=10,source_type=None,folder=None,project=None,include_context=True):
-    t=table()
-    if not t or not query.strip(): return {"query":query,"results":[],"observability":{"keyword_candidates":0,"vector_candidates":0,"context_candidates":0,"hybrid_candidates":0,"deduplicated_candidates":0,"returned":0,"requested_limit":limit}}
-    from .knowledge_entities import KnowledgeEntities
-    entities=KnowledgeEntities(active_workspace())
-    expanded_names,expanded_paths=_expand_project_filter(project,entities=entities)
-    candidate_limit=max(50,limit*5); query_vector=embed([query])[0]
-    keyword=_format(_keyword_rows(query,candidate_limit,source_type,folder,project,entities=entities),"keyword")
-    vector=_vector_rows(query,query_vector,candidate_limit,source_type,folder,project,entities=entities)
-    context=[]
-    if include_context and (source_type in (None,"raw_chat")):
-        from .context_retrieval import context_search
-        context=context_search(query_vector,candidate_limit)
-    merged={}
-    vector_max=max((r.get("score") or 0 for r in vector),default=1) or 1
-    for weight,group in ((.75,keyword),(1.15,vector)):
-        for r in group:
-            item=merged.setdefault(_result_key(r),dict(r)|{"_fusion":0.0,"retrieval_channels":[]})
-            item["_fusion"]+=weight/(20+r["rank"])
-            if group is vector: item["_fusion"]+=.035*((r.get("score") or 0)/vector_max)
-            item["retrieval_channels"].append("keyword" if group is keyword else "vector")
-    rows_by_message={r.get("message_id"):r for r in all_rows() if r.get("message_id")}
-    for window in context:
-        for position,message_id in enumerate(window["member_message_ids"]):
-            row=rows_by_message.get(message_id)
-            if not row or not _matches_filters(row,source_type,folder,project,expanded_names,expanded_paths): continue
-            key=_result_key(row); item=merged.setdefault(key,dict(row)|{"search_method":"hybrid","rank":0,"score":None,"_fusion":0.0,"retrieval_channels":[]})
-            center_distance=abs(position-(len(window["member_message_ids"])-1)/2); item["_fusion"]+=.92/(20+window["rank"])/(1+.08*center_distance)
-            item["retrieval_channels"].append("context"); item.setdefault("context_window_ids",[]).append(window["window_id"])
-    ranked=list(merged.values())
-    for item in ranked: item["_score"]=item.pop("_fusion"); item["retrieval_channels"]=list(dict.fromkeys(item["retrieval_channels"]))
-    ranked.sort(key=lambda r:r["_score"],reverse=True); diversified=_diversify(ranked,limit)
-    results=_format(diversified,"hybrid")
-    for formatted,raw in zip(results,diversified): formatted["retrieval_channels"]=raw["retrieval_channels"]; formatted["context_window_ids"]=raw.get("context_window_ids",[])
-    channel_contributions=len(keyword)+len(vector)+sum(len(w["member_message_ids"]) for w in context)
-    return {"query":query,"results":results,"observability":{"keyword_candidates":len(keyword),"vector_candidates":len(vector),"context_candidates":len(context),"hybrid_candidates":channel_contributions,"deduplicated_candidates":len(ranked),"returned":len(results),"requested_limit":limit}}
+    with _operation_snapshot():
+        t=table()
+        if not t or not query.strip(): return {"query":query,"results":[],"observability":{"keyword_candidates":0,"vector_candidates":0,"context_candidates":0,"hybrid_candidates":0,"deduplicated_candidates":0,"returned":0,"requested_limit":limit}}
+        from .knowledge_entities import KnowledgeEntities
+        entities=KnowledgeEntities(_p("_WORKSPACE"))
+        expanded_names,expanded_paths=_expand_project_filter(project,entities=entities)
+        candidate_limit=max(50,limit*5); query_vector=embed([query])[0]
+        keyword=_format(_keyword_rows(query,candidate_limit,source_type,folder,project,entities=entities),"keyword")
+        vector=_vector_rows(query,query_vector,candidate_limit,source_type,folder,project,entities=entities)
+        context=[]
+        if include_context and (source_type in (None,"raw_chat")):
+            from .context_retrieval import context_search
+            context=context_search(query_vector,candidate_limit)
+        merged={}
+        vector_max=max((r.get("score") or 0 for r in vector),default=1) or 1
+        for weight,group in ((.75,keyword),(1.15,vector)):
+            for r in group:
+                item=merged.setdefault(_result_key(r),dict(r)|{"_fusion":0.0,"retrieval_channels":[]})
+                item["_fusion"]+=weight/(20+r["rank"])
+                if group is vector: item["_fusion"]+=.035*((r.get("score") or 0)/vector_max)
+                item["retrieval_channels"].append("keyword" if group is keyword else "vector")
+        rows_by_message={r.get("message_id"):r for r in all_rows() if r.get("message_id")}
+        for window in context:
+            for position,message_id in enumerate(window["member_message_ids"]):
+                row=rows_by_message.get(message_id)
+                if not row or not _matches_filters(row,source_type,folder,project,expanded_names,expanded_paths): continue
+                key=_result_key(row); item=merged.setdefault(key,dict(row)|{"search_method":"hybrid","rank":0,"score":None,"_fusion":0.0,"retrieval_channels":[]})
+                center_distance=abs(position-(len(window["member_message_ids"])-1)/2); item["_fusion"]+=.92/(20+window["rank"])/(1+.08*center_distance)
+                item["retrieval_channels"].append("context"); item.setdefault("context_window_ids",[]).append(window["window_id"])
+        ranked=list(merged.values())
+        for item in ranked: item["_score"]=item.pop("_fusion"); item["retrieval_channels"]=list(dict.fromkeys(item["retrieval_channels"]))
+        ranked.sort(key=lambda r:r["_score"],reverse=True); diversified=_diversify(ranked,limit)
+        results=_format(diversified,"hybrid")
+        for formatted,raw in zip(results,diversified): formatted["retrieval_channels"]=raw["retrieval_channels"]; formatted["context_window_ids"]=raw.get("context_window_ids",[])
+        channel_contributions=len(keyword)+len(vector)+sum(len(w["member_message_ids"]) for w in context)
+        return {"query":query,"results":results,"observability":{"keyword_candidates":len(keyword),"vector_candidates":len(vector),"context_candidates":len(context),"hybrid_candidates":channel_contributions,"deduplicated_candidates":len(ranked),"returned":len(results),"requested_limit":limit}}
 
 def search(query, method="hybrid", limit=8, source_type=None, folder=None, project=None):
-    t=table()
-    if not t or not query.strip(): return []
-    if method == "keyword":
-        return _format(_keyword_rows(query,limit,source_type,folder,project),method)
-    elif method == "vector":
-        return _vector_rows(query,embed([query])[0],limit,source_type,folder,project)
-    else:
-        return search_detailed(query,limit,source_type,folder,project)["results"]
+    with _operation_snapshot():
+        t=table()
+        if not t or not query.strip(): return []
+        if method == "keyword":
+            return _format(_keyword_rows(query,limit,source_type,folder,project),method)
+        elif method == "vector":
+            return _vector_rows(query,embed([query])[0],limit,source_type,folder,project)
+        else:
+            return search_detailed(query,limit,source_type,folder,project)["results"]
 
 def message_context(message_id:str,before=2,after=2):
     rows=[r for r in all_rows() if r.get("source_type")=="raw_chat" and r.get("message_id")]
@@ -681,43 +745,48 @@ def message_context(message_id:str,before=2,after=2):
     selected=ordered[max(0,index-before):index+after+1]
     return {"core_message_id":target["message_id"],"messages":[{k:r.get(k) for k in ("message_id","role","content","source_path","raw_source","standardized_file","image_refs")}|{"is_core":r["message_id"]==target["message_id"]} for r in selected]}
 def get_document(source, chunk_id=None, context=1):
-    p=(VAULT/source).resolve()
-    if not is_formal_document(p) or not p.is_file(): raise ValueError("无效或不存在的知识文件")
-    raw, chunks=parse_markdown(p); index=next((i for i,x in enumerate(chunks) if x["chunk_id"]==chunk_id),None)
-    selected=chunks if index is None else chunks[max(0,index-context):index+context+1]
-    return {"source_path":source,"content":redact(raw),"chunks":selected}
+    with _operation_snapshot():
+        p=(_vault_path()/source).resolve()
+        if not is_formal_document(p) or not p.is_file(): raise ValueError("无效或不存在的知识文件")
+        raw, chunks=parse_markdown(p); index=next((i for i,x in enumerate(chunks) if x["chunk_id"]==chunk_id),None)
+        selected=chunks if index is None else chunks[max(0,index-context):index+context+1]
+        return {"source_path":source,"content":redact(raw),"chunks":selected}
 def overview():
-    if not active_workspace().initialized:
-        return {"status":"workspace_required","workspace_state":"uninitialized","workspace_id":None,"file_count":0,"chunk_count":0,"vector_count":0,"project_count":0,"embedding_model":CFG["model_name"],"index_status":"尚未选择工作区","last_sync":None,"last_result":{}}
-    s=state(); t=table(); count=t.count_rows() if t else 0; projects={x.split("/")[1] for x in s["files"] if x.startswith("02_项目/") and len(x.split("/"))>2}
-    freshness=index_freshness();model_state=local_model_status()
-    descriptor=_active_descriptor()
-    index_ready=bool(t and freshness['fresh']);loaded=model_state['state']=='loaded';installed=model_state['installation_state']=='installed'
-    return {"file_count":len(s["files"]),"chunk_count":count,"vector_count":count,"project_count":len(projects),"embedding_model":CFG["model_name"],"index_status":"就绪" if index_ready else "待同步" if t else "未建立","last_sync":s["last_sync"],"last_result":s["last_result"],"index_freshness":freshness,"active_generation":descriptor.get('generation'),"source_version":s.get('source_version') or _source_version(s.get('files',{})),"model_process":{"pid":os.getpid(),**model_state},"vector_model":model_state,"vector_index_ready":index_ready,"vector_query_available":bool(index_ready and installed),"vector_query_requires_model_load":bool(index_ready and installed and not loaded),"vector_query_ready":bool(index_ready and loaded),"vector_status_explanation":('本进程模型已加载，可立即执行向量召回' if loaded and index_ready else '向量索引可用；模型已安装但本进程尚未加载，keyword 查询不会触发向量召回' if index_ready and installed else '向量索引或模型尚未就绪')}
+    with _operation_snapshot():
+        if not _p("_WORKSPACE").initialized:
+            return {"status":"workspace_required","workspace_state":"uninitialized","workspace_id":None,"file_count":0,"chunk_count":0,"vector_count":0,"project_count":0,"embedding_model":CFG["model_name"],"index_status":"尚未选择工作区","last_sync":None,"last_result":{}}
+        s=state(); t=table(); count=t.count_rows() if t else 0; projects={x.split("/")[1] for x in s["files"] if x.startswith("02_项目/") and len(x.split("/"))>2}
+        freshness=index_freshness();model_state=local_model_status()
+        descriptor=_active_descriptor()
+        index_ready=bool(t and freshness['fresh']);loaded=model_state['state']=='loaded';installed=model_state['installation_state']=='installed'
+        return {"file_count":len(s["files"]),"chunk_count":count,"vector_count":count,"project_count":len(projects),"embedding_model":CFG["model_name"],"index_status":"就绪" if index_ready else "待同步" if t else "未建立","last_sync":s["last_sync"],"last_result":s["last_result"],"index_freshness":freshness,"active_generation":descriptor.get('generation'),"source_version":s.get('source_version') or _source_version(s.get('files',{})),"model_process":{"pid":os.getpid(),**model_state},"vector_model":model_state,"vector_index_ready":index_ready,"vector_query_available":bool(index_ready and installed),"vector_query_requires_model_load":bool(index_ready and installed and not loaded),"vector_query_ready":bool(index_ready and loaded),"vector_status_explanation":('本进程模型已加载，可立即执行向量召回' if loaded and index_ready else '向量索引可用；模型已安装但本进程尚未加载，keyword 查询不会触发向量召回' if index_ready and installed else '向量索引或模型尚未就绪')}
 def all_rows():
     t=table(); return [] if not t else t.to_arrow().to_pylist()
 def build_map():
-    rows=all_rows()
-    if not rows: MAP_PATH.parent.mkdir(parents=True,exist_ok=True); MAP_PATH.write_text("[]","utf-8"); return []
-    vec=np.array([r["vector"] for r in rows],dtype="float32")
-    if len(rows)>=4:
-        import umap; xy=umap.UMAP(n_components=2,n_neighbors=min(15,len(rows)-1),min_dist=.15,metric="cosine",random_state=42).fit_transform(vec)
-    elif len(rows)>=2:
-        from sklearn.decomposition import PCA; xy=PCA(n_components=2).fit_transform(vec)
-    else: xy=np.array([[0.,0.]])
-    data=[{k:r.get(k) for k in ("chunk_id","source_path","document_title","section_title","knowledge_layer","project","content")} | {"x":float(x),"y":float(y)} for r,(x,y) in zip(rows,xy)]
-    MAP_PATH.parent.mkdir(parents=True,exist_ok=True); MAP_PATH.write_text(json.dumps(data,ensure_ascii=False),"utf-8"); return data
+    with _operation_snapshot():
+        map_path=Path(_p("MAP_PATH"))
+        rows=all_rows()
+        if not rows: map_path.parent.mkdir(parents=True,exist_ok=True); map_path.write_text("[]","utf-8"); return []
+        vec=np.array([r["vector"] for r in rows],dtype="float32")
+        if len(rows)>=4:
+            import umap; xy=umap.UMAP(n_components=2,n_neighbors=min(15,len(rows)-1),min_dist=.15,metric="cosine",random_state=42).fit_transform(vec)
+        elif len(rows)>=2:
+            from sklearn.decomposition import PCA; xy=PCA(n_components=2).fit_transform(vec)
+        else: xy=np.array([[0.,0.]])
+        data=[{k:r.get(k) for k in ("chunk_id","source_path","document_title","section_title","knowledge_layer","project","content")} | {"x":float(x),"y":float(y)} for r,(x,y) in zip(rows,xy)]
+        map_path.parent.mkdir(parents=True,exist_ok=True); map_path.write_text(json.dumps(data,ensure_ascii=False),"utf-8"); return data
 def graph():
-    nodes={}; edges=[]; files=scan_files()
-    by_stem={}
-    for candidate in files: by_stem.setdefault(candidate.stem,rel(candidate))
-    for p in files:
-        source=rel(p); nodes[source]={"id":source,"label":p.stem,"layer":layer_project(source)[0]}; text=p.read_text("utf-8-sig",errors="replace")
-        parent="dir:"+str(Path(source).parent).replace("\\","/"); nodes.setdefault(parent,{"id":parent,"label":str(Path(source).parent),"layer":"目录"}); edges.append({"source":parent,"target":source,"type":"目录"})
-        for target in re.findall(r"\[\[([^\]|#]+)",text):
-            match=by_stem.get(Path(target).stem)
-            if match: edges.append({"source":source,"target":match,"type":"Wikilink"})
-        for target in re.findall(r"\[[^]]+\]\(([^)]+\.md)(?:#[^)]+)?\)",text):
-            q=(p.parent/target).resolve()
-            if is_allowed(q) and q.exists(): edges.append({"source":source,"target":rel(q),"type":"Markdown链接"})
-    return {"nodes":list(nodes.values()),"edges":edges}
+    with _operation_snapshot():
+        nodes={}; edges=[]; files=scan_files()
+        by_stem={}
+        for candidate in files: by_stem.setdefault(candidate.stem,rel(candidate))
+        for p in files:
+            source=rel(p); nodes[source]={"id":source,"label":p.stem,"layer":layer_project(source)[0]}; text=p.read_text("utf-8-sig",errors="replace")
+            parent="dir:"+str(Path(source).parent).replace("\\","/"); nodes.setdefault(parent,{"id":parent,"label":str(Path(source).parent),"layer":"目录"}); edges.append({"source":parent,"target":source,"type":"目录"})
+            for target in re.findall(r"\[\[([^\]|#]+)",text):
+                match=by_stem.get(Path(target).stem)
+                if match: edges.append({"source":source,"target":match,"type":"Wikilink"})
+            for target in re.findall(r"\[[^]]+\]\(([^)]+\.md)(?:#[^)]+)?\)",text):
+                q=(p.parent/target).resolve()
+                if is_allowed(q) and q.exists(): edges.append({"source":source,"target":rel(q),"type":"Markdown链接"})
+        return {"nodes":list(nodes.values()),"edges":edges}
