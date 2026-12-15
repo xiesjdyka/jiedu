@@ -80,7 +80,7 @@ Console 启动后提供 OpenAPI 文档：`http://127.0.0.1:8765/api/docs`。以�
 
 ## 检索
 
-- `GET /api/search?q=...&mode=hybrid&limit=10`
+- `GET /api/search?q=...&mode=hybrid&limit=10`（命中 `03_知识/` 条件方法卡时随结果返回 `triggers`/`applies_when`/`not_when`/`condition_match`，并在 `ontology_routing` 中透出 `one_hop_paths`/`triggered_paths`/`triggered_docs`/`suppressed_triggers`）
 - `GET /api/search/context/{message_id}`
 - `GET /api/document?path=...`
 - `GET /api/map`、`GET /api/graph`
@@ -89,6 +89,8 @@ Console 启动后提供 OpenAPI 文档：`http://127.0.0.1:8765/api/docs`。以�
 
 - `GET /api/original-archives`
 - `POST /api/original-archives/refresh`
+- `POST /api/original-archives/official-export/preview`（ChatGPT / Claude 官方 `.zip` 导出包零写入扫描预览，支持 JSON 本地路径或 `multipart/form-data` / `zip` 上传，256 MiB 限额返回 413）
+- `POST /api/original-archives/official-export/import`（幂等无损落盘至 `90_原始档案`，防 Zip Slip / 符号链接 / Zip Bomb）
 - `GET /api/local-sources/status`（全量本机来源状态与只读结构化 `diagnostics` 诊断字段）
 - `POST /api/local-sources/{source_id}/retry`（按来源触发安全同步重试，暂停或未启用时如实返回原因）
 - `GET /api/session-archives`
@@ -101,6 +103,8 @@ Session 写入只追加 L0 原文，不等于正式知识写入。
 
 ## 受控知识变化
 
+- `GET /api/wiki/guide`（获取活体 Wiki 整理引导及两阶段项目体检提示词 `project_audit_prompt` / `project_audit_prompts`）
+- `POST /api/client-access/wiki/status`（受控外部状态查询，强制要求同时具备 `formal:read` 与 `evidence:read` 双重授权）
 - `POST /api/memory/candidates`
 - `POST /api/memory/candidates/{id}/review`
 - `GET /api/memory/candidates/{id}/dry-run`
@@ -182,12 +186,12 @@ Owner 接口：POST /api/client-access/clients 接受 client_type=custom、trans
 
 ## MCP 工具与按权限档位裁剪
 
-自 `v1.2.26` 起，MCP 服务端支持通过 `kb mcp --tool-profile <core|organizer|full>` 或环境变量 `KNOWLEDGE_BRIDGE_TOOL_PROFILE` 按三档控制 `tools/list` 可见工具面（全部注册工具共 43 项，默认 `core` 档位以降低客户端上下文开销与误调用面；使用通用 `scripts/mcp_stdio.py` 入口时请通过环境变量 `KNOWLEDGE_BRIDGE_TOOL_PROFILE` 指定档位）：
+自 `v1.2.26` 起，MCP 服务端支持通过 `kb mcp --tool-profile <core|organizer|full>`、`scripts/mcp_stdio.py --tool-profile <core|organizer|full>` 或环境变量 `KNOWLEDGE_BRIDGE_TOOL_PROFILE` 按三档控制 `tools/list` 可见工具面（全部注册工具共 43 项，默认 `core` 档位以降低客户端上下文开销与误调用面；`scripts/mcp_stdio.py` 会透传 `--tool-profile` 等参数并强制拒绝非 `stdio` 的 `--transport` 参数）：
 
 - **`core`（默认日常档位，11 项核心工具）**：`knowledge_search`、`get_document`、`get_current_state`、`get_project_state`、`memory_bootstrap`、`save_to_inbox`、`request_knowledge_change`、`save_raw_conversation`、`get_raw_message`、`client_identity`、`knowledge_organize`。
   - 其中 **`knowledge_organize(action, payload)`** 作为统一知识整理入口，收口分发 15 个批量整理 / 活体百科 / 连续整理动作（`knowledge_wiki_*`、`organization_*`、`continuous_*`）。
 - **`organizer` 档位**：在 `core` 基础上额外展开上述 15 个独立整理工具与 `session_archive`（+16 项）。
-- **`full` 档位**：暴露全部 43 项注册工具（含 11 项默认隐藏的历史兼容工具：`context_state`、`keyword_search`、`vector_search`、`hybrid_search`、`search_memory`、`create_memory_candidate`、`session_start`、`session_append`、`session_status`、`session_end`、`refresh_memory_context`）。
+- **`full` 档位**：暴露全部 43 项注册工具（含 11 项默认隐藏的历史兼容工具：`context_state`、`keyword_search`、`vector_search`、`hybrid_search`、`search_memory`、`create_memory_candidate`、`session_start`、`session_append`、`session_status`、`session_end`、`refresh_memory_context`；其中 `session_status`、`session_end`、`refresh_memory_context` 均已纳入权限与审计闭环）。
 - **受保护对象工具动态可见性**：`request_access_confirmation`、`read_protected_object`、`list_authorized_objects`、`read_authorized_object`、`read_authorized_text` 共 5 项工具，仅在客户端持有有效的 `protected` 作用域 `ASK` 授权策略时才会出现在 `core` / `organizer` 可见列表中。
 
 `knowledge_search` 默认使用混合检索，并与受控 Console 检索路径共用按需启停的独立向量编码进程，避免每个 MCP 进程各自加载模型；Console 或向量服务暂时不可用时，语义请求会诚实回退至有界段落检索并附带 `fallback_reason`。

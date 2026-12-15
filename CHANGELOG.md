@@ -1,12 +1,28 @@
 # 界渡全历史真实演进编年史（CHANGELOG）
 
-> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.2.26`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
+> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.2.28`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
 >
 > 第二部分记录的是 `v1.1.0` 首次剥离私人资料开源之前的本地原型孵化期（`2026-07` – `2026-10`），如实标注来源于早期本地构建与开发提交留档，不冒充公开仓库早期提交。
 
 ---
 
-## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.2.26`）
+## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.2.28`）
+
+### 里程碑八：官方导出包无损导入、隐私与 MCP 纵深加固、`03_知识` 条件路由与全仓路径动态化收官（2026-12-13 – 2026-12-15）
+
+#### `v1.2.28` · `2026-12-15 20:36`（程序热更新，保留 `1.2.23` 无边框桌面外壳）
+- **GitHub 核验**：[Release `1.2.28`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.28) · Release [`7f0710d`](https://github.com/xiesjdyka/jiedu/commit/7f0710d) · 条件路由与一跳召回 [`5fd1617`](https://github.com/xiesjdyka/jiedu/commit/5fd1617) · 路径动态化批次 2–4 [`6c2605d`](https://github.com/xiesjdyka/jiedu/commit/6c2605d) / [`2758fa7`](https://github.com/xiesjdyka/jiedu/commit/2758fa7) / [`c574c91`](https://github.com/xiesjdyka/jiedu/commit/c574c91) · 管家融入主壳体与界面精修 [`e892fdd`](https://github.com/xiesjdyka/jiedu/commit/e892fdd) · [更新说明](docs/changes-1.2.28.md)
+- **21 模块运行期路径动态化收官与 AST 零冻结白名单**：完成批次 2 至批次 4（覆盖 `core`/`session_manager`/`web`/`watcher`/`knowledge_governance`、证据与会话链 8 模块及治理收官 6 模块）的运行期路径动态化改造与 `on_workspace_switch` 缓存清理钩子；`tests/test_import_time_paths_guard.py` 中三张导入期静态路径 AST 允许名单全部清零为 `{}`，为未来免重启安全切换工作区打通全部底层前提（当前控制台运行链路仍保持受控重启切换流程）。
+- **`03_知识/` 条件路由融合、一跳召回修复与管家职责强化**：在 `knowledge_entities.py` 落地零外部依赖的 `triggers` / `applies_when` / `not_when` 条件路由解析与评估（仅对 `03_知识/` 生效）；`passage_search.py` 与 `retrieval.py` 修复零词面命中时一跳关联与条件触发被跳过的问题，支持 `not_when` 精准降权与 `canonical_redirect` 规避不适用目标；`local_butler.py` 明确「产品导览 / 知识查证 / 本机排障」三项职责，`prompt_templates.py` 新增临时限定词禁泛化为永久规则约束；新增 615 行专项回归 `tests/test_active_association_routing.py`，CI 覆盖扩容至 **56 个 Python 测试模块 + 1 个 JS 测试**。
+- **管家融入主壳体与全站界面精修**：将智能管家页深度融入主界面壳体（保留主侧栏、支持 ≥1280px 历史窄栏折叠记忆、顶栏「更多」弹层、输入区快捷三档检索范围切换器 `#butlerScopeButton` 与答复出处小卡 `sourceChips`）；清理全站套娃双边框与冗余死样式（其中 `access.css`/`home.css`/`knowledge.css` 净瘦约 9 KB，并重构 `butler.css`/`shell.css` 主壳体布局与多级折叠引导线），统一弹窗默认标题焦点与深浅主题禁用按钮对比度，静态缓存更新至 `?v=b4-r7`。
+
+#### `v1.2.27` · `2026-12-13 23:01`（程序热更新，保留 `1.2.23` 无边框桌面外壳）
+- **GitHub 核验**：[Release `1.2.27`](https://github.com/xiesjdyka/jiedu/releases/tag/1.2.27) · Tag [`8a32a09`](https://github.com/xiesjdyka/jiedu/commit/8a32a09) · Release [`7194247`](https://github.com/xiesjdyka/jiedu/commit/7194247) · 隐私/MCP/说明书/CI 加固 [`7394d27`](https://github.com/xiesjdyka/jiedu/commit/7394d27) · 官方导出包与项目体检 [`c791da1`](https://github.com/xiesjdyka/jiedu/commit/c791da1) · 路径动态化批次 1 [`bec0601`](https://github.com/xiesjdyka/jiedu/commit/bec0601) · 前端界面与展示图上线 [`57e9dea`](https://github.com/xiesjdyka/jiedu/commit/57e9dea) · [更新说明](docs/changes-1.2.27.md)
+- **ChatGPT / Claude 官方导出包（`.zip`）无损导入与项目体检提示词**：新增 `knowledge_bridge/official_export_import.py`（含 Zip Slip / 符号链接 / Zip Bomb 体积与压缩比硬防护）及 `POST /api/original-archives/official-export/{preview|import}`（全仓 HTTP 路由增至 263 项），配套前端拖拽与本机大包路径两步预览导入界面；新增 `claude_web` 来源注册；在 `prompt_templates.py` 与 `GET /api/wiki/guide` 新增「项目体检与归并重整」两阶段提示词及前端默认折叠入口；`organizer.py` 与 `session_archive.py` 纳入 `TOOL` 角色围栏防幻觉双保险；新增 1,029 行回归 `tests/test_official_export_import.py`。
+- **隐私纵深安全、MCP 4 处权限补洞与 28 项管家说明书焕新**：彻底清零公开仓（含 `session_archive.py`、`memory_compiler/compiler.py` 与测试夹具）个人隐私词，并在 `tests/test_product_help_current.py` 建立不可逆加盐 SHA-256 防回流单测；封堵 MCP 4 处权限与审计缺口（`session_status`、`session_end`、`refresh_memory_context` 及 `POST /api/client-access/wiki/status` 双重 `formal+evidence` 读权校验）；`scripts/mcp_stdio.py` 支持透传 `--tool-profile` 并拒绝非 `stdio` 传输参数；`writer_core.atomic` 统一复用 `durable_state.replace_bytes`（12 次 Windows 文件锁重试 + `fsync`）；重写全部 28 项 `product_capabilities.json` 说明书并支持 CRLF/LF 无关哈希与 `--check`/`--refresh-hashes` CLI；隔离 3 处污染 `data/` 的单测并将 CI 由 36 扩容至 55 个 Python 测试模块（`8a32a09` 同步修复 `test_hermes_worker_recovery` 的 `selected_db_path` 隔离 mock）。
+- **路径动态化底座（批次 1）与首页高清展示图上线**：新增 `knowledge_bridge/_lazy_paths.py`（PEP 562 兼容 mock 懒路径代理）、`workspace.py` 运行期指针与 `ContextVar` 隔离 API、L 族 5 模块动态化及 `tests/test_import_time_paths_guard.py` AST 守卫；上线 2 张 `2880×1800` 脱敏高清展示图（`docs/assets/home-studio.png` 与 `wiki-diff.png`）并正式启用 README 首页展示，静态资源升级至 `?v=b4-r4`。
+
+---
 
 ### 里程碑七：Phase 3 整理治理、全栈架构瘦身、MCP 瘦身与原话防幻觉门禁（2026-12-11 – 2026-12-13）
 

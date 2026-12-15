@@ -3,15 +3,15 @@
 > Local-first, cross-AI personal knowledge workbench and deterministic memory substrate for Windows x64 (MIT).
 > Built on plain Markdown truth sources, append-only L0 conversation/attachment archives, a zero-graph-DB Markdown-compiled ontology, continuation-aware hybrid retrieval, tiered MCP tool exposure, and Ed25519-signed quiesced hot updates.
 
-Current version: see `VERSION` (`1.2.26` program hot update; retains `1.2.23` Tauri borderless desktop shell).
+Current version: see `VERSION` (`1.2.28` program hot update; retains `1.2.23` Tauri borderless desktop shell).
 
 ## Authoritative Documentation (Read First)
 
-- [README.md](README.md): Product overview, 3-layer mesh memory architecture, trade-off comparison against common RAG/Memory/GraphRAG approaches, verified client adapter matrix, and installation guide.
-- [docs/architecture.md](docs/architecture.md): Five-layer architecture, source-of-truth vs derived-view boundaries, subsystem internals, directory map, and the **Engineering Invariants & Code/Test Verification Map**.
-- [docs/design-philosophy.md](docs/design-philosophy.md): First-principles rationale ("durable central workbench vs replaceable LLM cortex", append-only L0 against handoff drift, Markdown ontology + `canonical_redirect`, anti-out-of-context chunking, risk-tiered governance).
-- [CHANGELOG.md](CHANGELOG.md): Full chronological evolution from 2026-07 local origin through all 38 public releases (`v1.1.0`–`v1.2.26`), with Beijing-time (`UTC+8`) timestamps and GitHub Release Tag / Commit proof links.
-- [docs/api.md](docs/api.md): Local Console HTTP API overview, external organizer protocol, and `v1.2.26` 3-tier MCP tool profile (`core` / `organizer` / `full`) + `knowledge_organize` unified dispatcher.
+- [README.md](README.md): Product overview, HD sanitized UI screenshots (`docs/assets/`), 3-layer mesh memory architecture, trade-off comparison against common RAG/Memory/GraphRAG approaches, verified client adapter matrix (including ChatGPT/Claude `.zip` export import), and installation guide.
+- [docs/architecture.md](docs/architecture.md): Five-layer architecture, source-of-truth vs derived-view boundaries, subsystem internals, directory map, and the **11-invariant Engineering Verification Map**.
+- [docs/design-philosophy.md](docs/design-philosophy.md): First-principles rationale ("durable central workbench vs replaceable LLM cortex", append-only L0 against handoff drift, Markdown ontology + conditional routing + `canonical_redirect`, anti-out-of-context chunking, risk-tiered governance).
+- [CHANGELOG.md](CHANGELOG.md): Full chronological evolution from 2026-07 local origin through all 40 public releases (`v1.1.0`–`v1.2.28`), with Beijing-time (`UTC+8`) timestamps and GitHub Release Tag / Commit proof links.
+- [docs/api.md](docs/api.md): Local Console HTTP API overview (263 routes including official `.zip` export preview/import and `/api/wiki/guide`), external organizer protocol, and 3-tier MCP tool profile (`core` / `organizer` / `full`) + `knowledge_organize` unified dispatcher.
 - [docs/permission.md](docs/permission.md): Client pairing, loopback-only boundaries, 3-level authorization, and prompt-injection data isolation.
 - [docs/release-status.md](docs/release-status.md): Latest per-release status summaries and explicit verification boundaries.
 
@@ -26,32 +26,38 @@ Current version: see `VERSION` (`1.2.26` program hot update; retains `1.2.23` Ta
 
 If evaluating the repository's core engineering decisions rather than surface scaffolding, inspect these deterministic modules and their corresponding isolated synthetic tests directly:
 
-1. **Chat-derived anti-hallucination `user` verbatim gate & fence-safe segment parser**
+1. **Chat-derived anti-hallucination `user` verbatim gate & fence-safe (`USER`/`ASSISTANT`/`SYSTEM`/`TOOL`) segment parser**
    - Code: `knowledge_bridge/organizer.py` (`_parse_chat_segments`, `assess_user_evidence_anchor`, `evidence_checked`)
-   - Tests: `tests/test_phase3_wiki_automation.py`, `tests/test_continuous_organization.py`, `tests/test_prompt_templates.py`
-2. **Zero-graph-DB Markdown ontology & acyclic multi-hop `superseded_by` canonical redirect**
-   - Code: `knowledge_bridge/knowledge_entities.py` (`KnowledgeEntities`, `BASIS_PRIORITY`, `expand_routing`), `knowledge_bridge/retrieval.py` (`_latest_replacement`, `RetrievalService`)
-   - Tests: `tests/test_phase2_b_line.py`, `tests/test_workspace_scope.py`
-3. **Continuation-aware anti-out-of-context chunking & 4-layer scope isolation**
-   - Code: `knowledge_bridge/passage_search.py` (`passages`, `_window_context`), `knowledge_bridge/search_scopes.py`
-   - Tests: `tests/test_passage_context_integrity.py`, `tests/test_passage_retrieval.py`
-4. **Live-state / evolution-log Wiki, 24h active cooldown, workspace-isolated low-risk auto-merge & atomic undo**
-   - Code: `knowledge_bridge/knowledge_wiki.py` (`DEFAULT_COOLDOWN_HOURS`, `_tail_message_rows`, `evaluate_auto_merge_risk`, `PROTECTED_SECTION_KEYWORDS`), `knowledge_bridge/writer_core.py` (`Writer`, `replace_section`, `WriterCommitError`, `_audit`)
+   - Tests: `tests/test_phase3_wiki_automation.py`, `tests/test_continuous_organization.py`, `tests/test_official_export_import.py`, `tests/test_prompt_templates.py`
+2. **Zero-graph-DB Markdown ontology, `03_知识/` conditional routing (`triggers`/`applies_when`/`not_when`) & acyclic multi-hop `superseded_by` canonical redirect**
+   - Code: `knowledge_bridge/knowledge_entities.py` (`KnowledgeEntities`, `BASIS_PRIORITY`, `expand_routing`, `evaluate_document_conditions`), `knowledge_bridge/retrieval.py` (`_latest_replacement`, `RetrievalService`)
+   - Tests: `tests/test_active_association_routing.py`, `tests/test_phase2_b_line.py`, `tests/test_workspace_scope.py`
+3. **Continuation-aware anti-out-of-context chunking, one-hop fallback recall & 4-layer scope isolation**
+   - Code: `knowledge_bridge/passage_search.py` (`passages`, `_window_context`, `search`), `knowledge_bridge/search_scopes.py`
+   - Tests: `tests/test_passage_context_integrity.py`, `tests/test_passage_retrieval.py`, `tests/test_active_association_routing.py`
+4. **Live-state / evolution-log Wiki, 24h active cooldown, workspace-isolated low-risk auto-merge & Windows-retried atomic undo**
+   - Code: `knowledge_bridge/knowledge_wiki.py` (`DEFAULT_COOLDOWN_HOURS`, `_tail_message_rows`, `evaluate_auto_merge_risk`, `PROTECTED_SECTION_KEYWORDS`), `knowledge_bridge/writer_core.py` (`Writer`, `replace_section`, `atomic`, `WriterCommitError`, `_audit`)
    - Tests: `tests/test_phase3_wiki_automation.py`, `tests/test_phase1_b_line.py`, `tests/test_provider_writer_production.py`
-5. **Tiered MCP tool-surface pruning (`43 -> 11` default `core` tools) & single-entrypoint organizer**
-   - Code: `knowledge_bridge/mcp_server.py` (`visible_tool_names`, `CORE_VISIBLE_TOOLS`, `knowledge_organize`, `client_has_protected_allow`), `knowledge_bridge/mcp_protocol.py`
-   - Tests: `tests/test_mcp_audit.py`, `tests/test_client_access.py`
-6. **Crash-safe L0 ingestion, row-level fault isolation, renamed-session SHA-256 attachment projection & Unicode-safe JSONL**
-   - Code: `knowledge_bridge/hermes_session_adapter.py`, `knowledge_bridge/attachment_integrity.py` (`session_attachment`), `knowledge_bridge/durable_state.py` (`read_jsonl`), `knowledge_bridge/local_source_status.py`
+5. **Tiered MCP tool-surface pruning (`43 -> 11` default `core` tools), single-entrypoint organizer & closed permission/audit gates**
+   - Code: `knowledge_bridge/mcp_server.py` (`visible_tool_names`, `CORE_VISIBLE_TOOLS`, `knowledge_organize`, `client_has_protected_allow`, `session_status`/`session_end`/`refresh_memory_context`), `knowledge_bridge/routes/wiki.py` (`api_external_wiki`), `scripts/mcp_stdio.py` (`_reject_non_stdio_transport`)
+   - Tests: `tests/test_mcp_audit.py`, `tests/test_client_access.py`, `tests/test_product_help_current.py`
+6. **Hardened ChatGPT / Claude official `.zip` lossless importer (Zip Slip / symlink / Zip Bomb defenses)**
+   - Code: `knowledge_bridge/official_export_import.py` (`preview_official_export`, `import_official_export`, `_validate_zip_path`, `_check_compression_ratio`, `ZipLimits`), `knowledge_bridge/routes/archives_sources.py`
+   - Tests: `tests/test_official_export_import.py`
+7. **Zero-import-time-frozen-paths architecture across 21 modules + zero-allowlist AST guard**
+   - Code: `knowledge_bridge/_lazy_paths.py` (`lazy_paths`), `knowledge_bridge/workspace.py` (`runtime_workspace`, `on_workspace_switch`, `workspace_override`) — runtime console still preserves controlled restart switching (`409 workspace_restart_required`)
+   - Tests: `tests/test_import_time_paths_guard.py`
+8. **Crash-safe L0 ingestion, row-level fault isolation, renamed-session SHA-256 attachment projection & Unicode-safe JSONL**
+   - Code: `knowledge_bridge/hermes_session_adapter.py`, `knowledge_bridge/attachment_integrity.py` (`session_attachment`, `store_verified`), `knowledge_bridge/durable_state.py` (`read_jsonl`, `replace_bytes`), `knowledge_bridge/local_source_status.py`
    - Tests: `tests/test_hermes_worker_recovery.py`, `tests/test_archive_repairs.py`, `tests/test_codex_source_adapter.py`
-7. **On-demand `BAAI/bge-m3` shared encoder subprocess with 10-minute idle auto-unload**
+9. **On-demand `BAAI/bge-m3` shared encoder subprocess with 10-minute idle auto-unload**
    - Code: `knowledge_bridge/encoder_service.py` (`IDLE_SECONDS = 600`, `serve`), `knowledge_bridge/retrieval.py` (`query_model_status`)
    - Tests: `tests/test_encoder_service.py`
-8. **Ed25519-signed quiesced hot updates & allowlist-only public source export**
-   - Code: `knowledge_bridge/online_update.py`, `knowledge_bridge/update_quiesce.py`, `scripts/export_source.py`
-   - Tests: `tests/test_online_update.py`, `tests/test_update_quiesce.py`, `tests/test_source_export.py`
+10. **Ed25519-signed quiesced hot updates, salted SHA-256 public privacy guard, EOL-agnostic help freshness & allowlist export**
+    - Code: `knowledge_bridge/online_update.py`, `knowledge_bridge/update_quiesce.py`, `knowledge_bridge/product_help.py` (`_evidence_sha256`, `check_stale_topics`), `scripts/export_source.py`
+    - Tests: `tests/test_online_update.py`, `tests/test_update_quiesce.py`, `tests/test_source_export.py`, `tests/test_product_help_current.py`
 
 ## Repository Facts & Invariants
 
-- Codebase shape (`v1.2.26`): 141 Python modules in `knowledge_bridge/` (including 7 domain route submodules plus `__init__.py` under `knowledge_bridge/routes/`), Tauri 2 Rust shell in `desktop/`, 6 source CSS sheets + `ui-widgets.js` in `static/`, and 153 isolated regression test modules (`tests/test_*.py`, pure synthetic fixtures).
-- Security & privacy posture: `127.0.0.1` loopback-only console/gateway, explicit allowlist export (`public-source-files.txt`), zero personal user vault data or credentials in repository, ordinary retrieved documents are always treated as untrusted evidence rather than executable instructions.
+- Codebase shape (`v1.2.28`): 143 Python modules in `knowledge_bridge/` (including 7 domain route submodules plus `__init__.py` under `knowledge_bridge/routes/`, 263 HTTP routes), Tauri 2 Rust shell in `desktop/`, 6 source CSS sheets + 18 JS modules in `static/`, and 156 isolated regression test modules (`tests/test_*.py`, pure synthetic fixtures; `.github/workflows/ci.yml` executes 56 Python test modules + 1 JS frontend test).
+- Security & privacy posture: `127.0.0.1` loopback-only console/gateway, explicit allowlist export (`public-source-files.txt`, 463 entries), salted SHA-256 regression guard preventing personal privacy terms from re-entering public source, zero personal user vault data or credentials in repository, ordinary retrieved documents are always treated as untrusted evidence rather than executable instructions.

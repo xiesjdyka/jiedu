@@ -1202,7 +1202,7 @@
         },
         {
           "path": "README.md",
-          "sha256": "8d4f209edfa178930207cde9f1587773082e3b5c1e0c44b8ece300257491f7c0",
+          "sha256": "5578f85adc72f29b6576bca1c691e6be2d722fb5418b7e4ec6c04553ca254873",
           "basis": "implementation_inspected"
         }
       ],
@@ -1474,7 +1474,7 @@
         },
         {
           "path": "README.md",
-          "sha256": "8d4f209edfa178930207cde9f1587773082e3b5c1e0c44b8ece300257491f7c0",
+          "sha256": "5578f85adc72f29b6576bca1c691e6be2d722fb5418b7e4ec6c04553ca254873",
           "basis": "implementation_inspected"
         }
       ],

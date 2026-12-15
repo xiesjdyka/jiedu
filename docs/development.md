@@ -10,12 +10,12 @@ pwsh -NoProfile -File scripts/setup.ps1 -PythonExecutable python
 ## 目录
 
 ```text
-knowledge_bridge/   Python 核心后端（141 模块）、routes/（7 业务域路由子模块，含 __init__.py 共 8 文件）、MCP、权限、本体与活体 Wiki
+knowledge_bridge/   Python 核心后端（143 模块）、routes/（7 业务域路由子模块，含 __init__.py 共 8 文件，263 路由）、MCP、权限、本体、条件路由、官方导出导入与活体 Wiki
 desktop/            Tauri 2 (Rust) 无边框一体化桌面外壳与安装包构建脚本
-memory_compiler/    核心背景编译器
+memory_compiler/    核心背景编译器（已全量脱敏，仅发布算法与 schema）
 importers/          原始数据导入工具
-static/             无框架 Web Console（6 份源码级双主题样式、独立控件与透明诊断）
-tests/              153 份隔离 fixture 与自动化回归测试套件（纯合成数据）
+static/             无框架 Web Console（6 份源码级双主题样式、18 份 JS、管家主壳体融合与透明诊断）
+tests/              156 份隔离 fixture 与自动化回归测试套件（纯合成数据，CI 实跑 56 Python + 1 JS）
 docs/               系统架构、设计哲学、API 与逐版变更文档
 examples/           只读客户端示例
 ```
@@ -35,6 +35,8 @@ examples/           只读客户端示例
 - 不用摘要替换原始会话。
 - 不通过 UI 绕过后端权限。
 - 测试数据只能进入临时目录，不能进入真实 Vault、Session 或 `data/`。
+- 零导入期静态路径冻结：模块内涉及工作区或本机数据目录的路径不得在 `import` 时写死，须通过 `workspace.py` 与 `_lazy_paths.lazy_paths` 动态解析（由 `tests/test_import_time_paths_guard.py` 零允许名单 AST 守卫强制检查）。
+- 零公开仓隐私词回流与管家说明书同步：提交前须通过 `tests/test_product_help_current.py`（加盐 SHA-256 隐私防回流）及 `python -m knowledge_bridge.product_help --check` 核对 28 项说明书证据哈希。
 
 ## 测试与质量
 
