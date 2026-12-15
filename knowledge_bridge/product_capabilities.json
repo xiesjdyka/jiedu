@@ -350,7 +350,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/hermes_session_adapter.py",
-          "sha256": "2991d4bc4a876d0abdb9dac065f5b5922f87f4ff5ed0d829e2c0a28f191ee56e",
+          "sha256": "71ddbd6daa7f4fad28c8659f1e836f4d9f92edff57b99992bd26ff9c7f5a3d9b",
           "basis": "implementation_inspected_20261001"
         },
         {
@@ -436,7 +436,7 @@
         },
         {
           "path": "knowledge_bridge/session_archive.py",
-          "sha256": "6c6dcd78d54296845f3bc39df15b7f258da70758c454148fac90e38ca43f1027",
+          "sha256": "9f8d2a112d33c5f06b3975e7401d2e32ddaf8329d36aa8069aba189246a205d1",
           "basis": "implementation_inspected"
         },
         {
@@ -645,7 +645,7 @@
         },
         {
           "path": "knowledge_bridge/context_retrieval.py",
-          "sha256": "44ebac11890b4c0421ed6ed25aee85655a87ccc222fe05371239926cfd93c249",
+          "sha256": "7e1ab667c417614e5b64f14a4aa2d6a5379d83d53600caf2052bc36fd9875307",
           "basis": "implementation_inspected"
         },
         {
@@ -704,7 +704,7 @@
         },
         {
           "path": "knowledge_bridge/memory_pipeline.py",
-          "sha256": "08b81cd18a0339e307ff2eb7a8e87938302c199311bfda9cf7d6ec1dbffad3e7",
+          "sha256": "960f694f1429ca84bf09a1bbf09cde01a9a9d7102ba5aa16921b0fb464595649",
           "basis": "implementation_inspected"
         }
       ],
@@ -788,7 +788,7 @@
         },
         {
           "path": "knowledge_bridge/memory_pipeline.py",
-          "sha256": "08b81cd18a0339e307ff2eb7a8e87938302c199311bfda9cf7d6ec1dbffad3e7",
+          "sha256": "960f694f1429ca84bf09a1bbf09cde01a9a9d7102ba5aa16921b0fb464595649",
           "basis": "implementation_inspected"
         }
       ],
@@ -1276,12 +1276,12 @@
       "evidence": [
         {
           "path": "knowledge_bridge/manual_extraction.py",
-          "sha256": "685b1059ac0dc40d975754843bbf8eb9edce76c6d5fb9b1c04d2d3b9b3ce28c1",
+          "sha256": "5a2cb4c5272521afb8db16bc607ef84f5446be662500c8966befcbaca57d9e3b",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/memory_pipeline.py",
-          "sha256": "08b81cd18a0339e307ff2eb7a8e87938302c199311bfda9cf7d6ec1dbffad3e7",
+          "sha256": "960f694f1429ca84bf09a1bbf09cde01a9a9d7102ba5aa16921b0fb464595649",
           "basis": "implementation_inspected"
         }
       ],

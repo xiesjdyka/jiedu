@@ -1,15 +1,52 @@
 """Read-only ingestion of Hermes Desktop's stable SQLite session store."""
 from __future__ import annotations
 import hashlib,json,logging,mimetypes,os,re,shutil,sqlite3,tempfile,threading,time
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import datetime,timezone
 from pathlib import Path
+from ._lazy_paths import lazy_paths
+from . import session_manager as _session_manager
 from .core import ROOT
 from .workspace import PROGRAM_ROOT, active_workspace
-from .session_manager import session_start,session_append,session_status,list_sessions,update_session_metadata
+from .session_manager import session_start,session_append,session_status,list_sessions,update_session_metadata,_archive_path
 from .conversation_visibility import hermes_exclusions, message_structure_reason
-from .session_manager import ARCHIVE_ROOT,_archive_path
-STATE=active_workspace().sync/"hermes-adapter.json"
+
+_OP_SNAPSHOT: ContextVar[dict | None] = ContextVar("jiedu_hermes_adapter_op_snapshot", default=None)
+
+
+def _snap_val(key: str, fallback):
+    snap = _OP_SNAPSHOT.get()
+    if snap is None:
+        return fallback()
+    if key not in snap:
+        snap[key] = fallback()
+    return snap[key]
+
+
+def _snap_workspace():
+    return _snap_val("workspace", active_workspace)
+
+
+_paths = lazy_paths(globals(), {
+    "STATE": lambda _g: _snap_val("state", lambda: _snap_workspace().sync / "hermes-adapter.json"),
+    "ARCHIVE_ROOT": lambda _g: _snap_val("archive_root", lambda: _session_manager.ARCHIVE_ROOT),
+})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
+
+
+@contextmanager
+def _operation_snapshot():
+    existing = _OP_SNAPSHOT.get()
+    if existing is not None:
+        yield existing
+        return
+    snap: dict[str, object] = {}
+    token = _OP_SNAPSHOT.set(snap)
+    try:
+        yield snap
+    finally:
+        _OP_SNAPSHOT.reset(token)
 def db_candidates():
     local=Path(os.getenv('LOCALAPPDATA') or Path.home()/'AppData'/'Local')
     roaming=Path(os.getenv('APPDATA') or Path.home()/'AppData'/'Roaming')
@@ -43,13 +80,15 @@ _logger=logging.getLogger(__name__)
 def _now():return datetime.now(timezone.utc).isoformat()
 def _iso(value):return datetime.fromtimestamp(float(value),timezone.utc).isoformat()
 def _load():
-    try:return json.loads(STATE.read_text("utf-8"))
+    state_path=Path(_p("STATE"))
+    try:return json.loads(state_path.read_text("utf-8"))
     except FileNotFoundError:return {"cursor":None,"status":"not_started","last_error":None,"last_sync":None,"synced_messages":0}
 def _save(data):
-    STATE.parent.mkdir(parents=True,exist_ok=True)
+    state_path=Path(_p("STATE"))
+    state_path.parent.mkdir(parents=True,exist_ok=True)
     # Windows readers can briefly deny replace. Preserve the durable checkpoint.
-    with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=STATE.parent,
-                                     prefix=STATE.name+'.',suffix='.tmp',delete=False) as handle:
+    with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=state_path.parent,
+                                     prefix=state_path.name+'.',suffix='.tmp',delete=False) as handle:
         temporary=Path(handle.name)
         try:
             handle.write(json.dumps(data,ensure_ascii=False,indent=2)+'\n')
@@ -58,7 +97,7 @@ def _save(data):
             handle.close();temporary.unlink(missing_ok=True);raise
     try:
         for attempt in range(6):
-            try:os.replace(temporary,STATE);return
+            try:os.replace(temporary,state_path);return
             except PermissionError:
                 if attempt==5:raise
                 time.sleep(.02*(2**attempt))
@@ -70,7 +109,7 @@ def _inline_attachments(content):return [x.strip().strip('"') for x in IMAGE_REF
 def _attachments(session_id,message_id,message_order,items,*,return_changed=False):
     from .attachment_cache import cache_transaction,latest_rows,append_rows,resolve,identity
     # A patched ROOT is retained only as an isolated legacy-test seam.
-    root=(ROOT/"data"/"sessions"/"attachments" if ROOT!=PROGRAM_ROOT else active_workspace().state/"attachments")
+    root=(ROOT/"data"/"sessions"/"attachments" if ROOT!=PROGRAM_ROOT else _snap_workspace().state/"attachments")
     out=[]
     with cache_transaction(root):
         existing=latest_rows(root/'manifest.jsonl')
@@ -94,7 +133,7 @@ def _attachments(session_id,message_id,message_order,items,*,return_changed=Fals
 
 def initialize(db_path=None):
     db_path=Path(db_path) if db_path is not None else selected_db_path()
-    with _lock:
+    with _lock,_operation_snapshot():
         state=_load()
         previous=state.get('db_path')
         if previous and Path(previous).resolve()!=db_path.resolve():
@@ -118,7 +157,7 @@ def enable_history_for_first_pairing(db_path=None):
     """Queue bounded historical backfill after a new Hermes source is selected."""
     from .memory_control import interface_state
     db_path=Path(db_path) if db_path is not None else selected_db_path()
-    with _lock:
+    with _lock,_operation_snapshot():
         state=_load()
         if (state.get('history') is not None or state.get('paused') or state.get('status')=='paused' or
                 not interface_state()['interfaces']['save_raw_conversation']['enabled']):
@@ -177,7 +216,7 @@ def _seed_observations(state, db_path):
     sessions=sorted(list_sessions('hermes'),key=lambda x:x['session_id'])
     if not sessions:return
     scan=state.setdefault('observation_seed',{'next':0,'offsets':{}})
-    sid=sessions[scan['next']%len(sessions)]['session_id'];path=_archive_path(sid,ARCHIVE_ROOT)
+    sid=sessions[scan['next']%len(sessions)]['session_id'];path=_archive_path(sid,Path(_p("ARCHIVE_ROOT")))
     offset=scan['offsets'].get(sid,0)
     if path.is_file():
         with path.open('rb') as handle:
@@ -268,7 +307,7 @@ def history_control(action,db_path=None,*,owner_confirmed=False,validate_before_
     if action in {'start','resume'}:
         from .memory_control import interface_state
         if not interface_state()['interfaces']['save_raw_conversation']['enabled']:raise PermissionError('原始归档已关闭，请先开启归档再导入历史')
-    with _lock:
+    with _lock,_operation_snapshot():
         if validate_before_write is not None:validate_before_write()
         state=initialize(db_path);history=state.get('history')
         if action=='start':
@@ -287,59 +326,60 @@ def _is_os_permission_error(exc:BaseException)->bool:
     return isinstance(exc,PermissionError) and (getattr(exc,'errno',None) is not None or getattr(exc,'winerror',None) is not None)
 
 def _history_step(state,db_path,*,batch_size=50):
-    history=state.get('history')
-    if not history or history.get('status')!='running':return 0
-    if history.get('db_path')!=str(Path(db_path).resolve()):
-        history.update(status='error',last_error='来源数据库位置发生变化，请核对原历史任务');_save(state);return 0
-    began=time.monotonic();processed_this_batch=0;cursor=int(history['cursor']);upper=int(history['upper_id']);history_row_failed=0
-    try:
-        with closing(_connect(db_path)) as db:
-            db.row_factory=sqlite3.Row
-            columns={row[1] for row in db.execute('pragma table_info(sessions)')}
-            message_columns={row[1] for row in db.execute('pragma table_info(messages)')}
-            kind_sql='m.display_kind' if 'display_kind' in message_columns else 'null'
-            routing_sql=','.join(f'm.{name} as source_{name}' if name in message_columns else f'null as source_{name}' for name in ('channel','recipient'))
-            title='s.title' if 'title' in columns else 'null'
-            query=f"""select m.id,m.session_id,m.role,m.content,m.timestamp,m.token_count,m.platform_message_id,m.display_metadata,m.active,{kind_sql} as display_kind,{routing_sql},s.source,s.id as linked_session_id,{title} as source_title,
-                (select count(*) from messages q where q.session_id=m.session_id and q.active=1 and q.role in ('user','assistant') and q.id<=m.id) as message_order
-                from messages m left join sessions s on s.id=m.session_id where m.id>? and m.id<=? order by m.id limit ?"""
-            rows=db.execute(query,(cursor,upper,max(1,min(50,int(batch_size))))).fetchall()
-        excluded=state.get('excluded_sessions',{})
-        for row in rows:
-            if processed_this_batch and time.monotonic()-began>=.5:break
-            if row['linked_session_id'] is None:history['orphan_rows']=history.get('orphan_rows',0)+1
-            elif row['session_id'] in excluded:history['excluded_rows']+=1
-            else:
-                try:
-                    accepted=_accept_row(row,state,db_path);history['accepted_rows']+=int(accepted)
-                    if row['role'] not in {'user','assistant'} or not row['active'] or _display_semantics(row)[0] is None or not (row['content'] or _refs(row)):history['ignored_rows']=history.get('ignored_rows',0)+1
-                    if row['role'] in {'user','assistant'} and row['active'] and _display_semantics(row)[0] is not None and (row['content'] or _refs(row)):
-                        update_session_metadata('hermes:'+row['session_id'],session_title=row['source_title'])
-                except (ValueError,TypeError,KeyError,PermissionError) as row_error:
-                    if _is_os_permission_error(row_error):raise
-                    history_row_failed+=1
-                    history['failed_rows']=int(history.get('failed_rows',0))+1
-                    history['last_row_error']=f'{type(row_error).__name__}: {row_error}'
-                    state['last_row_error']=history['last_row_error']
-                    state['last_failed_row_id']=row['id']
-                    state['last_stage']='history_ingest'
-            history['cursor']=row['id'];history['processed_rows']+=1;processed_this_batch+=1;history['last_checked_at']=_now()
-            _save(state)  # Append + observation + projection intent before each durable history position.
-        if not rows or history['cursor']>=upper:
-            history.update(status='complete',cursor=upper,completed_at=_now(),last_error=None,missing_rows=max(0,history['source_rows_at_start']-history['processed_rows']))
-        _save(state)
-        return history_row_failed
-    except Exception as error:
-        history.update(status='error',last_error=str(error));_save(state)
-        return history_row_failed
+    with _operation_snapshot():
+        history=state.get('history')
+        if not history or history.get('status')!='running':return 0
+        if history.get('db_path')!=str(Path(db_path).resolve()):
+            history.update(status='error',last_error='来源数据库位置发生变化，请核对原历史任务');_save(state);return 0
+        began=time.monotonic();processed_this_batch=0;cursor=int(history['cursor']);upper=int(history['upper_id']);history_row_failed=0
+        try:
+            with closing(_connect(db_path)) as db:
+                db.row_factory=sqlite3.Row
+                columns={row[1] for row in db.execute('pragma table_info(sessions)')}
+                message_columns={row[1] for row in db.execute('pragma table_info(messages)')}
+                kind_sql='m.display_kind' if 'display_kind' in message_columns else 'null'
+                routing_sql=','.join(f'm.{name} as source_{name}' if name in message_columns else f'null as source_{name}' for name in ('channel','recipient'))
+                title='s.title' if 'title' in columns else 'null'
+                query=f"""select m.id,m.session_id,m.role,m.content,m.timestamp,m.token_count,m.platform_message_id,m.display_metadata,m.active,{kind_sql} as display_kind,{routing_sql},s.source,s.id as linked_session_id,{title} as source_title,
+                    (select count(*) from messages q where q.session_id=m.session_id and q.active=1 and q.role in ('user','assistant') and q.id<=m.id) as message_order
+                    from messages m left join sessions s on s.id=m.session_id where m.id>? and m.id<=? order by m.id limit ?"""
+                rows=db.execute(query,(cursor,upper,max(1,min(50,int(batch_size))))).fetchall()
+            excluded=state.get('excluded_sessions',{})
+            for row in rows:
+                if processed_this_batch and time.monotonic()-began>=.5:break
+                if row['linked_session_id'] is None:history['orphan_rows']=history.get('orphan_rows',0)+1
+                elif row['session_id'] in excluded:history['excluded_rows']+=1
+                else:
+                    try:
+                        accepted=_accept_row(row,state,db_path);history['accepted_rows']+=int(accepted)
+                        if row['role'] not in {'user','assistant'} or not row['active'] or _display_semantics(row)[0] is None or not (row['content'] or _refs(row)):history['ignored_rows']=history.get('ignored_rows',0)+1
+                        if row['role'] in {'user','assistant'} and row['active'] and _display_semantics(row)[0] is not None and (row['content'] or _refs(row)):
+                            update_session_metadata('hermes:'+row['session_id'],session_title=row['source_title'])
+                    except (ValueError,TypeError,KeyError,PermissionError) as row_error:
+                        if _is_os_permission_error(row_error):raise
+                        history_row_failed+=1
+                        history['failed_rows']=int(history.get('failed_rows',0))+1
+                        history['last_row_error']=f'{type(row_error).__name__}: {row_error}'
+                        state['last_row_error']=history['last_row_error']
+                        state['last_failed_row_id']=row['id']
+                        state['last_stage']='history_ingest'
+                history['cursor']=row['id'];history['processed_rows']+=1;processed_this_batch+=1;history['last_checked_at']=_now()
+                _save(state)  # Append + observation + projection intent before each durable history position.
+            if not rows or history['cursor']>=upper:
+                history.update(status='complete',cursor=upper,completed_at=_now(),last_error=None,missing_rows=max(0,history['source_rows_at_start']-history['processed_rows']))
+            _save(state)
+            return history_row_failed
+        except Exception as error:
+            history.update(status='error',last_error=str(error));_save(state)
+            return history_row_failed
 
 def is_active_or_configured(db_path=None) -> bool:
     """Return True if Hermes collection is currently active/enabled or would auto-start on a readable local DB."""
-    with _lock:
+    with _lock,_operation_snapshot():
         state = _load()
         if state.get("paused") or state.get("status") == "paused":
             return False
-        if STATE.exists():
+        if Path(_p("STATE")).exists():
             history = state.get("history") if isinstance(state.get("history"), dict) else {}
             if state.get("status") in {"watching", "running"} or state.get("db_path") or history.get("status") == "running":
                 return True
@@ -360,7 +400,7 @@ def configure_pause(paused: bool, *, owner_confirmed: bool = False) -> dict:
     global _worker_error
     if owner_confirmed is not True:
         raise PermissionError("请确认暂停或恢复 Hermes 聊天采集")
-    with _lock:
+    with _lock,_operation_snapshot():
         state = _load()
         state["paused"] = bool(paused)
         if paused:
@@ -374,13 +414,13 @@ def configure_pause(paused: bool, *, owner_confirmed: bool = False) -> dict:
             if state.get("status") == "paused":
                 state["status"] = "watching" if state.get("db_path") else "not_started"
         _save(state)
-    return summary_status()
+        return summary_status()
 
 
 def sync_once(db_path=None):
     global _worker_error
     db_path=Path(db_path) if db_path is not None else selected_db_path()
-    with _lock:
+    with _lock,_operation_snapshot():
         existing=_load()
         if existing.get("paused"):
             if existing.get("status")!="paused":
@@ -473,31 +513,33 @@ def sync_once(db_path=None):
         except Exception as exc:state.update({"status":"error","last_error":str(exc),"last_stage":stage,"last_sync":_now()})
         _save(state);return state
 def status():
-    state=_load();sessions=[session_status(x["session_id"]) for x in list_sessions("hermes") if x.get("memory_mode")=="full" and x.get("user_message_count",0)+x.get("assistant_message_count",0)>0]
-    is_paused=bool(state.get("paused")) or state.get("status")=="paused"
-    if is_paused:
-        state["paused"]=True
-        state["status"]="paused"
-    state['worker_alive']=_worker_thread.is_alive() if _worker_thread is not None else None
-    if _worker_error and not is_paused:state.update(status='error',last_error=_worker_error)
-    return state|{"current_session":sessions[0] if sessions else None,"memory_mode":"full" if (not is_paused and state.get("status") in {"watching","running"} and sessions) else "readonly","archive_enabled":not is_paused}
+    with _operation_snapshot():
+        state=_load();sessions=[session_status(x["session_id"]) for x in list_sessions("hermes") if x.get("memory_mode")=="full" and x.get("user_message_count",0)+x.get("assistant_message_count",0)>0]
+        is_paused=bool(state.get("paused")) or state.get("status")=="paused"
+        if is_paused:
+            state["paused"]=True
+            state["status"]="paused"
+        state['worker_alive']=_worker_thread.is_alive() if _worker_thread is not None else None
+        if _worker_error and not is_paused:state.update(status='error',last_error=_worker_error)
+        return state|{"current_session":sessions[0] if sessions else None,"memory_mode":"full" if (not is_paused and state.get("status") in {"watching","running"} and sessions) else "readonly","archive_enabled":not is_paused}
 def run(interval=2.0,stop_event=None,db_path=None):
     global _worker_thread,_worker_error
     _worker_thread=threading.current_thread();_worker_error=None
     stop=stop_event if stop_event is not None else threading.Event()
     while not stop.is_set():
-        try:
-            result=sync_once(db_path)
-            _worker_error=result.get('last_error')
-        except Exception as exc:
-            # Initialization and final checkpoint writes also need supervision.
-            _worker_error=f'{type(exc).__name__}: {exc}'
-            _logger.exception('Hermes collection failed; retrying from the last durable checkpoint')
+        with _operation_snapshot():
             try:
-                state=_load();state.update(status='error',last_error=_worker_error)
-                _save(state)  # Never advance cursor/last_sync on an outer failure.
-            except Exception:
-                _logger.warning('Hermes error checkpoint could not be saved; runtime error remains visible')
+                result=sync_once(db_path)
+                _worker_error=result.get('last_error')
+            except Exception as exc:
+                # Initialization and final checkpoint writes also need supervision.
+                _worker_error=f'{type(exc).__name__}: {exc}'
+                _logger.exception('Hermes collection failed; retrying from the last durable checkpoint')
+                try:
+                    state=_load();state.update(status='error',last_error=_worker_error)
+                    _save(state)  # Never advance cursor/last_sync on an outer failure.
+                except Exception:
+                    _logger.warning('Hermes error checkpoint could not be saved; runtime error remains visible')
         stop.wait(max(.01,interval))
 
 

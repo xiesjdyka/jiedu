@@ -3,11 +3,16 @@ import json,threading
 from contextlib import contextmanager
 from datetime import datetime,timezone
 from pathlib import Path
+from ._lazy_paths import lazy_paths
 from .core import ROOT
 from .workspace import active_workspace
 from .redaction import redact,redact_text,sensitive_key
 
-AUDIT_PATH=active_workspace().audit/"mcp-call-audit.jsonl";_lock=threading.Lock()
+_paths=lazy_paths(globals(),{
+    "AUDIT_PATH":lambda _g:active_workspace().audit/"mcp-call-audit.jsonl",
+})
+_p,__getattr__,__dir__=_paths.get,_paths.module_getattr,_paths.module_dir
+_lock=threading.Lock()
 def _now():return datetime.now(timezone.utc).isoformat()
 def _summary(params):
     safe={}
@@ -17,11 +22,12 @@ def _summary(params):
         text=redact_text(redact(value));safe[key]=text[:180]+("…" if len(text)>180 else "")
     return safe
 def record(client_id,tool,params,outcome,error=None,authenticated_identity=None,identity_status=None):
+    audit_path=Path(_p("AUDIT_PATH"))
     row={"at":_now(),"client_id":client_id,"claimed_identity":client_id,
          "authenticated_identity":authenticated_identity,"identity_status":identity_status,
          "tool":tool,"outcome":outcome,"parameters":_summary(params),"error":redact_text(error)[:300] if error else None}
-    AUDIT_PATH.parent.mkdir(parents=True,exist_ok=True)
-    with _lock,AUDIT_PATH.open("a",encoding="utf-8") as f:f.write(json.dumps(row,ensure_ascii=False)+"\n")
+    audit_path.parent.mkdir(parents=True,exist_ok=True)
+    with _lock,audit_path.open("a",encoding="utf-8") as f:f.write(json.dumps(row,ensure_ascii=False)+"\n")
     return row
 @contextmanager
 def audited(client_id,tool,params=None,authenticated_identity=None,identity_status=None):
@@ -29,9 +35,10 @@ def audited(client_id,tool,params=None,authenticated_identity=None,identity_stat
     except Exception as exc:record(client_id,tool,params,"rejected" if isinstance(exc,PermissionError) else "failed",exc,authenticated_identity,identity_status);raise
     else:record(client_id,tool,params,"success",authenticated_identity=authenticated_identity,identity_status=identity_status)
 def client_summary(client_id):
+    audit_path=Path(_p("AUDIT_PATH"))
     rows=[]
-    if AUDIT_PATH.exists():
-        with AUDIT_PATH.open(encoding="utf-8") as stream:
+    if audit_path.exists():
+        with audit_path.open(encoding="utf-8") as stream:
             for line in stream:
                 if not line.strip():continue
                 try:

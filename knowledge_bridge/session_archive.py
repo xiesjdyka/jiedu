@@ -1,17 +1,57 @@
 """Canonical, human-readable mirror of append-only L0 session evidence."""
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib,json,os,re,shutil,threading,uuid
 from datetime import datetime,timezone
 from pathlib import Path
+from ._lazy_paths import lazy_paths
+from . import session_manager as _session_manager
 from .durable_state import read_jsonl
 from .attachment_integrity import session_attachment
-from .session_manager import ARCHIVE_ROOT,SESSIONS_PATH,_archive_path
-from .core import ROOT,VAULT
-from .workspace import active_workspace
+from .session_manager import _archive_path
+from .core import ROOT
+from .workspace import active_workspace, on_workspace_switch
 from .conversation_visibility import exclusion_aliases, exclusion_reason
-CANONICAL_ROOT=active_workspace().raw_archive
-ATTACHMENT_MANIFEST=active_workspace().state/"attachments"/"manifest.jsonl"
-DISPLAY_CACHE=active_workspace().cache/"archive-display.json"
+
+_OP_SNAPSHOT: ContextVar[dict | None] = ContextVar("jiedu_session_archive_op_snapshot", default=None)
+
+
+def _snap_val(key: str, fallback):
+    snap = _OP_SNAPSHOT.get()
+    if snap is None:
+        return fallback()
+    if key not in snap:
+        snap[key] = fallback()
+    return snap[key]
+
+
+def _snap_workspace():
+    return _snap_val("workspace", active_workspace)
+
+
+_paths = lazy_paths(globals(), {
+    "CANONICAL_ROOT": lambda _g: _snap_val("canonical_root", lambda: _snap_workspace().raw_archive),
+    "ATTACHMENT_MANIFEST": lambda _g: _snap_val("attachment_manifest", lambda: _snap_workspace().state / "attachments" / "manifest.jsonl"),
+    "DISPLAY_CACHE": lambda _g: _snap_val("display_cache", lambda: _snap_workspace().cache / "archive-display.json"),
+    "ARCHIVE_ROOT": lambda _g: _snap_val("archive_root", lambda: _session_manager.ARCHIVE_ROOT),
+    "SESSIONS_PATH": lambda _g: _snap_val("sessions_path", lambda: _session_manager.SESSIONS_PATH),
+})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
+
+
+@contextmanager
+def _operation_snapshot():
+    existing = _OP_SNAPSHOT.get()
+    if existing is not None:
+        yield existing
+        return
+    snap: dict[str, object] = {}
+    token = _OP_SNAPSHOT.set(snap)
+    try:
+        yield snap
+    finally:
+        _OP_SNAPSHOT.reset(token)
 CLIENT_NAMES={"chatgpt":"ChatGPT","hermes":"Hermes","codex":"ChatGPT","cursor":"Cursor"}
 # Expand UI filters only. Codex shares the ChatGPT folder but has a separate source identity.
 _ARCHIVE_FILTER_KEYS = {"chatgpt": ("chatgpt", "chatgpt_web"), "claude": ("claude", "claude_web"), "doubao": ("doubao", "doubao_work")}
@@ -35,12 +75,13 @@ def _path_sig(path:Path):
  except OSError:return None
 
 def _display_cache():
- sig=_path_sig(DISPLAY_CACHE)
- key=str(DISPLAY_CACHE)
+ display_cache=Path(_p("DISPLAY_CACHE"))
+ sig=_path_sig(display_cache)
+ key=str(display_cache)
  with _DISPLAY_CACHE_LOCK:
   hit=_DISPLAY_CACHE_MEM.get(key)
   if hit is not None and hit[0]==sig:return hit[1]
- value=_read_json(DISPLAY_CACHE,{})
+ value=_read_json(display_cache,{})
  sessions=value.get("sessions",{}) if isinstance(value,dict) else {}
  with _DISPLAY_CACHE_LOCK:
   if len(_DISPLAY_CACHE_MEM)>32:_DISPLAY_CACHE_MEM.clear()
@@ -100,31 +141,34 @@ def _message_preview(metadata_folder,byte_budget=131072):
 
 def rebuild_archive_display_cache():
  """Build reversible display metadata without changing archive evidence."""
- projects=[path.name for path in active_workspace().projects.iterdir() if path.is_dir()] if active_workspace().projects.exists() else []
- aliases={name:{name.casefold()} for name in projects}
- common={"界渡":{"界渡","knowledge bridge","jiedu"}}
- for name,values in common.items():
-  if name in aliases:aliases[name].update(x.casefold() for x in values)
- sessions={}
- for manifest_path in _manifest_paths():
-  summary=_manifest_summary(manifest_path)
-  if not summary:continue
-  original=str(summary.get("session_title") or "").strip()
-  rows,text=_message_preview(manifest_path.parent)
-  display=original;origin="recorded" if original else "fallback"
-  generic=not original or bool(GENERIC_ARCHIVE_TITLE.fullmatch(original))
-  if generic:
-   first_user=next((row for row in rows if str(row.get("role","")).casefold()=="user" and _clean_inferred_title(row.get("original_text") or row.get("content"))),None)
-   first_substantive=first_user or next((row for row in rows if str(row.get("role","")).casefold()=="assistant" and _assistant_title(row.get("original_text") or row.get("content"))),None)
-   inferred=_clean_inferred_title((first_substantive or {}).get("original_text") or (first_substantive or {}).get("content"))
-   if inferred:display=f"推定｜{inferred}";origin="content_inferred"
-   elif not rows:origin="no_content"
-  related=[name for name,terms in aliases.items() if any(term in text.casefold() for term in terms)]
-  sessions[summary["session_id"]]={"display_title":display or original or "未命名对话","original_title":original or None,"title_origin":origin,"related_projects":related,"relation_origin":"content_inferred" if related else None}
- payload={"version":1,"generated_at":datetime.now(timezone.utc).isoformat(),"sessions":sessions}
- DISPLAY_CACHE.parent.mkdir(parents=True,exist_ok=True);temporary=DISPLAY_CACHE.with_name(f".{DISPLAY_CACHE.name}.{uuid.uuid4().hex}.tmp")
- temporary.write_text(json.dumps(payload,ensure_ascii=False,indent=2)+"\n",encoding="utf-8");os.replace(temporary,DISPLAY_CACHE)
- return {"sessions":len(sessions),"inferred_titles":sum(x["title_origin"]=="content_inferred" for x in sessions.values()),"related_sessions":sum(bool(x["related_projects"]) for x in sessions.values()),"path":str(DISPLAY_CACHE)}
+ with _operation_snapshot():
+  ws=_snap_workspace()
+  display_cache=Path(_p("DISPLAY_CACHE"))
+  projects=[path.name for path in ws.projects.iterdir() if path.is_dir()] if ws.projects.exists() else []
+  aliases={name:{name.casefold()} for name in projects}
+  common={"界渡":{"界渡","knowledge bridge","jiedu"}}
+  for name,values in common.items():
+   if name in aliases:aliases[name].update(x.casefold() for x in values)
+  sessions={}
+  for manifest_path in _manifest_paths():
+   summary=_manifest_summary(manifest_path)
+   if not summary:continue
+   original=str(summary.get("session_title") or "").strip()
+   rows,text=_message_preview(manifest_path.parent)
+   display=original;origin="recorded" if original else "fallback"
+   generic=not original or bool(GENERIC_ARCHIVE_TITLE.fullmatch(original))
+   if generic:
+    first_user=next((row for row in rows if str(row.get("role","")).casefold()=="user" and _clean_inferred_title(row.get("original_text") or row.get("content"))),None)
+    first_substantive=first_user or next((row for row in rows if str(row.get("role","")).casefold()=="assistant" and _assistant_title(row.get("original_text") or row.get("content"))),None)
+    inferred=_clean_inferred_title((first_substantive or {}).get("original_text") or (first_substantive or {}).get("content"))
+    if inferred:display=f"推定｜{inferred}";origin="content_inferred"
+    elif not rows:origin="no_content"
+   related=[name for name,terms in aliases.items() if any(term in text.casefold() for term in terms)]
+   sessions[summary["session_id"]]={"display_title":display or original or "未命名对话","original_title":original or None,"title_origin":origin,"related_projects":related,"relation_origin":"content_inferred" if related else None}
+  payload={"version":1,"generated_at":datetime.now(timezone.utc).isoformat(),"sessions":sessions}
+  display_cache.parent.mkdir(parents=True,exist_ok=True);temporary=display_cache.with_name(f".{display_cache.name}.{uuid.uuid4().hex}.tmp")
+  temporary.write_text(json.dumps(payload,ensure_ascii=False,indent=2)+"\n",encoding="utf-8");os.replace(temporary,display_cache)
+  return {"sessions":len(sessions),"inferred_titles":sum(x["title_origin"]=="content_inferred" for x in sessions.values()),"related_sessions":sum(bool(x["related_projects"]) for x in sessions.values()),"path":str(display_cache)}
 
 _JSONL_OFFSET_LOCK=threading.RLock()
 _JSONL_OFFSET_CACHE:dict[tuple[str,int,int],list[tuple[int,int]]]={}
@@ -191,7 +235,7 @@ def _standardized_rows(files,session_id):
 def _session_dir(item):
  safe=hashlib.sha256(item["session_id"].encode()).hexdigest()[:12]
  client=CLIENT_NAMES.get(str(item["client_id"]).lower(),item["client_id"])
- return CANONICAL_ROOT/client/safe
+ return Path(_p("CANONICAL_ROOT"))/client/safe
 def _canonical_item(folder, *, include_conversation=True):
  # Canonical sessions may use either the legacy flat layout or the
  # owner-facing classified layout:
@@ -243,12 +287,14 @@ def _canonical_item(folder, *, include_conversation=True):
  return item
 def _manifest_paths():
  # Prefer normalized layouts while keeping old paths and their original bytes.
- if not CANONICAL_ROOT.exists():return []
- _,manifest_entries=_scan_canonical_tree(CANONICAL_ROOT)
+ root=Path(_p("CANONICAL_ROOT"))
+ if not root.exists():return []
+ _,manifest_entries=_scan_canonical_tree(root)
  return [mp for mp,_ in manifest_entries]
 
 def _find_canonical(session_id):
- if not CANONICAL_ROOT.exists():return None
+ root=Path(_p("CANONICAL_ROOT"))
+ if not root.exists():return None
  for manifest in _manifest_paths():
   item=_canonical_item(manifest.parent)
   if item and session_id in {item["session_id"],item.get("source_session_id")}:return item
@@ -310,7 +356,7 @@ def _archive_summary_stats(metadata_folder):
   latest=inline_latest
   all_entity_candidates={str(row.get("archived_path") or row.get("stored_path")) for row in latest.values() if row.get("archived_path") or row.get("stored_path")}
  if signatures['messages'] is not None and not message_errors:latest={key:row for key,row in latest.items() if str(key[0]) in visible_message_ids}
- workspace_root=active_workspace().root.resolve()
+ workspace_root=_snap_workspace().root.resolve()
  latest={key:session_attachment(workspace_root,metadata_folder.parent,row) for key,row in latest.items()}
  all_entity_candidates={str(row.get('archived_path') or row.get('stored_path')) for row in latest.values() if row.get('archived_path') or row.get('stored_path')}
  entity_paths=set()
@@ -427,7 +473,7 @@ _SESSIONS_STATE_CACHE:dict[str,tuple[tuple[int,int]|None,dict]]={}
 
 def _legacy_replaced_paths()->tuple[tuple[int,int]|None,frozenset[str]]:
  try:
-  ws=active_workspace()
+  ws=_snap_workspace()
   lp=ws.state/"legacy-layouts.json"
   if not isinstance(lp,Path):return None,frozenset()
   sig=_path_sig(lp)
@@ -449,13 +495,14 @@ def _legacy_replaced_paths()->tuple[tuple[int,int]|None,frozenset[str]]:
  return sig,replaced
 
 def _sessions_state_cached()->dict:
- sig=_path_sig(SESSIONS_PATH)
- key=str(SESSIONS_PATH)
+ sessions_path=Path(_p("SESSIONS_PATH"))
+ sig=_path_sig(sessions_path)
+ key=str(sessions_path)
  with _MANIFEST_CACHE_LOCK:
   hit=_SESSIONS_STATE_CACHE.get(key)
   if hit is not None and hit[0]==sig:
    return hit[1]
- data=_read_json(SESSIONS_PATH,{"sessions":{}}).get("sessions",{})
+ data=_read_json(sessions_path,{"sessions":{}}).get("sessions",{})
  if not isinstance(data,dict):data={}
  with _MANIFEST_CACHE_LOCK:
   if len(_SESSIONS_STATE_CACHE)>32:_SESSIONS_STATE_CACHE.clear()
@@ -510,7 +557,7 @@ def _canonical_dir_sig(root:Path):
 _RAW_MANIFEST_CACHE:dict[str,tuple[tuple[int,int]|None,dict]]={}
 
 def _cached_raw_manifests()->list[dict]:
- if not CANONICAL_ROOT.exists():return []
+ if not Path(_p("CANONICAL_ROOT")).exists():return []
  paths=_manifest_paths()
  out=[]
  for mp in paths:
@@ -528,7 +575,7 @@ def _cached_raw_manifests()->list[dict]:
  return out
 
 def _canonical_session_index(*,force_refresh:bool=False):
- root=CANONICAL_ROOT
+ root=Path(_p("CANONICAL_ROOT"))
  key=str(root)
  dir_sig,manifest_entries=_scan_canonical_tree(root)
  file_sigs=tuple((str(mp),sig) for mp,sig in manifest_entries)
@@ -553,8 +600,9 @@ def _canonical_session_index(*,force_refresh:bool=False):
  return summaries,manifests,by_sid
 
 def _locate_canonical_manifest(session_id:str)->Path|None:
- if not CANONICAL_ROOT.exists():return None
- key=str(CANONICAL_ROOT)
+ root=Path(_p("CANONICAL_ROOT"))
+ if not root.exists():return None
+ key=str(root)
  with _MANIFEST_CACHE_LOCK:
   cached=_SESSION_INDEX_CACHE.get(key)
   cached_mp=cached["by_sid"].get(session_id) if cached is not None else None
@@ -564,7 +612,7 @@ def _locate_canonical_manifest(session_id:str)->Path|None:
   if summary and (summary.get("session_id")==session_id or summary.get("source_session_id")==session_id):
    return cached_mp
  if cached is not None and cached_mp is None:
-  if _canonical_dir_sig(CANONICAL_ROOT)==cached_dir_sig:
+  if _canonical_dir_sig(root)==cached_dir_sig:
    return None
  _,_,by_sid=_canonical_session_index(force_refresh=True)
  mp=by_sid.get(session_id)
@@ -574,32 +622,33 @@ def _locate_canonical_manifest(session_id:str)->Path|None:
 
 def list_all_archive_summaries()->list[dict]:
  """Build complete sorted non-excluded summary list without loading conversation bodies."""
- result=[];seen=set();display_cache=_display_cache()
- raw_manifests=[]
- if CANONICAL_ROOT.exists():
-  summaries,raw_manifests,_=_canonical_session_index()
-  for item in summaries:
-   if item["session_id"] not in seen:result.append(item);seen.update({item["session_id"],item.get("source_session_id")})
- sessions=_sessions_state_cached()
- for sid,item in sessions.items():
-  if sid in seen:continue
-  result.append({"client":item.get("client_id"),"source":item.get("source"),"session_id":sid,
-   "session_title":item.get("session_title"),"started_at":item.get("started_at"),
-   "updated_at":item.get("last_activity_at"),"message_count":int(item.get("user_message_count",0))+int(item.get("assistant_message_count",0))+int(item.get("system_message_count",0)),
-   "user_count":int(item.get("user_message_count",0)),"assistant_count":int(item.get("assistant_message_count",0)),
-   "turn_count":int(item.get("turn_count",0)),"attachment_count":0,"missing_attachment_count":0,
-   "sync_status":item.get("raw_archive_status"),"completeness":"等待归档","archive_path":None});seen.add(sid)
- from .original_archive_import import session_records
- for item in session_records(include_conversation=False):
-  if item["session_id"] not in seen:
-   result.append({k:v for k,v in item.items() if k not in {"messages","conversation"}});seen.add(item["session_id"])
- for item in result:
-  display=display_cache.get(item["session_id"],{})
-  _apply_display_title(item,display)
- blocked=exclusion_aliases(raw_manifests,active_workspace().state)
- result=[item for item in result if not exclusion_reason(item,blocked)]
- result.sort(key=lambda x:str(x.get("updated_at") or ""),reverse=True)
- return result
+ with _operation_snapshot():
+  result=[];seen=set();display_cache=_display_cache()
+  sessions=_sessions_state_cached()
+  raw_manifests=[]
+  if Path(_p("CANONICAL_ROOT")).exists():
+   summaries,raw_manifests,_=_canonical_session_index()
+   for item in summaries:
+    if item["session_id"] not in seen:result.append(item);seen.update({item["session_id"],item.get("source_session_id")})
+  for sid,item in sessions.items():
+   if sid in seen:continue
+   result.append({"client":item.get("client_id"),"source":item.get("source"),"session_id":sid,
+    "session_title":item.get("session_title"),"started_at":item.get("started_at"),
+    "updated_at":item.get("last_activity_at"),"message_count":int(item.get("user_message_count",0))+int(item.get("assistant_message_count",0))+int(item.get("system_message_count",0)),
+    "user_count":int(item.get("user_message_count",0)),"assistant_count":int(item.get("assistant_message_count",0)),
+    "turn_count":int(item.get("turn_count",0)),"attachment_count":0,"missing_attachment_count":0,
+    "sync_status":item.get("raw_archive_status"),"completeness":"等待归档","archive_path":None});seen.add(sid)
+  from .original_archive_import import session_records
+  for item in session_records(include_conversation=False):
+   if item["session_id"] not in seen:
+    result.append({k:v for k,v in item.items() if k not in {"messages","conversation"}});seen.add(item["session_id"])
+  for item in result:
+   display=display_cache.get(item["session_id"],{})
+   _apply_display_title(item,display)
+  blocked=exclusion_aliases(raw_manifests,_snap_workspace().state)
+  result=[item for item in result if not exclusion_reason(item,blocked)]
+  result.sort(key=lambda x:str(x.get("updated_at") or ""),reverse=True)
+  return result
 
 def filter_archive_summaries(items:list[dict],*,offset=0,limit=50,client=None,status=None,query=None)->dict:
  result=items
@@ -636,208 +685,223 @@ def _message_attachments(metadata, row, latest=None):
  message_id=str(row.get('message_id') or row.get('source_message_id') or '')
  items=[a for (mid,_),a in latest.items() if mid==message_id] or row.get('attachments') or []
  if metadata is None or not items:return items
- root=active_workspace().root
+ root=_snap_workspace().root
  return [session_attachment(root,metadata.parent,a) if isinstance(a,dict) else a for a in items]
 
 def materialize_page(session_id,before=None,limit=20,include_attachments=False):
- from .legacy_session_adoption import resolve_session
- session_id=resolve_session(active_workspace(),session_id)
  """Read one bounded page. The response never contains an entire long conversation."""
- limit=max(1,min(50,int(limit)))
- if CANONICAL_ROOT.exists():
-  manifest_path=_locate_canonical_manifest(session_id)
-  if manifest_path is not None:
-   _,summary=_cached_manifest_record(manifest_path)
-   if summary and summary["session_id"]==session_id:
-    metadata=manifest_path.parent;messages_path=metadata/"messages.jsonl"
-    if not messages_path.is_file():messages_path=metadata/"messages.json"
-    if messages_path.is_file():
-     rows,start,end,total=_read_message_page(messages_path,before=before,limit=limit)
-     if include_attachments:
-      latest=_attachment_ledger(metadata)
-      rows=[dict(row,attachments=_message_attachments(metadata,row,latest)) for row in rows]
-     else:
-      rows=[{k:v for k,v in row.items() if k not in {"attachments","attachment_refs"}}|{"attachment_count":len(row.get("attachments") or row.get("attachment_refs") or [])} for row in rows]
-     display=_display_cache().get(session_id,{})
-     return _apply_display_title(summary,display)|{"messages":rows,"page":{"start":start,"end":end,"total":total,
-       "limit":limit,"has_earlier":start>0,"next_before":start if start>0 else None},
-       "attachments_included":bool(include_attachments)}
- # Read legacy/imported sources directly. Pagination must never materialize,
- # rewrite, reindex or reorder L0 evidence as a side effect.
- from .original_archive_import import get_session
- item=get_session(session_id)
- if not item:
-  sessions=_read_json(SESSIONS_PATH,{"sessions":{}}).get("sessions",{});metadata=sessions.get(session_id)
-  if not metadata:raise ValueError("会话不存在")
-  source=_archive_path(session_id,ARCHIVE_ROOT)
-  if not source.is_file():raise ValueError("会话原文不存在")
-  rows=read_jsonl(source)
-  item={"session_id":session_id,"session_title":metadata.get("session_title"),
-        "client":metadata.get("client_id"),"source":metadata.get("source"),
-        "started_at":metadata.get("started_at"),"updated_at":metadata.get("last_activity_at"),
-        "archive_path":str(source),"messages":rows}
- else:rows=item.get("messages",[])
- total=len(rows)
- end=total if before is None else max(0,min(total,int(before)));start=max(0,end-limit);page=rows[start:end]
- if not include_attachments:page=[{k:v for k,v in row.items() if k not in {"attachments","attachment_refs"}}|{"attachment_count":len(row.get("attachments") or [])} for row in page]
- return {k:v for k,v in item.items() if k not in {"messages","conversation","attachments"}}|{"messages":page,
-  "page":{"start":start,"end":end,"total":total,"limit":limit,"has_earlier":start>0,"next_before":start if start>0 else None},
-  "attachments_included":bool(include_attachments)}
+ from .legacy_session_adoption import resolve_session
+ with _operation_snapshot():
+  session_id=resolve_session(_snap_workspace(),session_id)
+  limit=max(1,min(50,int(limit)))
+  if Path(_p("CANONICAL_ROOT")).exists():
+   manifest_path=_locate_canonical_manifest(session_id)
+   if manifest_path is not None:
+    _,summary=_cached_manifest_record(manifest_path)
+    if summary and summary["session_id"]==session_id:
+     metadata=manifest_path.parent;messages_path=metadata/"messages.jsonl"
+     if not messages_path.is_file():messages_path=metadata/"messages.json"
+     if messages_path.is_file():
+      rows,start,end,total=_read_message_page(messages_path,before=before,limit=limit)
+      if include_attachments:
+       latest=_attachment_ledger(metadata)
+       rows=[dict(row,attachments=_message_attachments(metadata,row,latest)) for row in rows]
+      else:
+       rows=[{k:v for k,v in row.items() if k not in {"attachments","attachment_refs"}}|{"attachment_count":len(row.get("attachments") or row.get("attachment_refs") or [])} for row in rows]
+      display=_display_cache().get(session_id,{})
+      return _apply_display_title(summary,display)|{"messages":rows,"page":{"start":start,"end":end,"total":total,
+        "limit":limit,"has_earlier":start>0,"next_before":start if start>0 else None},
+        "attachments_included":bool(include_attachments)}
+  # Read legacy/imported sources directly. Pagination must never materialize,
+  # rewrite, reindex or reorder L0 evidence as a side effect.
+  from .original_archive_import import get_session
+  item=get_session(session_id)
+  if not item:
+   sessions=_read_json(Path(_p("SESSIONS_PATH")),{"sessions":{}}).get("sessions",{});metadata=sessions.get(session_id)
+   if not metadata:raise ValueError("会话不存在")
+   source=_archive_path(session_id,Path(_p("ARCHIVE_ROOT")))
+   if not source.is_file():raise ValueError("会话原文不存在")
+   rows=read_jsonl(source)
+   item={"session_id":session_id,"session_title":metadata.get("session_title"),
+         "client":metadata.get("client_id"),"source":metadata.get("source"),
+         "started_at":metadata.get("started_at"),"updated_at":metadata.get("last_activity_at"),
+         "archive_path":str(source),"messages":rows}
+  else:rows=item.get("messages",[])
+  total=len(rows)
+  end=total if before is None else max(0,min(total,int(before)));start=max(0,end-limit);page=rows[start:end]
+  if not include_attachments:page=[{k:v for k,v in row.items() if k not in {"attachments","attachment_refs"}}|{"attachment_count":len(row.get("attachments") or [])} for row in page]
+  return {k:v for k,v in item.items() if k not in {"messages","conversation","attachments"}}|{"messages":page,
+   "page":{"start":start,"end":end,"total":total,"limit":limit,"has_earlier":start>0,"next_before":start if start>0 else None},
+   "attachments_included":bool(include_attachments)}
 
 def read_message(message_id,session_id=None):
  """Resolve one immutable message by archive identity without trusting a growing Markdown file."""
  message_id=str(message_id).strip();session_id=str(session_id).strip() if session_id else None
  from .legacy_session_adoption import resolve_session,resolve_message
- if session_id:
-  session_id=resolve_session(active_workspace(),session_id);message_id=resolve_message(active_workspace(),session_id,message_id)
- matches=[];seen=set()
- if CANONICAL_ROOT.exists():
-  for manifest_path in _manifest_paths():
-   summary=_manifest_summary(manifest_path)
-   if not summary:continue
-   identities={str(summary.get('session_id') or ''),str(summary.get('source_session_id') or '')}
-   if session_id and session_id not in identities:continue
-   metadata=manifest_path.parent;messages_path=metadata/'messages.jsonl'
-   if not messages_path.is_file():messages_path=metadata/'messages.json'
-   rows=_read_message_rows(messages_path) if messages_path.is_file() else _canonical_item(metadata).get('messages',[])
-   for row in rows:
-    if str(row.get('message_id') or row.get('source_message_id') or '')!=message_id:continue
-    text=str(row.get('original_text') if row.get('original_text') is not None else row.get('content') or '')
-    digest=hashlib.sha256(text.encode('utf-8')).hexdigest()
-    declared=str(row.get('content_sha256') or row.get('hash') or '')
-    if declared and declared!=digest:raise ValueError('MESSAGE内容校验失败')
-    sid=str(summary.get('session_id') or summary.get('source_session_id') or '')
-    key=(sid,message_id,digest)
-    if key in seen:continue
-    seen.add(key);matches.append({'session_id':sid,'source_session_id':summary.get('source_session_id'),
-      'message_id':message_id,'role':str(row.get('role') or '').upper(),'content':text,
-      'timestamp':row.get('timestamp'),'message_order':row.get('message_order'),
-      'attachments':_message_attachments(metadata,row),'attachment_refs':row.get('attachment_refs') or [],
-      'provenance':row.get('provenance') or {},
-      'source':active_workspace().relative(messages_path) if messages_path.is_file() else summary.get('archive_path'),
-      'version':digest,'source_version':digest,'verification':'raw_evidence'})
- if not matches:
-  # Compatibility for live session archives which have not yet been mirrored.
-  registry=_read_json(active_workspace().archive_registry,{'sessions':{}}).get('sessions',{})
-  for key,item in registry.items():
-   identities={str(key),str(item.get('session_key') or ''),str(item.get('source_session_id') or '')}
-   if session_id and session_id not in identities:continue
-   path=active_workspace().raw_message_store/f'{key}.jsonl'
-   for row in _read_jsonl_optional(path):
-    if str(row.get('message_id') or row.get('source_message_id') or '')!=message_id:continue
-    text=str(row.get('original_text') if row.get('original_text') is not None else row.get('content') or '')
-    digest=hashlib.sha256(text.encode('utf-8')).hexdigest();declared=str(row.get('content_sha256') or '')
-    if declared and declared!=digest:raise ValueError('MESSAGE内容校验失败')
-    identity=str(item.get('source_session_id') or key);dedupe=(identity,message_id,digest)
-    if dedupe in seen:continue
-    seen.add(dedupe);matches.append({'session_id':identity,'source_session_id':item.get('source_session_id'),
-      'message_id':message_id,'role':str(row.get('role') or '').upper(),'content':text,
-      'timestamp':row.get('timestamp'),'message_order':row.get('message_order'),
-      'attachments':_message_attachments(active_workspace().root/item['relative_path']/'03_元数据' if item.get('relative_path') else None,row),'attachment_refs':row.get('attachment_refs') or [],
-      'provenance':row.get('provenance') or {},
-      'source':active_workspace().relative(path),'version':digest,'source_version':digest,
-      'verification':'raw_evidence'})
- if not matches:raise ValueError('MESSAGE不存在')
- sessions={row['session_id'] for row in matches}
- if len(sessions)>1:raise ValueError('MESSAGE身份在多个会话中重复，请同时提供session_id')
- return matches[0]
+ with _operation_snapshot():
+  if session_id:
+   ws=_snap_workspace()
+   session_id=resolve_session(ws,session_id);message_id=resolve_message(ws,session_id,message_id)
+  matches=[];seen=set()
+  if Path(_p("CANONICAL_ROOT")).exists():
+   for manifest_path in _manifest_paths():
+    summary=_manifest_summary(manifest_path)
+    if not summary:continue
+    identities={str(summary.get('session_id') or ''),str(summary.get('source_session_id') or '')}
+    if session_id and session_id not in identities:continue
+    metadata=manifest_path.parent;messages_path=metadata/'messages.jsonl'
+    if not messages_path.is_file():messages_path=metadata/'messages.json'
+    rows=_read_message_rows(messages_path) if messages_path.is_file() else _canonical_item(metadata).get('messages',[])
+    for row in rows:
+     if str(row.get('message_id') or row.get('source_message_id') or '')!=message_id:continue
+     text=str(row.get('original_text') if row.get('original_text') is not None else row.get('content') or '')
+     digest=hashlib.sha256(text.encode('utf-8')).hexdigest()
+     declared=str(row.get('content_sha256') or row.get('hash') or '')
+     if declared and declared!=digest:raise ValueError('MESSAGE内容校验失败')
+     sid=str(summary.get('session_id') or summary.get('source_session_id') or '')
+     key=(sid,message_id,digest)
+     if key in seen:continue
+     seen.add(key);matches.append({'session_id':sid,'source_session_id':summary.get('source_session_id'),
+       'message_id':message_id,'role':str(row.get('role') or '').upper(),'content':text,
+       'timestamp':row.get('timestamp'),'message_order':row.get('message_order'),
+       'attachments':_message_attachments(metadata,row),'attachment_refs':row.get('attachment_refs') or [],
+       'provenance':row.get('provenance') or {},
+       'source':_snap_workspace().relative(messages_path) if messages_path.is_file() else summary.get('archive_path'),
+       'version':digest,'source_version':digest,'verification':'raw_evidence'})
+  if not matches:
+   # Compatibility for live session archives which have not yet been mirrored.
+   ws=_snap_workspace()
+   registry=_read_json(ws.archive_registry,{'sessions':{}}).get('sessions',{})
+   for key,item in registry.items():
+    identities={str(key),str(item.get('session_key') or ''),str(item.get('source_session_id') or '')}
+    if session_id and session_id not in identities:continue
+    path=ws.raw_message_store/f'{key}.jsonl'
+    for row in _read_jsonl_optional(path):
+     if str(row.get('message_id') or row.get('source_message_id') or '')!=message_id:continue
+     text=str(row.get('original_text') if row.get('original_text') is not None else row.get('content') or '')
+     digest=hashlib.sha256(text.encode('utf-8')).hexdigest();declared=str(row.get('content_sha256') or '')
+     if declared and declared!=digest:raise ValueError('MESSAGE内容校验失败')
+     identity=str(item.get('source_session_id') or key);dedupe=(identity,message_id,digest)
+     if dedupe in seen:continue
+     seen.add(dedupe);matches.append({'session_id':identity,'source_session_id':item.get('source_session_id'),
+       'message_id':message_id,'role':str(row.get('role') or '').upper(),'content':text,
+       'timestamp':row.get('timestamp'),'message_order':row.get('message_order'),
+       'attachments':_message_attachments(ws.root/item['relative_path']/'03_元数据' if item.get('relative_path') else None,row),'attachment_refs':row.get('attachment_refs') or [],
+       'provenance':row.get('provenance') or {},
+       'source':ws.relative(path),'version':digest,'source_version':digest,
+       'verification':'raw_evidence'})
+  if not matches:raise ValueError('MESSAGE不存在')
+  sessions={row['session_id'] for row in matches}
+  if len(sessions)>1:raise ValueError('MESSAGE身份在多个会话中重复，请同时提供session_id')
+  return matches[0]
 
 def materialize(session_id,source_latest=None):
  from .legacy_session_adoption import resolve_session
- # An adopted source ID is still the owner of incoming raw records. Resolving
- # it to a canonical key before reading that ledger would silently return the
- # old projection and discard its pending work without mirroring new rows.
- source_registered=session_id in _read_json(SESSIONS_PATH,{"sessions":{}}).get("sessions",{})
- if not (source_registered and _archive_path(session_id,ARCHIVE_ROOT).is_file()):
-  session_id=resolve_session(active_workspace(),session_id)
- # Shared with source adapters and targeted repair; legacy test seams remain isolated.
- if CANONICAL_ROOT.resolve()==active_workspace().raw_archive.resolve() and SESSIONS_PATH.resolve()==active_workspace().sessions_state.resolve():
-  from .archive_store import archive_transaction
-  with archive_transaction(active_workspace()):return _materialize_locked(session_id,source_latest)
- return _materialize_locked(session_id,source_latest)
+ with _operation_snapshot():
+  sessions_path=Path(_p("SESSIONS_PATH"))
+  archive_root=Path(_p("ARCHIVE_ROOT"))
+  canonical_root=Path(_p("CANONICAL_ROOT"))
+  # An adopted source ID is still the owner of incoming raw records. Resolving
+  # it to a canonical key before reading that ledger would silently return the
+  # old projection and discard its pending work without mirroring new rows.
+  source_registered=session_id in _read_json(sessions_path,{"sessions":{}}).get("sessions",{})
+  if not (source_registered and _archive_path(session_id,archive_root).is_file()):
+   session_id=resolve_session(_snap_workspace(),session_id)
+  # Shared with source adapters and targeted repair; legacy test seams remain isolated.
+  ws=_snap_workspace()
+  if canonical_root.resolve()==ws.raw_archive.resolve() and sessions_path.resolve()==ws.sessions_state.resolve():
+   from .archive_store import archive_transaction
+   with archive_transaction(ws):return _materialize_locked(session_id,source_latest)
+  return _materialize_locked(session_id,source_latest)
 
 def _materialize_locked(session_id,source_latest=None):
- source_live=_archive_path(session_id,ARCHIVE_ROOT)
- registered_live=session_id in _read_json(SESSIONS_PATH,{"sessions":{}}).get("sessions",{})
- existing=None if registered_live and source_live.is_file() else _find_canonical(session_id)
- if existing and not (registered_live and source_live.is_file()):return existing
- from .original_archive_import import get_session
- imported=get_session(session_id)
- if imported:return imported
- sessions=_read_json(SESSIONS_PATH,{"sessions":{}}).get("sessions",{});item=sessions.get(session_id)
- if not item:raise ValueError("会话不存在")
- source=_archive_path(session_id,ARCHIVE_ROOT); rows=read_jsonl(source)
- # New archives use a stable source identity and an owner-facing title folder.
- # Legacy classified/hash archives above remain read-only compatible.
- if CANONICAL_ROOT.resolve()==active_workspace().raw_archive.resolve() and SESSIONS_PATH.resolve()==active_workspace().sessions_state.resolve():
-  from .archive_store import ArchiveStore,NormalizedMessage,NormalizedAttachment
-  store=ArchiveStore(active_workspace(),recover=False)
-  session=store.ensure_session(source_key=item["client_id"],source_session_id=session_id,title=item.get("session_title"),source_instance=item.get("source") or "default",acquisition_method="session_bridge")
+ with _operation_snapshot():
+  sessions_path=Path(_p("SESSIONS_PATH"))
+  archive_root=Path(_p("ARCHIVE_ROOT"))
+  canonical_root=Path(_p("CANONICAL_ROOT"))
+  attachment_manifest=Path(_p("ATTACHMENT_MANIFEST"))
+  source_live=_archive_path(session_id,archive_root)
+  registered_live=session_id in _read_json(sessions_path,{"sessions":{}}).get("sessions",{})
+  existing=None if registered_live and source_live.is_file() else _find_canonical(session_id)
+  if existing and not (registered_live and source_live.is_file()):return existing
+  from .original_archive_import import get_session
+  imported=get_session(session_id)
+  if imported:return imported
+  sessions=_read_json(sessions_path,{"sessions":{}}).get("sessions",{});item=sessions.get(session_id)
+  if not item:raise ValueError("会话不存在")
+  source=_archive_path(session_id,archive_root); rows=read_jsonl(source)
+  # New archives use a stable source identity and an owner-facing title folder.
+  # Legacy classified/hash archives above remain read-only compatible.
+  ws=_snap_workspace()
+  if canonical_root.resolve()==ws.raw_archive.resolve() and sessions_path.resolve()==ws.sessions_state.resolve():
+   from .archive_store import ArchiveStore,NormalizedMessage,NormalizedAttachment
+   store=ArchiveStore(ws,recover=False)
+   session=store.ensure_session(source_key=item["client_id"],source_session_id=session_id,title=item.get("session_title"),source_instance=item.get("source") or "default",acquisition_method="session_bridge")
+   attachment_rows=[]
+   if attachment_manifest.exists():
+    from .attachment_cache import session_rows
+    attachment_rows=session_rows(attachment_manifest,session_id,persist=True)
+   by_message={}
+   for attachment in attachment_rows:by_message.setdefault(str(attachment.get("message_id")),[]).append(attachment)
+   # One linear identity pass, rather than re-reading the full immutable ledger
+   # for every already-mirrored row on every late attachment/revision.
+   mirrored={str(row['message_id']):row for row in store._message_rows(ws.raw_message_store/f"{session['session_key']}.jsonl")}
+   attachments_latest={(str(row.get('source_message_id')),row.get('source_reference')):row for row in store.attachment_status(session['session_key'])}
+   for row in rows:
+    mid=str(row['message_id']);text=row.get('original_text',row.get('content',''))
+    old=mirrored.get(mid)
+    if old is not None:
+     digest=hashlib.sha256(text.encode('utf-8')).hexdigest()
+     if old.get('content_sha256')!=digest or old.get('role')!=row['role']:
+      raise ValueError('同一原始消息ID出现冲突内容')
+     changes=[]
+     for attachment in by_message.get(mid,[]):
+      ref=attachment.get('reference') or attachment.get('original_name') or 'unknown'
+      saved=attachments_latest.get((mid,ref)) or {}
+      stored=saved.get('stored_path');available=attachment.get('status')=='mapped'
+      if not saved or saved.get('sha256')!=attachment.get('sha256') or bool(saved.get('missing',True))==available or (available and (not stored or not (ws.root/stored).is_file())):
+       changes.append(attachment)
+     if changes:
+      specs=[NormalizedAttachment(reference=x.get('reference') or x.get('original_name') or 'unknown',original_name=x.get('original_name') or '附件',local_path=Path(x['stored_path']) if x.get('stored_path') else None) for x in changes]
+      store.reconcile_attachments(session['session_key'],mid,specs,materialize=False)
+     continue
+    specs=tuple(NormalizedAttachment(reference=x.get('reference') or x.get('original_name') or 'unknown',original_name=x.get('original_name') or '附件',local_path=Path(x['stored_path']) if x.get('stored_path') else None) for x in by_message.get(str(row['message_id']),[]))
+    store.append_normalized_message(session['session_key'],NormalizedMessage(message_id=str(row['message_id']),role=row['role'],content=row.get('original_text',row.get('content','')),timestamp=row.get('timestamp'),attachments=specs,provenance=row.get('provenance',{})),materialize=False)
+   if source_latest:
+    from .archive_store import _atomic_json
+    latest_path=Path(session['archive_path'])/'03_元数据'/'message-latest.json'
+    latest=_read_json(latest_path,{});latest.setdefault('latest_by_source_message',{}).update(source_latest)
+    _atomic_json(latest_path,latest)
+   store.materialize_session(session['session_key'])
+   return store.session(session["session_key"])
+  target=_session_dir(item);target.mkdir(parents=True,exist_ok=True);attachments=target/"attachments";attachments.mkdir(exist_ok=True)
   attachment_rows=[]
-  if ATTACHMENT_MANIFEST.exists():
+  if attachment_manifest.exists():
    from .attachment_cache import session_rows
-   attachment_rows=session_rows(ATTACHMENT_MANIFEST,session_id,persist=True)
+   attachment_rows=session_rows(attachment_manifest,session_id,persist=True)
   by_message={}
-  for attachment in attachment_rows:by_message.setdefault(str(attachment.get("message_id")),[]).append(attachment)
-  # One linear identity pass, rather than re-reading the full immutable ledger
-  # for every already-mirrored row on every late attachment/revision.
-  mirrored={str(row['message_id']):row for row in store._message_rows(active_workspace().raw_message_store/f"{session['session_key']}.jsonl")}
-  attachments_latest={(str(row.get('source_message_id')),row.get('source_reference')):row for row in store.attachment_status(session['session_key'])}
-  for row in rows:
-   mid=str(row['message_id']);text=row.get('original_text',row.get('content',''))
-   old=mirrored.get(mid)
-   if old is not None:
-    digest=hashlib.sha256(text.encode('utf-8')).hexdigest()
-    if old.get('content_sha256')!=digest or old.get('role')!=row['role']:
-     raise ValueError('同一原始消息ID出现冲突内容')
-    changes=[]
-    for attachment in by_message.get(mid,[]):
-     ref=attachment.get('reference') or attachment.get('original_name') or 'unknown'
-     saved=attachments_latest.get((mid,ref)) or {}
-     stored=saved.get('stored_path');available=attachment.get('status')=='mapped'
-     if not saved or saved.get('sha256')!=attachment.get('sha256') or bool(saved.get('missing',True))==available or (available and (not stored or not (active_workspace().root/stored).is_file())):
-      changes.append(attachment)
-    if changes:
-     specs=[NormalizedAttachment(reference=x.get('reference') or x.get('original_name') or 'unknown',original_name=x.get('original_name') or '附件',local_path=Path(x['stored_path']) if x.get('stored_path') else None) for x in changes]
-     store.reconcile_attachments(session['session_key'],mid,specs,materialize=False)
-    continue
-   specs=tuple(NormalizedAttachment(reference=x.get('reference') or x.get('original_name') or 'unknown',original_name=x.get('original_name') or '附件',local_path=Path(x['stored_path']) if x.get('stored_path') else None) for x in by_message.get(str(row['message_id']),[]))
-   store.append_normalized_message(session['session_key'],NormalizedMessage(message_id=str(row['message_id']),role=row['role'],content=row.get('original_text',row.get('content','')),timestamp=row.get('timestamp'),attachments=specs,provenance=row.get('provenance',{})),materialize=False)
-  if source_latest:
-   from .archive_store import _atomic_json
-   latest_path=Path(session['archive_path'])/'03_元数据'/'message-latest.json'
-   latest=_read_json(latest_path,{});latest.setdefault('latest_by_source_message',{}).update(source_latest)
-   _atomic_json(latest_path,latest)
-  store.materialize_session(session['session_key'])
-  return store.session(session["session_key"])
- target=_session_dir(item);target.mkdir(parents=True,exist_ok=True);attachments=target/"attachments";attachments.mkdir(exist_ok=True)
- attachment_rows=[]
- if ATTACHMENT_MANIFEST.exists():
-  from .attachment_cache import session_rows
-  attachment_rows=session_rows(ATTACHMENT_MANIFEST,session_id,persist=True)
- by_message={}
- for row in attachment_rows:by_message.setdefault(str(row.get("message_id")),[]).append(row)
- normalized=[]
- for i,row in enumerate(rows,1):
-  text=row.get("original_text",row.get("content",""));digest=hashlib.sha256(text.encode("utf-8")).hexdigest()
-  message_attachments=[]
-  for source_attachment in by_message.get(str(row["message_id"]),[]):
-   copied=dict(source_attachment);stored=Path(source_attachment["stored_path"]) if source_attachment.get("stored_path") else None
-   if stored and stored.is_file():
-    target_name=f"{source_attachment['sha256'][:12]}_{source_attachment['original_name']}";dest=attachments/target_name
-    if not dest.exists():shutil.copyfile(stored,dest)
-    copied["archived_path"]=str(dest);copied["stored_path"]=str(dest);copied["status"]="mapped"
-   message_attachments.append(copied)
-  refs=list(dict.fromkeys((row.get("attachment_refs") or [])+[x.get("reference") for x in message_attachments if x.get("reference")]))
-  normalized.append({"client_id":item["client_id"],"session_id":session_id,"message_id":row["message_id"],"role":row["role"],"timestamp":row["timestamp"],"original_text":text,"message_order":row.get("message_order",i),"attachment_refs":refs,"attachments":message_attachments,"token_usage":row.get("token_usage"),"token_status":"actual" if row.get("token_usage") is not None else "estimated","ingest_timestamp":row.get("ingest_timestamp"),"hash":digest,"provenance":row.get("provenance",{})})
- machine="".join(json.dumps(x,ensure_ascii=False,separators=(",",":"))+"\n" for x in normalized)
- title=item.get("session_title") or f"{item['client_id']} · {item['started_at']}"
- body=f"# {title}\n\n"+"\n\n".join(f"## {x['role'].upper()}\n\n{x['original_text']}" for x in normalized)+"\n"
- all_hash=hashlib.sha256(machine.encode("utf-8")).hexdigest();mapped=sum(sum(a.get("status")=="mapped" for a in x["attachments"]) for x in normalized);missing=sum(sum(a.get("status")!="mapped" for a in x["attachments"]) for x in normalized)
- manifest={"client":item["client_id"],"source":item["source"],"session_id":session_id,"session_title":item.get("session_title"),"started_at":item["started_at"],"ended_at":item.get("ended_at"),"user_count":item["user_message_count"],"assistant_count":item["assistant_message_count"],"message_count":len(normalized),"turn_count":item["turn_count"],"attachment_count":mapped,"missing_attachment_count":missing,"attachments":[a for x in normalized for a in x["attachments"]],"hash":all_hash,"sync_status":"synced","completeness":"完整" if not missing else "附件不完整","source_archive":str(source),"indexed":False,"updated_at":item["last_activity_at"]}
- for name,text in (("messages.jsonl",machine),("conversation.md",body),("manifest.json",json.dumps(manifest,ensure_ascii=False,indent=2)+"\n")):
-  path=target/name;tmp=path.with_suffix(path.suffix+".tmp");tmp.write_text(text,"utf-8",newline="");os.replace(tmp,path)
- return manifest|{"archive_path":str(target),"conversation":body,"messages":normalized}
+  for row in attachment_rows:by_message.setdefault(str(row.get("message_id")),[]).append(row)
+  normalized=[]
+  for i,row in enumerate(rows,1):
+   text=row.get("original_text",row.get("content",""));digest=hashlib.sha256(text.encode("utf-8")).hexdigest()
+   message_attachments=[]
+   for source_attachment in by_message.get(str(row["message_id"]),[]):
+    copied=dict(source_attachment);stored=Path(source_attachment["stored_path"]) if source_attachment.get("stored_path") else None
+    if stored and stored.is_file():
+     target_name=f"{source_attachment['sha256'][:12]}_{source_attachment['original_name']}";dest=attachments/target_name
+     if not dest.exists():shutil.copyfile(stored,dest)
+     copied["archived_path"]=str(dest);copied["stored_path"]=str(dest);copied["status"]="mapped"
+    message_attachments.append(copied)
+   refs=list(dict.fromkeys((row.get("attachment_refs") or [])+[x.get("reference") for x in message_attachments if x.get("reference")]))
+   normalized.append({"client_id":item["client_id"],"session_id":session_id,"message_id":row["message_id"],"role":row["role"],"timestamp":row["timestamp"],"original_text":text,"message_order":row.get("message_order",i),"attachment_refs":refs,"attachments":message_attachments,"token_usage":row.get("token_usage"),"token_status":"actual" if row.get("token_usage") is not None else "estimated","ingest_timestamp":row.get("ingest_timestamp"),"hash":digest,"provenance":row.get("provenance",{})})
+  machine="".join(json.dumps(x,ensure_ascii=False,separators=(",",":"))+"\n" for x in normalized)
+  title=item.get("session_title") or f"{item['client_id']} · {item['started_at']}"
+  body=f"# {title}\n\n"+"\n\n".join(f"## {x['role'].upper()}\n\n{x['original_text']}" for x in normalized)+"\n"
+  all_hash=hashlib.sha256(machine.encode("utf-8")).hexdigest();mapped=sum(sum(a.get("status")=="mapped" for a in x["attachments"]) for x in normalized);missing=sum(sum(a.get("status")!="mapped" for a in x["attachments"]) for x in normalized)
+  manifest={"client":item["client_id"],"source":item["source"],"session_id":session_id,"session_title":item.get("session_title"),"started_at":item["started_at"],"ended_at":item.get("ended_at"),"user_count":item["user_message_count"],"assistant_count":item["assistant_message_count"],"message_count":len(normalized),"turn_count":item["turn_count"],"attachment_count":mapped,"missing_attachment_count":missing,"attachments":[a for x in normalized for a in x["attachments"]],"hash":all_hash,"sync_status":"synced","completeness":"完整" if not missing else "附件不完整","source_archive":str(source),"indexed":False,"updated_at":item["last_activity_at"]}
+  for name,text in (("messages.jsonl",machine),("conversation.md",body),("manifest.json",json.dumps(manifest,ensure_ascii=False,indent=2)+"\n")):
+   path=target/name;tmp=path.with_suffix(path.suffix+".tmp");tmp.write_text(text,"utf-8",newline="");os.replace(tmp,path)
+  return manifest|{"archive_path":str(target),"conversation":body,"messages":normalized}
 def _message_snapshot(rows):
  # Include order and exact message content, not titles or sample prefixes.
  return tuple((str(row.get('source_message_id') or row.get('message_id') or ''),
@@ -865,52 +929,76 @@ def _mark_alias_snapshots(items):
  return groups
 
 def list_archives(*, read_only=False, include_conversation=True, include_internal=False):
- sessions=_read_json(SESSIONS_PATH,{"sessions":{}}).get("sessions",{});result=[];seen=set()
- if CANONICAL_ROOT.exists():
-  for manifest in _manifest_paths():
-   item=_canonical_item(manifest.parent,include_conversation=include_conversation)
-   if item and not any(x['session_id']==item['session_id'] for x in result):result.append(item);seen.update({item["session_id"],item.get("source_session_id")})
- alias_groups=_mark_alias_snapshots(result)
- for sid in sessions:
-  if read_only:
-   # A status request must not materialize/rewrite the canonical evidence.
-   # Registered live messages are authoritative when newer than that mirror.
-   source=_archive_path(sid,ARCHIVE_ROOT)
-   if source.is_file():
-    try:rows=_read_message_rows(source)
-    except (OSError,ValueError):continue
-    item=sessions[sid]
-    if sid in alias_groups:
-     # Never overwrite a historical snapshot with a newer live version.
-     # Only a unique, exact canonical match can represent this live body.
-     current=alias_groups[sid]
-     fingerprint=_message_snapshot(rows)
-     matches=[x for x in current if _message_snapshot(x['messages'])==fingerprint]
-     if len(matches)==1:
-      matches[0]['live_snapshot_matched']=True
-     else:
-      for snapshot in current:
-       snapshot['live_snapshot_pending']=True
-       snapshot['live_message_count']=len(rows)
-       snapshot['snapshot_label']='当前归档 · 新消息版本待归档核对'
+ with _operation_snapshot():
+  sessions_path=Path(_p("SESSIONS_PATH"))
+  archive_root=Path(_p("ARCHIVE_ROOT"))
+  canonical_root=Path(_p("CANONICAL_ROOT"))
+  sessions=_read_json(sessions_path,{"sessions":{}}).get("sessions",{});result=[];seen=set()
+  if canonical_root.exists():
+   for manifest in _manifest_paths():
+    item=_canonical_item(manifest.parent,include_conversation=include_conversation)
+    if item and not any(x['session_id']==item['session_id'] for x in result):result.append(item);seen.update({item["session_id"],item.get("source_session_id")})
+  alias_groups=_mark_alias_snapshots(result)
+  for sid in sessions:
+   if read_only:
+    # A status request must not materialize/rewrite the canonical evidence.
+    # Registered live messages are authoritative when newer than that mirror.
+    source=_archive_path(sid,archive_root)
+    if source.is_file():
+     try:rows=_read_message_rows(source)
+     except (OSError,ValueError):continue
+     item=sessions[sid]
+     if sid in alias_groups:
+      # Never overwrite a historical snapshot with a newer live version.
+      # Only a unique, exact canonical match can represent this live body.
+      current=alias_groups[sid]
+      fingerprint=_message_snapshot(rows)
+      matches=[x for x in current if _message_snapshot(x['messages'])==fingerprint]
+      if len(matches)==1:
+       matches[0]['live_snapshot_matched']=True
+      else:
+       for snapshot in current:
+        snapshot['live_snapshot_pending']=True
+        snapshot['live_message_count']=len(rows)
+        snapshot['snapshot_label']='当前归档 · 新消息版本待归档核对'
+      seen.add(sid)
+      continue
+     existing=next((x for x in result if sid in {x['session_id'],x.get('source_session_id')}),None)
+     update={'messages':rows,'message_count':len(rows),'updated_at':item.get('last_activity_at'),
+             'turn_count':item.get('turn_count')}
+     if existing is not None:existing.update(update)
+     elif sid not in seen:
+      result.append({**item,**update,'session_id':sid,'client':item.get('client_id'),
+                     'archive_path':str(source),'conversation':''})
      seen.add(sid)
-     continue
-    existing=next((x for x in result if sid in {x['session_id'],x.get('source_session_id')}),None)
-    update={'messages':rows,'message_count':len(rows),'updated_at':item.get('last_activity_at'),
-            'turn_count':item.get('turn_count')}
-    if existing is not None:existing.update(update)
-    elif sid not in seen:
-     result.append({**item,**update,'session_id':sid,'client':item.get('client_id'),
-                    'archive_path':str(source),'conversation':''})
-    seen.add(sid)
-   continue
-  if sid in seen:continue
-  try:result.append(materialize(sid))
-  except (OSError,ValueError):pass
- from .original_archive_import import session_records
- for item in session_records(include_conversation=include_conversation,read_fresh=read_only):
-  if item["session_id"] not in seen:result.append(item);seen.update({item["session_id"],item.get("source_session_id")})
- if not include_internal:
-  blocked=exclusion_aliases(_cached_raw_manifests(),active_workspace().state)
-  result=[item for item in result if not exclusion_reason(item,blocked)]
- return sorted(result,key=lambda x:str(x.get("updated_at") or ""),reverse=True)
+    continue
+   if sid in seen:continue
+   try:result.append(materialize(sid))
+   except (OSError,ValueError):pass
+  from .original_archive_import import session_records
+  for item in session_records(include_conversation=include_conversation,read_fresh=read_only):
+   if item["session_id"] not in seen:result.append(item);seen.update({item["session_id"],item.get("source_session_id")})
+  if not include_internal:
+   blocked=exclusion_aliases(_cached_raw_manifests(),_snap_workspace().state)
+   result=[item for item in result if not exclusion_reason(item,blocked)]
+  return sorted(result,key=lambda x:str(x.get("updated_at") or ""),reverse=True)
+
+
+def _clear_caches() -> None:
+ with _DISPLAY_CACHE_LOCK:
+  _DISPLAY_CACHE_MEM.clear()
+ with _MANIFEST_CACHE_LOCK:
+  _MANIFEST_ENTRY_CACHE.clear()
+  _SESSION_INDEX_CACHE.clear()
+  _LEGACY_LAYOUT_CACHE.clear()
+  _SESSIONS_STATE_CACHE.clear()
+  _RAW_MANIFEST_CACHE.clear()
+ with _JSONL_OFFSET_LOCK:
+  _JSONL_OFFSET_CACHE.clear()
+
+
+def _on_workspace_switch(_previous, _current, _generation) -> None:
+ _clear_caches()
+
+
+on_workspace_switch(_on_workspace_switch)

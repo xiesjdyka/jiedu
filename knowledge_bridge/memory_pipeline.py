@@ -8,6 +8,7 @@ import re
 import threading
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 from filelock import FileLock
 from dataclasses import dataclass
@@ -15,22 +16,59 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
-from .core import ROOT, VAULT
+from ._lazy_paths import lazy_paths
+from . import core as _core
+from .core import ROOT
 from .durable_state import read_jsonl
 from .workspace import active_workspace
 
-RUNTIME_ROOT=active_workspace().state/"memory-control"
-RAW_STORE=active_workspace().raw_message_store
-CANDIDATE_EVENTS=RUNTIME_ROOT/"candidate-events.jsonl"
-STAGING_EVENTS=RUNTIME_ROOT/"approved-staging.jsonl"
-ATTACHMENT_MANIFEST=RUNTIME_ROOT/"attachment-manifest.json"
-AUDIT_EVENTS=active_workspace().audit/"memory-control.jsonl"
+_OP_SNAPSHOT: ContextVar[dict | None] = ContextVar("jiedu_memory_pipeline_op_snapshot", default=None)
+
+
+def _snap_val(key: str, fallback):
+    snap = _OP_SNAPSHOT.get()
+    if snap is None:
+        return fallback()
+    if key not in snap:
+        snap[key] = fallback()
+    return snap[key]
+
+
+def _snap_workspace():
+    return _snap_val("workspace", active_workspace)
+
+
+_paths = lazy_paths(globals(), {
+    "VAULT": lambda _g: _snap_val("vault", lambda: _core.VAULT),
+    "RUNTIME_ROOT": lambda _g: _snap_val("runtime_root", lambda: _snap_workspace().state / "memory-control"),
+    "RAW_STORE": lambda _g: _snap_val("raw_store", lambda: _snap_workspace().raw_message_store),
+    "CANDIDATE_EVENTS": lambda g: _snap_val("candidate_events", lambda: Path(g("RUNTIME_ROOT")) / "candidate-events.jsonl"),
+    "STAGING_EVENTS": lambda g: _snap_val("staging_events", lambda: Path(g("RUNTIME_ROOT")) / "approved-staging.jsonl"),
+    "ATTACHMENT_MANIFEST": lambda g: _snap_val("attachment_manifest", lambda: Path(g("RUNTIME_ROOT")) / "attachment-manifest.json"),
+    "AUDIT_EVENTS": lambda _g: _snap_val("audit_events", lambda: _snap_workspace().audit / "memory-control.jsonl"),
+})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
+
+
+@contextmanager
+def _operation_snapshot():
+    existing = _OP_SNAPSHOT.get()
+    if existing is not None:
+        yield existing
+        return
+    snap: dict[str, object] = {}
+    token = _OP_SNAPSHOT.set(snap)
+    try:
+        yield snap
+    finally:
+        _OP_SNAPSHOT.reset(token)
+
+
 ALLOWED_ROLES={"user","assistant","system","tool"}
 MEMORY_TYPES={"user_profile","collaboration_rule","project","project_state","decision","ai_failure","preference","priority","knowledge"}
 _lock=threading.RLock()
 _file_locks={}
 
-from contextvars import ContextVar
 _candidate_workspace=ContextVar('jiedu_candidate_workspace',default=None)
 
 @contextmanager
@@ -40,15 +78,16 @@ def in_workspace(context):
     try:yield
     finally:_candidate_workspace.reset(token)
 
-def _workspace():return _candidate_workspace.get() or active_workspace()
+def _workspace():return _candidate_workspace.get() or _snap_workspace()
 def _workspace_root():
     context=_candidate_workspace.get()
-    return context.root if context is not None else VAULT
+    return context.root if context is not None else Path(_p("VAULT"))
 
 def _workspace_path(name):
     context=_candidate_workspace.get()
-    if context is None:return globals()[name]
-    paths={'CANDIDATE_EVENTS':context.state/'memory-control'/'candidate-events.jsonl',
+    if context is None:return Path(_p(name))
+    paths={'RUNTIME_ROOT':context.state/'memory-control',
+           'CANDIDATE_EVENTS':context.state/'memory-control'/'candidate-events.jsonl',
            'STAGING_EVENTS':context.state/'memory-control'/'approved-staging.jsonl',
            'AUDIT_EVENTS':context.audit/'memory-control.jsonl',
            'RAW_STORE':context.raw_message_store,
@@ -57,9 +96,10 @@ def _workspace_path(name):
 
 @contextmanager
 def candidate_transaction():
-    with _lock:
-        _workspace_path('CANDIDATE_EVENTS').parent.mkdir(parents=True,exist_ok=True)
-        key=str(_workspace_path('CANDIDATE_EVENTS'))+'.lock'
+    with _lock,_operation_snapshot():
+        events_path=_workspace_path('CANDIDATE_EVENTS')
+        events_path.parent.mkdir(parents=True,exist_ok=True)
+        key=str(events_path)+'.lock'
         lock=_file_locks.setdefault(key,FileLock(key))
         with lock:yield
 
@@ -84,32 +124,33 @@ def _audit(action:str,subject_id:str,detail:dict|None=None):
 
 def save_raw_conversation(payload:dict,store_root:Path|None=None):
     """Append one message without touching the legacy RAW_SOURCE."""
-    root=store_root or _workspace_path('RAW_STORE')
-    conversation_id=str(payload.get("conversation_id") or "").strip()
-    message_id=str(payload.get("message_id") or "").strip()
-    role=str(payload.get("role") or "").strip().lower()
-    content=payload.get("content")
-    if not conversation_id or not message_id: raise ValueError("conversation_id和message_id不能为空")
-    if role not in ALLOWED_ROLES: raise ValueError("role无效")
-    if not isinstance(content,str) or not content: raise ValueError("content不能为空")
-    attachments=payload.get("attachment_refs") or []
-    if not isinstance(attachments,list) or not all(isinstance(x,str) for x in attachments): raise ValueError("attachment_refs必须为字符串数组")
-    timestamp=str(payload.get("timestamp") or utcnow()); source=str(payload.get("source") or "unknown")
-    provenance=payload.get("provenance") or {}
-    if not isinstance(provenance,dict): raise ValueError("provenance必须为对象")
-    record={"conversation_id":conversation_id,"message_id":message_id,"role":role,"content":content,"timestamp":timestamp,"source":source,"attachment_refs":attachments,"provenance":provenance}
-    record["content_sha256"]=_digest(content)
-    conversations=root/"conversations.jsonl"; messages=root/"messages.jsonl"
-    with _lock:
-        existing=[x for x in _read_jsonl(messages) if x["conversation_id"]==conversation_id and x["message_id"]==message_id]
-        if existing:
-            if existing[-1]["content_sha256"]!=record["content_sha256"] or existing[-1]["role"]!=role: raise ValueError("同一消息ID内容冲突")
-            return {"saved":False,"duplicate":True,"record":existing[-1]}
-        if not any(x["conversation_id"]==conversation_id for x in _read_jsonl(conversations)):
-            _append_jsonl(conversations,{"conversation_id":conversation_id,"created_at":timestamp,"source":source,"provenance":provenance})
-        _append_jsonl(messages,record)
-        if store_root is None: _audit("raw_message_saved",message_id,{"conversation_id":conversation_id,"source":source})
-    return {"saved":True,"duplicate":False,"record":record}
+    with _operation_snapshot():
+        root=Path(store_root) if store_root is not None else _workspace_path('RAW_STORE')
+        conversation_id=str(payload.get("conversation_id") or "").strip()
+        message_id=str(payload.get("message_id") or "").strip()
+        role=str(payload.get("role") or "").strip().lower()
+        content=payload.get("content")
+        if not conversation_id or not message_id: raise ValueError("conversation_id和message_id不能为空")
+        if role not in ALLOWED_ROLES: raise ValueError("role无效")
+        if not isinstance(content,str) or not content: raise ValueError("content不能为空")
+        attachments=payload.get("attachment_refs") or []
+        if not isinstance(attachments,list) or not all(isinstance(x,str) for x in attachments): raise ValueError("attachment_refs必须为字符串数组")
+        timestamp=str(payload.get("timestamp") or utcnow()); source=str(payload.get("source") or "unknown")
+        provenance=payload.get("provenance") or {}
+        if not isinstance(provenance,dict): raise ValueError("provenance必须为对象")
+        record={"conversation_id":conversation_id,"message_id":message_id,"role":role,"content":content,"timestamp":timestamp,"source":source,"attachment_refs":attachments,"provenance":provenance}
+        record["content_sha256"]=_digest(content)
+        conversations=root/"conversations.jsonl"; messages=root/"messages.jsonl"
+        with _lock:
+            existing=[x for x in _read_jsonl(messages) if x["conversation_id"]==conversation_id and x["message_id"]==message_id]
+            if existing:
+                if existing[-1]["content_sha256"]!=record["content_sha256"] or existing[-1]["role"]!=role: raise ValueError("同一消息ID内容冲突")
+                return {"saved":False,"duplicate":True,"record":existing[-1]}
+            if not any(x["conversation_id"]==conversation_id for x in _read_jsonl(conversations)):
+                _append_jsonl(conversations,{"conversation_id":conversation_id,"created_at":timestamp,"source":source,"provenance":provenance})
+            _append_jsonl(messages,record)
+            if store_root is None: _audit("raw_message_saved",message_id,{"conversation_id":conversation_id,"source":source})
+        return {"saved":True,"duplicate":False,"record":record}
 
 class MemoryExtractorProvider(Protocol):
     name:str
@@ -354,44 +395,48 @@ def candidate_source(candidate_id:str):
     return candidate
 
 def memory_apply_dry_run(candidate_id:str):
-    candidate=candidate_source(candidate_id)
-    if candidate["status"]!="approved_staging": raise ValueError("只有approved staging可预演")
-    p=candidate.get('provenance') or {}
-    if p.get('target_path'):
-        from .organizer import evidence_checked
-        from .production_writer import preview
-        evidence_checked(_workspace(),candidate['evidence'],allow_frozen_prefix=p.get('append_stable_window') is True)
-        action=p.get('proposed_action','create')
-        if action=='patch_section':
-            if p.get('expected_section_hash') is None and p.get('expected_target_hash') is None:raise ValueError('请重新读取目标版本并提交候选，再生成修改预览')
-            return preview(p['target_path'],candidate['title'],candidate['content'],candidate['evidence'],candidate.get('supersedes'),mode='production',action='patch_section',expected_hash=None if p.get('expected_section_hash') else p.get('expected_target_hash'),section=p.get('section'),expected_section_hash=p.get('expected_section_hash'),archive_previous_to=p.get('archive_previous_to'))|{'dry_run':True,'candidate_id':candidate_id}
-        if p.get('expected_target_hash') is None:raise ValueError('请重新读取目标版本并提交候选，再生成修改预览')
-        return preview(p['target_path'],candidate['title'],candidate['content'],candidate['evidence'],candidate.get('supersedes'),mode='production',action=action,expected_hash=p['expected_target_hash'])|{'dry_run':True,'candidate_id':candidate_id}
-    type_to_target={"user_profile":_workspace_root()/"00_系统"/"我的长期画像.md","collaboration_rule":_workspace_root()/"00_系统"/"AI协作规则.md","ai_failure":_workspace_root()/"00_系统"/"AI错误与教训.md","preference":_workspace_root()/"00_系统"/"我的长期画像.md","priority":_workspace_root()/"01_当前状态"/"当前优先事项.md","project":_workspace_root()/"00_系统"/"项目总索引.md","knowledge":_workspace_root()/"03_知识"/"待归档知识.md","decision":_workspace_root()/"01_当前状态"/"最近关键决策.md"}
-    if candidate["type"]=="project_state":
-        if not candidate.get("project"): raise ValueError("项目状态候选缺少project")
-        target=_workspace_root()/"02_项目"/candidate["project"]/"当前状态.md"
-    else: target=type_to_target[candidate["type"]]
-    old=target.read_text("utf-8") if target.exists() else ""
-    addition=f"\n\n## {candidate['title']}\n\n{candidate['content']}\n"
-    new=old.rstrip()+addition
-    diff="\n".join(difflib.unified_diff(old.splitlines(),new.splitlines(),fromfile=str(target),tofile=str(target)+"（预演）",lineterm=""))
-    return {"dry_run":True,"candidate_id":candidate_id,"target":str(target),"original":old,"proposed":new,"diff":diff,"status_change":{"from":"approved_staging","to":"would_apply"},"evidence":candidate["evidence"],"supersedes":candidate["supersedes"]}
+    with _operation_snapshot():
+        candidate=candidate_source(candidate_id)
+        if candidate["status"]!="approved_staging": raise ValueError("只有approved staging可预演")
+        p=candidate.get('provenance') or {}
+        if p.get('target_path'):
+            from .organizer import evidence_checked
+            from .production_writer import preview
+            evidence_checked(_workspace(),candidate['evidence'],allow_frozen_prefix=p.get('append_stable_window') is True)
+            action=p.get('proposed_action','create')
+            if action=='patch_section':
+                if p.get('expected_section_hash') is None and p.get('expected_target_hash') is None:raise ValueError('请重新读取目标版本并提交候选，再生成修改预览')
+                return preview(p['target_path'],candidate['title'],candidate['content'],candidate['evidence'],candidate.get('supersedes'),mode='production',action='patch_section',expected_hash=None if p.get('expected_section_hash') else p.get('expected_target_hash'),section=p.get('section'),expected_section_hash=p.get('expected_section_hash'),archive_previous_to=p.get('archive_previous_to'))|{'dry_run':True,'candidate_id':candidate_id}
+            if p.get('expected_target_hash') is None:raise ValueError('请重新读取目标版本并提交候选，再生成修改预览')
+            return preview(p['target_path'],candidate['title'],candidate['content'],candidate['evidence'],candidate.get('supersedes'),mode='production',action=action,expected_hash=p['expected_target_hash'])|{'dry_run':True,'candidate_id':candidate_id}
+        root=_workspace_root()
+        type_to_target={"user_profile":root/"00_系统"/"我的长期画像.md","collaboration_rule":root/"00_系统"/"AI协作规则.md","ai_failure":root/"00_系统"/"AI错误与教训.md","preference":root/"00_系统"/"我的长期画像.md","priority":root/"01_当前状态"/"当前优先事项.md","project":root/"00_系统"/"项目总索引.md","knowledge":root/"03_知识"/"待归档知识.md","decision":root/"01_当前状态"/"最近关键决策.md"}
+        if candidate["type"]=="project_state":
+            if not candidate.get("project"): raise ValueError("项目状态候选缺少project")
+            target=root/"02_项目"/candidate["project"]/"当前状态.md"
+        else: target=type_to_target[candidate["type"]]
+        old=target.read_text("utf-8") if target.exists() else ""
+        addition=f"\n\n## {candidate['title']}\n\n{candidate['content']}\n"
+        new=old.rstrip()+addition
+        diff="\n".join(difflib.unified_diff(old.splitlines(),new.splitlines(),fromfile=str(target),tofile=str(target)+"（预演）",lineterm=""))
+        return {"dry_run":True,"candidate_id":candidate_id,"target":str(target),"original":old,"proposed":new,"diff":diff,"status_change":{"from":"approved_staging","to":"would_apply"},"evidence":candidate["evidence"],"supersedes":candidate["supersedes"]}
 
 def build_attachment_manifest(output:Path|None=None):
-    source_manifest=_workspace_root()/"90_原始档案"/"原始聊天记忆"/"落地项目"/"manifest.json"
-    if not source_manifest.exists():
-        return {"generated_at":None,"reference_count":0,"unique_reference_count":0,"attachment_file_count":0,"mapped_reference_count":0,"missing_reference_count":0,"duplicate_reference_count":0,"orphan_file_count":0,"visual_understood_count":0,"missing_refs":[],"duplicates":{},"orphan_files":[],"files":[]}
-    data=json.loads(source_manifest.read_text("utf-8")); refs=[]
-    for message in data.get("messages",[]): refs.extend(message.get("image_refs") or [])
-    attachment_dir=source_manifest.parent/"01_图片附件"; files=[p for p in attachment_dir.rglob("*") if p.is_file()] if attachment_dir.exists() else []
-    by_id={}
-    for path in files:
-        match=re.search(r"IMG_\d{6}",path.stem,re.I)
-        if match: by_id.setdefault(match.group(0).upper(),[]).append(path)
-    unique_refs=sorted(set(refs)); mapped={key:paths for key,paths in by_id.items() if key in unique_refs}; missing=[x for x in unique_refs if x not in mapped]
-    orphan=[p for key,paths in by_id.items() if key not in unique_refs for p in paths]; duplicates={key:paths for key,paths in mapped.items() if len(paths)>1}
-    file_rows=[{"path":p.relative_to(attachment_dir).as_posix(),"image_ref":next(iter(re.findall(r"IMG_\d{6}",p.stem,re.I)),None),"extension":p.suffix.lower(),"sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"bytes":p.stat().st_size} for p in files]
-    result={"generated_at":utcnow(),"reference_count":len(refs),"unique_reference_count":len(unique_refs),"attachment_file_count":len(files),"mapped_reference_count":len(mapped),"missing_reference_count":len(missing),"duplicate_reference_count":len(duplicates),"orphan_file_count":len(orphan),"visual_understood_count":0,"missing_refs":missing,"duplicates":{k:[p.relative_to(attachment_dir).as_posix() for p in v] for k,v in duplicates.items()},"orphan_files":[p.relative_to(attachment_dir).as_posix() for p in orphan],"files":file_rows}
-    target=output or _workspace_path('ATTACHMENT_MANIFEST'); target.parent.mkdir(parents=True,exist_ok=True); target.write_text(json.dumps(result,ensure_ascii=False,indent=2)+"\n","utf-8")
-    return result
+    with _operation_snapshot():
+        source_manifest=_workspace_root()/"90_原始档案"/"原始聊天记忆"/"落地项目"/"manifest.json"
+        if not source_manifest.exists():
+            return {"generated_at":None,"reference_count":0,"unique_reference_count":0,"attachment_file_count":0,"mapped_reference_count":0,"missing_reference_count":0,"duplicate_reference_count":0,"orphan_file_count":0,"visual_understood_count":0,"missing_refs":[],"duplicates":{},"orphan_files":[],"files":[]}
+        target=Path(output) if output is not None else _workspace_path('ATTACHMENT_MANIFEST')
+        data=json.loads(source_manifest.read_text("utf-8")); refs=[]
+        for message in data.get("messages",[]): refs.extend(message.get("image_refs") or [])
+        attachment_dir=source_manifest.parent/"01_图片附件"; files=[p for p in attachment_dir.rglob("*") if p.is_file()] if attachment_dir.exists() else []
+        by_id={}
+        for path in files:
+            match=re.search(r"IMG_\d{6}",path.stem,re.I)
+            if match: by_id.setdefault(match.group(0).upper(),[]).append(path)
+        unique_refs=sorted(set(refs)); mapped={key:paths for key,paths in by_id.items() if key in unique_refs}; missing=[x for x in unique_refs if x not in mapped]
+        orphan=[p for key,paths in by_id.items() if key not in unique_refs for p in paths]; duplicates={key:paths for key,paths in mapped.items() if len(paths)>1}
+        file_rows=[{"path":p.relative_to(attachment_dir).as_posix(),"image_ref":next(iter(re.findall(r"IMG_\d{6}",p.stem,re.I)),None),"extension":p.suffix.lower(),"sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"bytes":p.stat().st_size} for p in files]
+        result={"generated_at":utcnow(),"reference_count":len(refs),"unique_reference_count":len(unique_refs),"attachment_file_count":len(files),"mapped_reference_count":len(mapped),"missing_reference_count":len(missing),"duplicate_reference_count":len(duplicates),"orphan_file_count":len(orphan),"visual_understood_count":0,"missing_refs":missing,"duplicates":{k:[p.relative_to(attachment_dir).as_posix() for p in v] for k,v in duplicates.items()},"orphan_files":[p.relative_to(attachment_dir).as_posix() for p in orphan],"files":file_rows}
+        target.parent.mkdir(parents=True,exist_ok=True); target.write_text(json.dumps(result,ensure_ascii=False,indent=2)+"\n","utf-8")
+        return result

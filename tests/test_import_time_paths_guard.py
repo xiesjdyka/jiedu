@@ -1,10 +1,11 @@
-"""Static AST guard against import-time workspace/local path freezing + Batch 1-2 runtime tests.
+"""Static AST guard against import-time workspace/local path freezing + Batch 1-3 runtime tests.
 
-The allowlists below track ONLY the remaining unmigrated Batch 3-4 modules.
-Batch 1 modules (workspace, _lazy_paths, bridge_settings, provider_config,
-claude_extension, local_ai, client_config) and Batch 2 modules (core,
-session_manager, web, watcher, knowledge_governance) MUST stay 100% outside
-all allowlists.
+The allowlists below track ONLY the remaining unmigrated Batch 4 modules.
+Batch 1 (workspace, _lazy_paths, bridge_settings, provider_config, claude_extension,
+local_ai, client_config), Batch 2 (core, session_manager, web, watcher,
+knowledge_governance), and Batch 3 (session_archive, manual_extraction,
+original_archive_import, hermes_session_adapter, memory_pipeline,
+context_retrieval, live_acceptance, mcp_audit) MUST stay 100% outside all allowlists.
 """
 from __future__ import annotations
 
@@ -25,10 +26,18 @@ from knowledge_bridge import (
     bridge_settings,
     claude_extension,
     client_config,
+    context_retrieval,
     core,
+    hermes_session_adapter,
     knowledge_governance,
+    live_acceptance,
     local_ai,
+    manual_extraction,
+    mcp_audit,
+    memory_pipeline,
+    original_archive_import,
     provider_config,
+    session_archive,
     session_manager,
     watcher,
     web,
@@ -47,7 +56,7 @@ _PATH_SOURCE_FUNCS = frozenset({
 })
 _ENV_PATH_KEYS = frozenset({"KNOWLEDGE_BRIDGE_LOCAL_DATA", "KNOWLEDGE_BRIDGE_VAULT"})
 
-# Migrated dynamic exports: NEVER allowed as top-level `from .x import CONST` outside shrinking Batch 3-4 allowlist.
+# Migrated dynamic exports: NEVER allowed as top-level `from .x import CONST` outside shrinking Batch 4 allowlist.
 _MIGRATED_DYNAMIC_EXPORTS: dict[str, frozenset[str]] = {
     "workspace": frozenset({"LOCAL_DATA_ROOT"}),
     "bridge_settings": frozenset({"SETTINGS_PATH"}),
@@ -63,6 +72,17 @@ _MIGRATED_DYNAMIC_EXPORTS: dict[str, frozenset[str]] = {
     "web": frozenset({"MAP_PATH"}),
     "watcher": frozenset({"VAULT"}),
     "knowledge_governance": frozenset({"VAULT"}),
+    "session_archive": frozenset({"CANONICAL_ROOT", "ATTACHMENT_MANIFEST", "DISPLAY_CACHE", "ARCHIVE_ROOT", "SESSIONS_PATH"}),
+    "manual_extraction": frozenset({"STORE", "PACKAGES", "RESULTS", "STATE", "SESSIONS_PATH", "ARCHIVE_ROOT"}),
+    "original_archive_import": frozenset({"ARCHIVE_ROOT", "STATE_PATH"}),
+    "hermes_session_adapter": frozenset({"STATE", "ARCHIVE_ROOT"}),
+    "memory_pipeline": frozenset({
+        "VAULT", "RUNTIME_ROOT", "RAW_STORE", "CANDIDATE_EVENTS",
+        "STAGING_EVENTS", "ATTACHMENT_MANIFEST", "AUDIT_EVENTS",
+    }),
+    "context_retrieval": frozenset({"INDEX_META", "INDEX_VECTOR"}),
+    "live_acceptance": frozenset({"PATH"}),
+    "mcp_audit": frozenset({"AUDIT_PATH"}),
 }
 
 _BATCH1_MODULES = frozenset({
@@ -83,20 +103,19 @@ _BATCH2_MODULES = frozenset({
     "knowledge_governance",
 })
 
-# Shrinking allowlists for unmigrated Batch 3-4 modules (zero Batch 1-2 modules permitted).
+_BATCH3_MODULES = frozenset({
+    "session_archive",
+    "manual_extraction",
+    "original_archive_import",
+    "hermes_session_adapter",
+    "memory_pipeline",
+    "context_retrieval",
+    "live_acceptance",
+    "mcp_audit",
+})
+
+# Shrinking allowlists for unmigrated Batch 4 modules ONLY (zero Batch 1-3 modules permitted).
 _ALLOW_TOP_LEVEL_PATH_CONSTANTS: dict[str, set[str]] = {
-    # Batch 3 (evidence / session chain)
-    "session_archive": {"ATTACHMENT_MANIFEST", "CANONICAL_ROOT", "DISPLAY_CACHE"},
-    "manual_extraction": {"PACKAGES", "RESULTS", "STATE", "STORE"},
-    "original_archive_import": {"ARCHIVE_ROOT", "STATE_PATH"},
-    "hermes_session_adapter": {"STATE"},
-    "memory_pipeline": {
-        "ATTACHMENT_MANIFEST", "AUDIT_EVENTS", "CANDIDATE_EVENTS",
-        "RAW_STORE", "RUNTIME_ROOT", "STAGING_EVENTS",
-    },
-    "context_retrieval": {"INDEX_META", "INDEX_VECTOR"},
-    "live_acceptance": {"PATH"},
-    "mcp_audit": {"AUDIT_PATH"},
     # Batch 4 (memory governance / writer chain)
     "memory_control": {"BACKUPS", "DRAFT", "INTERFACE_STATE", "MANIFEST", "PROJECT_ROOT", "RAW_SOURCE", "STATUS_ROOT"},
     "knowledge_base": {"AUDIT_PATH", "CONFIG_PATH", "_DEFAULT_AUDIT_PATH"},
@@ -107,12 +126,6 @@ _ALLOW_TOP_LEVEL_PATH_CONSTANTS: dict[str, set[str]] = {
 }
 
 _ALLOW_TOP_LEVEL_FROZEN_IMPORTS: dict[str, set[str]] = {
-    # Batch 3
-    "session_archive": {"ARCHIVE_ROOT", "SESSIONS_PATH", "VAULT"},
-    "manual_extraction": {"ARCHIVE_ROOT", "SESSIONS_PATH"},
-    "original_archive_import": {"VAULT"},
-    "hermes_session_adapter": {"ARCHIVE_ROOT"},
-    "memory_pipeline": {"VAULT"},
     # Batch 4
     "core_bootstrap": {"VAULT"},
     "knowledge_base": {"VAULT"},
@@ -120,44 +133,7 @@ _ALLOW_TOP_LEVEL_FROZEN_IMPORTS: dict[str, set[str]] = {
     "production_writer": {"VAULT"},
 }
 
-_ALLOW_DEFAULT_ARG_BINDINGS: dict[str, set[tuple[str, str]]] = {
-    # Batch 3
-    "manual_extraction": {
-        ("_load", "STATE"),
-        ("_messages", "ARCHIVE_ROOT"),
-        ("_save", "STATE"),
-        ("_sessions", "SESSIONS_PATH"),
-        ("export_package", "ARCHIVE_ROOT"),
-        ("export_package", "PACKAGES"),
-        ("export_package", "SESSIONS_PATH"),
-        ("export_package", "STATE"),
-        ("import_result", "ARCHIVE_ROOT"),
-        ("import_result", "RESULTS"),
-        ("import_result", "SESSIONS_PATH"),
-        ("import_result", "STATE"),
-        ("record_import_failure", "STATE"),
-        ("session_state", "SESSIONS_PATH"),
-        ("session_state", "STATE"),
-        ("set_session_state", "SESSIONS_PATH"),
-        ("set_session_state", "STATE"),
-        ("status", "ARCHIVE_ROOT"),
-        ("status", "SESSIONS_PATH"),
-        ("status", "STATE"),
-        ("update_review_state", "STATE"),
-    },
-    "original_archive_import": {
-        ("_read_state", "STATE_PATH"),
-        ("_read_state_cached", "STATE_PATH"),
-        ("_save_state", "STATE_PATH"),
-        ("get_session", "STATE_PATH"),
-        ("scan", "ARCHIVE_ROOT"),
-        ("scan", "STATE_PATH"),
-        ("session_records", "STATE_PATH"),
-        ("set_status", "STATE_PATH"),
-        ("status", "ARCHIVE_ROOT"),
-        ("status", "STATE_PATH"),
-    },
-}
+_ALLOW_DEFAULT_ARG_BINDINGS: dict[str, set[tuple[str, str]]] = {}
 
 
 def _expr_uses_eager_path_source(node: ast.AST, tainted: set[str]) -> bool:
@@ -276,12 +252,19 @@ def _scan_package_import_time_paths(
 
 
 class ImportTimePathsGuardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._saved_hermes_worker = (
+            hermes_session_adapter._worker_thread,
+            hermes_session_adapter._worker_error,
+        )
+
     def tearDown(self) -> None:
+        hermes_session_adapter._worker_thread, hermes_session_adapter._worker_error = self._saved_hermes_worker
         workspace._reset_runtime_for_tests(clear_hooks=False)
 
-    def test_ast_guard_matches_shrinking_allowlist_and_excludes_batch1_and_batch2(self):
-        # Verify Batch 1 and Batch 2 modules are completely removed from all allowlists.
-        migrated = _BATCH1_MODULES | _BATCH2_MODULES
+    def test_ast_guard_matches_shrinking_allowlist_and_excludes_batches_1_to_3(self):
+        # Verify Batch 1, Batch 2, and Batch 3 modules are completely removed from all allowlists.
+        migrated = _BATCH1_MODULES | _BATCH2_MODULES | _BATCH3_MODULES
         self.assertTrue(migrated.isdisjoint(_ALLOW_TOP_LEVEL_PATH_CONSTANTS.keys()))
         self.assertTrue(migrated.isdisjoint(_ALLOW_TOP_LEVEL_FROZEN_IMPORTS.keys()))
         self.assertTrue(migrated.isdisjoint(_ALLOW_DEFAULT_ARG_BINDINGS.keys()))
@@ -290,17 +273,17 @@ class ImportTimePathsGuardTests(unittest.TestCase):
         self.assertEqual(
             _ALLOW_TOP_LEVEL_PATH_CONSTANTS,
             constants,
-            "Import-time top-level path constants drifted from Batch 3-4 allowlist",
+            "Import-time top-level path constants drifted from Batch 4 allowlist",
         )
         self.assertEqual(
             _ALLOW_TOP_LEVEL_FROZEN_IMPORTS,
             frozen,
-            "Top-level frozen path imports drifted from Batch 3-4 allowlist",
+            "Top-level frozen path imports drifted from Batch 4 allowlist",
         )
         self.assertEqual(
-            _ALLOW_DEFAULT_ARG_BINDINGS,
+            {},
             defaults,
-            "Default-argument path bindings drifted from Batch 3-4 allowlist",
+            "All default-argument path bindings must now be zero",
         )
 
     def test_ast_guard_self_check_catches_newly_introduced_freezing(self):
@@ -863,6 +846,363 @@ class ImportTimePathsGuardTests(unittest.TestCase):
                     self.assertEqual(ws_a.root, knowledge_governance.VAULT)
                     self.assertEqual("03_知识/note.md", watcher._relative(ws_a.knowledge / "note.md").as_posix())
                     self.assertEqual(["项目甲"], knowledge_governance._project_names())
+
+    def test_batch3_session_archive_dynamic_forwarding_snapshot_and_switch_hook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_a = workspace.initialize_workspace(root / "ws-a")
+            ws_b = workspace.initialize_workspace(root / "ws-b")
+            (ws_a.projects / "项目甲").mkdir(parents=True, exist_ok=True)
+            (ws_b.projects / "项目乙").mkdir(parents=True, exist_ok=True)
+
+            # 1. Runtime switch dynamically updates all session_archive lazy paths and forwarded constants.
+            with workspace.runtime_workspace_override(ws_a):
+                self.assertEqual(ws_a.raw_archive, session_archive.CANONICAL_ROOT)
+                self.assertEqual(ws_a.state / "attachments" / "manifest.jsonl", session_archive.ATTACHMENT_MANIFEST)
+                self.assertEqual(ws_a.cache / "archive-display.json", session_archive.DISPLAY_CACHE)
+                self.assertEqual(ws_a.sessions_state, session_archive.SESSIONS_PATH)
+                self.assertEqual(ws_a.raw_message_store, session_archive.ARCHIVE_ROOT)
+                self.assertFalse(hasattr(session_archive, "VAULT"))
+                # Populate display cache and session index cache for ws_a.
+                session_archive.rebuild_archive_display_cache()
+                session_archive._display_cache()
+                session_archive._canonical_session_index()
+                self.assertIn(str(ws_a.cache / "archive-display.json"), session_archive._DISPLAY_CACHE_MEM)
+                self.assertIn(str(ws_a.raw_archive), session_archive._SESSION_INDEX_CACHE)
+
+            # 2. Switch hook idempotently clears module caches without holding locks across external calls.
+            workspace.switch_runtime_workspace(ws_a, notify=False)
+            with workspace.runtime_workspace_override(ws_a):
+                session_archive._display_cache()
+                self.assertTrue(session_archive._DISPLAY_CACHE_MEM)
+            workspace.switch_runtime_workspace(ws_b, notify=True)
+            self.assertEqual({}, session_archive._DISPLAY_CACHE_MEM)
+            self.assertEqual({}, session_archive._SESSION_INDEX_CACHE)
+            self.assertEqual({}, session_archive._SESSIONS_STATE_CACHE)
+            workspace.switch_runtime_workspace(ws_b, notify=True)
+            self.assertEqual({}, session_archive._DISPLAY_CACHE_MEM)
+
+            # 3. Cascade from session_manager + direct override on session_archive.
+            custom_sessions = root / "custom-sessions.json"
+            custom_raw = root / "custom-raw"
+            direct_sessions = root / "direct-sessions.json"
+            with workspace.runtime_workspace_override(ws_b):
+                with patch.object(session_manager, "SESSIONS_PATH", custom_sessions), \
+                     patch.object(session_manager, "ARCHIVE_ROOT", custom_raw):
+                    self.assertEqual(custom_sessions, session_archive.SESSIONS_PATH)
+                    self.assertEqual(custom_raw, session_archive.ARCHIVE_ROOT)
+                    with patch.object(session_archive, "SESSIONS_PATH", direct_sessions):
+                        self.assertEqual(direct_sessions, session_archive.SESSIONS_PATH)
+                        self.assertEqual(custom_sessions, session_manager.SESSIONS_PATH)
+
+            # 4. Single-snapshot anti-tearing in rebuild_archive_display_cache.
+            calls = {"n": 0}
+
+            def _flip_ws():
+                calls["n"] += 1
+                return ws_a if calls["n"] == 1 else ws_b
+
+            with patch.object(session_archive, "active_workspace", side_effect=_flip_ws):
+                result = session_archive.rebuild_archive_display_cache()
+            self.assertEqual(1, calls["n"])
+            self.assertEqual(str(ws_a.cache / "archive-display.json"), result["path"])
+            self.assertTrue((ws_a.cache / "archive-display.json").is_file())
+            self.assertFalse((ws_b.cache / "archive-display.json").exists())
+
+            # 5. Lazy on-demand: direct patch of DISPLAY_CACHE never calls active_workspace.
+            custom_display = root / "isolated-display.json"
+            custom_display.write_text(json.dumps({"sessions": {"s1": {"display_title": "T"}}}), encoding="utf-8")
+            with patch.object(session_archive, "DISPLAY_CACHE", custom_display), \
+                 patch.object(session_archive, "active_workspace", side_effect=AssertionError("must not read workspace")):
+                self.assertEqual({"s1": {"display_title": "T"}}, session_archive._display_cache())
+
+    def test_batch3_manual_extraction_and_original_archive_import_defaults_and_snapshots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_a = workspace.initialize_workspace(root / "ws-a")
+            ws_b = workspace.initialize_workspace(root / "ws-b")
+
+            # Seed one owner markdown master in ws_a and another in ws_b.
+            (ws_a.raw_archive / "ChatGPT_alpha.md").write_text("# Alpha\n\n## USER\nhello alpha\n", encoding="utf-8")
+            (ws_b.raw_archive / "ChatGPT_beta.md").write_text("# Beta\n\n## USER\nhello beta\n", encoding="utf-8")
+            self.assertFalse(hasattr(original_archive_import, "VAULT"))
+
+            # 1. Default args (None) dynamically follow runtime_workspace_override.
+            with workspace.runtime_workspace_override(ws_a):
+                self.assertEqual(ws_a.queues / "manual-chatgpt-extraction", manual_extraction.STORE)
+                self.assertEqual(ws_a.queues / "manual-chatgpt-extraction" / "packages", manual_extraction.PACKAGES)
+                self.assertEqual(ws_a.queues / "manual-chatgpt-extraction" / "results", manual_extraction.RESULTS)
+                self.assertEqual(ws_a.queues / "manual-chatgpt-extraction" / "state.json", manual_extraction.STATE)
+                self.assertEqual(ws_a.sessions_state, manual_extraction.SESSIONS_PATH)
+                self.assertEqual(ws_a.raw_message_store, manual_extraction.ARCHIVE_ROOT)
+                res_a = original_archive_import.scan()
+                self.assertEqual(1, res_a["count"])
+                self.assertEqual("Alpha", res_a["records"][0]["title"])
+                self.assertTrue((ws_a.state / "original-archive-imports.json").is_file())
+
+            with workspace.runtime_workspace_override(ws_b):
+                res_b = original_archive_import.scan()
+                self.assertEqual(1, res_b["count"])
+                self.assertEqual("Beta", res_b["records"][0]["title"])
+                self.assertTrue((ws_b.state / "original-archive-imports.json").is_file())
+                # Verify switch hook clears original_archive_import caches.
+                self.assertTrue(original_archive_import._STATE_CACHE)
+
+            workspace.switch_runtime_workspace(ws_a, notify=True)
+            self.assertEqual({}, original_archive_import._STATE_CACHE)
+            self.assertEqual({}, original_archive_import._RECORDS_CACHE)
+
+            # 2. Cascade: STORE -> PACKAGES/RESULTS/STATE, session_manager -> manual_extraction.
+            custom_store = root / "custom-store"
+            custom_archive = root / "custom-sm-archive"
+            direct_archive = root / "direct-me-archive"
+            with patch.object(manual_extraction, "STORE", custom_store), \
+                 patch.object(manual_extraction, "active_workspace", side_effect=AssertionError("must not read workspace")):
+                self.assertEqual(custom_store / "packages", manual_extraction.PACKAGES)
+                self.assertEqual(custom_store / "results", manual_extraction.RESULTS)
+                self.assertEqual(custom_store / "state.json", manual_extraction.STATE)
+            with patch.object(session_manager, "ARCHIVE_ROOT", custom_archive):
+                self.assertEqual(custom_archive, manual_extraction.ARCHIVE_ROOT)
+                with patch.object(manual_extraction, "ARCHIVE_ROOT", direct_archive):
+                    self.assertEqual(direct_archive, manual_extraction.ARCHIVE_ROOT)
+                    self.assertEqual(custom_archive, session_manager.ARCHIVE_ROOT)
+
+            # 3. Single-snapshot anti-tearing in manual_extraction.record_import_failure & original_archive_import.set_status.
+            me_state_a = ws_a.queues / "manual-chatgpt-extraction" / "state.json"
+            me_state_a.parent.mkdir(parents=True, exist_ok=True)
+            me_state_a.write_text(
+                json.dumps({"packages": {"pkg1": {"package_id": "pkg1", "status": "等待ChatGPT处理"}}, "processed_messages": [], "session_states": {}}),
+                encoding="utf-8",
+            )
+            me_calls = {"n": 0}
+
+            def _flip_me_ws():
+                me_calls["n"] += 1
+                return ws_a if me_calls["n"] == 1 else ws_b
+
+            with patch.object(manual_extraction, "active_workspace", side_effect=_flip_me_ws):
+                manual_extraction.record_import_failure({"package_id": "pkg1"}, "boom")
+            self.assertEqual(1, me_calls["n"])
+            self.assertEqual("导入失败", json.loads(me_state_a.read_text("utf-8"))["packages"]["pkg1"]["status"])
+            self.assertFalse((ws_b.queues / "manual-chatgpt-extraction" / "state.json").exists())
+
+            oai_calls = {"n": 0}
+
+            def _flip_oai_ws():
+                oai_calls["n"] += 1
+                return ws_a if oai_calls["n"] == 1 else ws_b
+
+            sid_a = res_a["records"][0]["session_id"]
+            with patch.object(original_archive_import, "active_workspace", side_effect=_flip_oai_ws):
+                updated = original_archive_import.set_status(sid_a, "已归档", sync_extraction=False)
+            self.assertEqual(1, oai_calls["n"])
+            self.assertEqual("已归档", updated["status"])
+            saved_a = json.loads((ws_a.state / "original-archive-imports.json").read_text("utf-8"))
+            self.assertEqual("已归档", saved_a["records"][sid_a]["status"])
+
+            # 4. Lazy on-demand: direct STATE patch never triggers active_workspace.
+            direct_state = root / "direct-me-state.json"
+            with patch.object(manual_extraction, "STATE", direct_state), \
+                 patch.object(manual_extraction, "active_workspace", side_effect=AssertionError("must not read workspace")):
+                self.assertEqual({"packages": {}, "processed_messages": [], "session_states": {}}, manual_extraction._load())
+
+    def test_batch3_hermes_memory_pipeline_and_leaf_modules_snapshots_and_threads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_a = workspace.initialize_workspace(root / "ws-a")
+            ws_b = workspace.initialize_workspace(root / "ws-b")
+
+            # 1. hermes_session_adapter: dynamic paths, cascade, single-snapshot & thread-local iteration snapshot.
+            with workspace.runtime_workspace_override(ws_a):
+                self.assertEqual(ws_a.sync / "hermes-adapter.json", hermes_session_adapter.STATE)
+                self.assertEqual(ws_a.raw_message_store, hermes_session_adapter.ARCHIVE_ROOT)
+            custom_sm_archive = root / "sm-archive-for-hermes"
+            with patch.object(session_manager, "ARCHIVE_ROOT", custom_sm_archive):
+                self.assertEqual(custom_sm_archive, hermes_session_adapter.ARCHIVE_ROOT)
+
+            # Worker thread runs hermes.run() with a failing sync_once; outer _load/_save must stay on ws_a snapshot
+            # even if workspace flips during sync_once, without relying on cross-thread ContextVar inheritance.
+            old_worker, old_error = (
+                hermes_session_adapter._worker_thread,
+                hermes_session_adapter._worker_error,
+            )
+            try:
+                workspace.switch_runtime_workspace(ws_a, notify=False)
+                (ws_a.sync / "hermes-adapter.json").write_text(
+                    json.dumps({"cursor": 7, "status": "watching"}), encoding="utf-8"
+                )
+                stop = threading.Event()
+                flip_calls = {"n": 0}
+
+                def _flip_hermes_ws():
+                    flip_calls["n"] += 1
+                    return ws_a if flip_calls["n"] == 1 else ws_b
+
+                def _failing_sync(_db):
+                    # Trigger snapshot resolution inside the worker thread iteration, then fail.
+                    _ = hermes_session_adapter._load()
+                    stop.set()
+                    raise RuntimeError("synthetic outer failure")
+
+                with patch.object(hermes_session_adapter, "active_workspace", side_effect=_flip_hermes_ws), \
+                     patch.object(hermes_session_adapter, "sync_once", side_effect=_failing_sync), \
+                     self.assertLogs(hermes_session_adapter._logger, level="ERROR"):
+                    worker = threading.Thread(target=hermes_session_adapter.run, args=(0.01, stop, "unused.db"))
+                    worker.start()
+                    worker.join(3)
+                    self.assertFalse(worker.is_alive())
+                self.assertEqual(1, flip_calls["n"])
+                err_a = json.loads((ws_a.sync / "hermes-adapter.json").read_text("utf-8"))
+                self.assertEqual("error", err_a["status"])
+                self.assertEqual(7, err_a["cursor"])
+                self.assertFalse((ws_b.sync / "hermes-adapter.json").exists())
+
+                # Two-iteration worker loop across runtime workspace switch: iter 1 reads ws_a,
+                # switching runtime pointer causes iter 2 on the same worker thread to read ws_b.
+                (ws_a.sync / "hermes-adapter.json").write_text(
+                    json.dumps({"cursor": 11, "status": "watching"}), encoding="utf-8"
+                )
+                (ws_b.sync / "hermes-adapter.json").write_text(
+                    json.dumps({"cursor": 22, "status": "watching"}), encoding="utf-8"
+                )
+                workspace.switch_runtime_workspace(ws_a, notify=False)
+                stop2 = threading.Event()
+                iter1_done = threading.Event()
+                switched = threading.Event()
+                seen_iters: list[tuple[Path, int]] = []
+
+                def _two_iter_sync(_db):
+                    seen_iters.append((Path(hermes_session_adapter.STATE), hermes_session_adapter._load()["cursor"]))
+                    if len(seen_iters) == 1:
+                        iter1_done.set()
+                        self.assertTrue(switched.wait(3))
+                    else:
+                        stop2.set()
+                    return {"last_error": None}
+
+                with patch.object(hermes_session_adapter, "sync_once", side_effect=_two_iter_sync):
+                    worker2 = threading.Thread(target=hermes_session_adapter.run, args=(0.01, stop2, "unused.db"))
+                    worker2.start()
+                    self.assertTrue(iter1_done.wait(3))
+                    workspace.switch_runtime_workspace(ws_b, notify=True)
+                    switched.set()
+                    worker2.join(3)
+                    self.assertFalse(worker2.is_alive())
+                self.assertEqual(
+                    [
+                        (ws_a.sync / "hermes-adapter.json", 11),
+                        (ws_b.sync / "hermes-adapter.json", 22),
+                    ],
+                    seen_iters,
+                )
+            finally:
+                hermes_session_adapter._worker_thread = old_worker
+                hermes_session_adapter._worker_error = old_error
+            self.assertIs(old_worker, hermes_session_adapter._worker_thread)
+            self.assertEqual(old_error, hermes_session_adapter._worker_error)
+
+            # Direct STATE patch never touches active_workspace.
+            direct_hermes = root / "direct-hermes.json"
+            with patch.object(hermes_session_adapter, "STATE", direct_hermes), \
+                 patch.object(hermes_session_adapter, "active_workspace", side_effect=AssertionError("must not read workspace")):
+                hermes_session_adapter._save({"cursor": 3, "status": "watching"})
+                self.assertEqual(3, hermes_session_adapter._load()["cursor"])
+
+            # 2. memory_pipeline: in_workspace precedence, lazy_paths fallback, cascade, and single-snapshot transaction.
+            with workspace.runtime_workspace_override(ws_a):
+                self.assertEqual(ws_a.root, memory_pipeline.VAULT)
+                self.assertEqual(ws_a.state / "memory-control" / "candidate-events.jsonl", memory_pipeline.CANDIDATE_EVENTS)
+                with memory_pipeline.in_workspace(ws_b):
+                    self.assertEqual(ws_b.root, memory_pipeline._workspace_root())
+                    self.assertEqual(ws_b.state / "memory-control" / "candidate-events.jsonl", memory_pipeline._workspace_path("CANDIDATE_EVENTS"))
+                self.assertEqual(ws_a.state / "memory-control" / "candidate-events.jsonl", memory_pipeline._workspace_path("CANDIDATE_EVENTS"))
+
+            custom_rt = root / "custom-mp-runtime"
+            with patch.object(memory_pipeline, "RUNTIME_ROOT", custom_rt), \
+                 patch.object(memory_pipeline, "active_workspace", side_effect=AssertionError("must not read workspace")):
+                self.assertEqual(custom_rt / "candidate-events.jsonl", memory_pipeline.CANDIDATE_EVENTS)
+                self.assertEqual(custom_rt / "approved-staging.jsonl", memory_pipeline.STAGING_EVENTS)
+                self.assertEqual(custom_rt / "attachment-manifest.json", memory_pipeline.ATTACHMENT_MANIFEST)
+            with patch.object(core, "VAULT", ws_b.root):
+                self.assertEqual(ws_b.root, memory_pipeline.VAULT)
+
+            # Single-snapshot anti-tearing across candidate_transaction (CANDIDATE_EVENTS + STAGING_EVENTS + AUDIT_EVENTS).
+            with workspace.runtime_workspace_override(ws_a):
+                created = memory_pipeline.create_candidate({
+                    "type": "preference",
+                    "title": "snapshot rule",
+                    "content": "keep snapshot consistent",
+                    "evidence": [{"conversation_id": "c1", "message_id": "m1"}],
+                })
+                cid = created["candidate"]["candidate_id"]
+            mp_calls = {"n": 0}
+
+            def _flip_mp_ws():
+                mp_calls["n"] += 1
+                return ws_a if mp_calls["n"] == 1 else ws_b
+
+            with patch.object(memory_pipeline, "active_workspace", side_effect=_flip_mp_ws):
+                approved = memory_pipeline.review_candidate(cid, "accept")
+            self.assertEqual("approved_staging", approved["status"])
+            self.assertEqual(1, mp_calls["n"])
+            self.assertTrue((ws_a.state / "memory-control" / "approved-staging.jsonl").is_file())
+            self.assertFalse((ws_b.state / "memory-control" / "approved-staging.jsonl").exists())
+            self.assertFalse((ws_b.audit / "memory-control.jsonl").exists())
+
+            # 3. context_retrieval: paired single-snapshot INDEX_META / INDEX_VECTOR.
+            cr_calls = {"n": 0}
+
+            def _flip_cr_ws():
+                cr_calls["n"] += 1
+                return ws_a if cr_calls["n"] == 1 else ws_b
+
+            fake_rows = [
+                {"source_type": "raw_chat", "message_id": "1", "role": "user", "raw_source": "s.md", "standardized_file": "s.md", "message_order": 1, "vector": [1.0, 0.0], "content": "hi"},
+                {"source_type": "raw_chat", "message_id": "2", "role": "assistant", "raw_source": "s.md", "standardized_file": "s.md", "message_order": 2, "vector": [0.0, 1.0], "content": "ok"},
+            ]
+            with patch.object(context_retrieval, "active_workspace", side_effect=_flip_cr_ws), \
+                 patch.object(context_retrieval, "all_rows", return_value=fake_rows):
+                st = context_retrieval.build_context_index(force=True)
+            self.assertEqual(1, cr_calls["n"])
+            self.assertTrue(st["ready"])
+            self.assertTrue((ws_a.index_root("evidence") / "context-windows.json").is_file())
+            self.assertTrue((ws_a.index_root("evidence") / "context-windows.npy").is_file())
+            self.assertFalse((ws_b.index_root("evidence") / "context-windows.json").exists())
+
+            # 4. live_acceptance: single-snapshot across load() + save() without changing their signatures.
+            la_calls = {"n": 0}
+
+            def _flip_la_ws():
+                la_calls["n"] += 1
+                return ws_a if la_calls["n"] == 1 else ws_b
+
+            with patch.object(live_acceptance, "active_workspace", side_effect=_flip_la_ws):
+                live_acceptance.record_message("s-1", 1, "m-1", [])
+            self.assertEqual(1, la_calls["n"])
+            self.assertTrue((ws_a.audit / "live-acceptance.json").is_file())
+            self.assertFalse((ws_b.audit / "live-acceptance.json").exists())
+
+            direct_la = root / "direct-la.json"
+            with patch.object(live_acceptance, "PATH", direct_la), \
+                 patch.object(live_acceptance, "active_workspace", side_effect=AssertionError("must not read workspace")):
+                live_acceptance.record_message("s-2", 1, "m-2", [])
+                self.assertEqual("s-2", live_acceptance.load()["session_switch"]["sequence"][-1]["session_id"])
+
+            # 5. mcp_audit: _lock preserved separately from lazy AUDIT_PATH + dynamic & patched isolation.
+            self.assertTrue(hasattr(mcp_audit, "_lock"))
+            self.assertTrue(hasattr(mcp_audit._lock, "acquire"))
+            with workspace.runtime_workspace_override(ws_a):
+                mcp_audit.record("client-a", "knowledge_search", {"query": "q"}, "success")
+                self.assertEqual(1, mcp_audit.client_summary("client-a")["mcp_call_count"])
+            with workspace.runtime_workspace_override(ws_b):
+                self.assertEqual(0, mcp_audit.client_summary("client-a")["mcp_call_count"])
+                mcp_audit.record("client-b", "knowledge_search", {"query": "q"}, "success")
+                self.assertEqual(1, mcp_audit.client_summary("client-b")["mcp_call_count"])
+            direct_audit = root / "direct-audit.jsonl"
+            with patch.object(mcp_audit, "AUDIT_PATH", direct_audit), \
+                 patch.object(mcp_audit, "active_workspace", side_effect=AssertionError("must not read workspace")):
+                mcp_audit.record("client-d", "get_document", {"path": "x.md"}, "success")
+                self.assertEqual(1, mcp_audit.client_summary("client-d")["mcp_call_count"])
 
 
 if __name__ == "__main__":
