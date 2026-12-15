@@ -1,11 +1,8 @@
-"""Static AST guard against import-time workspace/local path freezing + Batch 1-3 runtime tests.
+"""Static AST guard against import-time workspace/local path freezing + Batch 1-4 runtime tests.
 
-The allowlists below track ONLY the remaining unmigrated Batch 4 modules.
-Batch 1 (workspace, _lazy_paths, bridge_settings, provider_config, claude_extension,
-local_ai, client_config), Batch 2 (core, session_manager, web, watcher,
-knowledge_governance), and Batch 3 (session_archive, manual_extraction,
-original_archive_import, hermes_session_adapter, memory_pipeline,
-context_retrieval, live_acceptance, mcp_audit) MUST stay 100% outside all allowlists.
+All 21 originally frozen modules, 3 consumer modules (web, watcher, knowledge_governance),
+and the workspace.LOCAL_DATA_ROOT root have been migrated. All three AST allowlists MUST
+remain strictly empty ({}).
 """
 from __future__ import annotations
 
@@ -23,19 +20,25 @@ import numpy as np
 
 from knowledge_bridge import (
     _lazy_paths,
+    ai_access,
     bridge_settings,
+    chatgpt_adapter,
     claude_extension,
     client_config,
     context_retrieval,
     core,
+    core_bootstrap,
     hermes_session_adapter,
+    knowledge_base,
     knowledge_governance,
     live_acceptance,
     local_ai,
     manual_extraction,
     mcp_audit,
+    memory_control,
     memory_pipeline,
     original_archive_import,
+    production_writer,
     provider_config,
     session_archive,
     session_manager,
@@ -56,7 +59,7 @@ _PATH_SOURCE_FUNCS = frozenset({
 })
 _ENV_PATH_KEYS = frozenset({"KNOWLEDGE_BRIDGE_LOCAL_DATA", "KNOWLEDGE_BRIDGE_VAULT"})
 
-# Migrated dynamic exports: NEVER allowed as top-level `from .x import CONST` outside shrinking Batch 4 allowlist.
+# Migrated dynamic exports: NEVER allowed as top-level `from .x import CONST` anywhere in knowledge_bridge/.
 _MIGRATED_DYNAMIC_EXPORTS: dict[str, frozenset[str]] = {
     "workspace": frozenset({"LOCAL_DATA_ROOT"}),
     "bridge_settings": frozenset({"SETTINGS_PATH"}),
@@ -83,6 +86,15 @@ _MIGRATED_DYNAMIC_EXPORTS: dict[str, frozenset[str]] = {
     "context_retrieval": frozenset({"INDEX_META", "INDEX_VECTOR"}),
     "live_acceptance": frozenset({"PATH"}),
     "mcp_audit": frozenset({"AUDIT_PATH"}),
+    "memory_control": frozenset({
+        "VAULT", "DRAFT", "INTERFACE_STATE", "BACKUPS",
+        "MANIFEST", "RAW_SOURCE", "PROJECT_ROOT", "STATUS_ROOT",
+    }),
+    "knowledge_base": frozenset({"VAULT", "CONFIG_PATH", "AUDIT_PATH"}),
+    "core_bootstrap": frozenset({"VAULT", "STORE", "CURRENT"}),
+    "production_writer": frozenset({"VAULT", "ACCEPTANCE_ROOT", "ACCEPTANCE_VERSIONS", "REAL_VERSIONS"}),
+    "ai_access": frozenset({"REQUESTS"}),
+    "chatgpt_adapter": frozenset({"STATE_PATH"}),
 }
 
 _BATCH1_MODULES = frozenset({
@@ -114,24 +126,19 @@ _BATCH3_MODULES = frozenset({
     "mcp_audit",
 })
 
-# Shrinking allowlists for unmigrated Batch 4 modules ONLY (zero Batch 1-3 modules permitted).
-_ALLOW_TOP_LEVEL_PATH_CONSTANTS: dict[str, set[str]] = {
-    # Batch 4 (memory governance / writer chain)
-    "memory_control": {"BACKUPS", "DRAFT", "INTERFACE_STATE", "MANIFEST", "PROJECT_ROOT", "RAW_SOURCE", "STATUS_ROOT"},
-    "knowledge_base": {"AUDIT_PATH", "CONFIG_PATH", "_DEFAULT_AUDIT_PATH"},
-    "core_bootstrap": {"CURRENT", "STORE"},
-    "production_writer": {"ACCEPTANCE_ROOT", "ACCEPTANCE_VERSIONS", "REAL_VERSIONS"},
-    "ai_access": {"REQUESTS"},
-    "chatgpt_adapter": {"STATE_PATH"},
-}
+_BATCH4_MODULES = frozenset({
+    "memory_control",
+    "knowledge_base",
+    "core_bootstrap",
+    "production_writer",
+    "ai_access",
+    "chatgpt_adapter",
+})
 
-_ALLOW_TOP_LEVEL_FROZEN_IMPORTS: dict[str, set[str]] = {
-    # Batch 4
-    "core_bootstrap": {"VAULT"},
-    "knowledge_base": {"VAULT"},
-    "memory_control": {"VAULT"},
-    "production_writer": {"VAULT"},
-}
+# All 4 batches complete: ZERO import-time path constants, frozen imports, or default-arg bindings permitted.
+_ALLOW_TOP_LEVEL_PATH_CONSTANTS: dict[str, set[str]] = {}
+
+_ALLOW_TOP_LEVEL_FROZEN_IMPORTS: dict[str, set[str]] = {}
 
 _ALLOW_DEFAULT_ARG_BINDINGS: dict[str, set[tuple[str, str]]] = {}
 
@@ -259,31 +266,35 @@ class ImportTimePathsGuardTests(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
+        memory_control._clear_pending_diffs()
         hermes_session_adapter._worker_thread, hermes_session_adapter._worker_error = self._saved_hermes_worker
         workspace._reset_runtime_for_tests(clear_hooks=False)
 
-    def test_ast_guard_matches_shrinking_allowlist_and_excludes_batches_1_to_3(self):
-        # Verify Batch 1, Batch 2, and Batch 3 modules are completely removed from all allowlists.
-        migrated = _BATCH1_MODULES | _BATCH2_MODULES | _BATCH3_MODULES
+    def test_ast_guard_zero_import_time_paths_across_entire_package(self):
+        # Verify all 4 batches are migrated and all three allowlists are completely empty ({}).
+        migrated = _BATCH1_MODULES | _BATCH2_MODULES | _BATCH3_MODULES | _BATCH4_MODULES
+        self.assertEqual({}, _ALLOW_TOP_LEVEL_PATH_CONSTANTS)
+        self.assertEqual({}, _ALLOW_TOP_LEVEL_FROZEN_IMPORTS)
+        self.assertEqual({}, _ALLOW_DEFAULT_ARG_BINDINGS)
         self.assertTrue(migrated.isdisjoint(_ALLOW_TOP_LEVEL_PATH_CONSTANTS.keys()))
         self.assertTrue(migrated.isdisjoint(_ALLOW_TOP_LEVEL_FROZEN_IMPORTS.keys()))
         self.assertTrue(migrated.isdisjoint(_ALLOW_DEFAULT_ARG_BINDINGS.keys()))
 
         constants, frozen, defaults = _scan_package_import_time_paths(_PKG_ROOT)
         self.assertEqual(
-            _ALLOW_TOP_LEVEL_PATH_CONSTANTS,
+            {},
             constants,
-            "Import-time top-level path constants drifted from Batch 4 allowlist",
+            "All import-time top-level path constants must be zero across knowledge_bridge/",
         )
         self.assertEqual(
-            _ALLOW_TOP_LEVEL_FROZEN_IMPORTS,
+            {},
             frozen,
-            "Top-level frozen path imports drifted from Batch 4 allowlist",
+            "All top-level frozen path imports must be zero across knowledge_bridge/",
         )
         self.assertEqual(
             {},
             defaults,
-            "All default-argument path bindings must now be zero",
+            "All default-argument path bindings must be zero across knowledge_bridge/",
         )
 
     def test_ast_guard_self_check_catches_newly_introduced_freezing(self):
@@ -1203,6 +1214,241 @@ class ImportTimePathsGuardTests(unittest.TestCase):
                  patch.object(mcp_audit, "active_workspace", side_effect=AssertionError("must not read workspace")):
                 mcp_audit.record("client-d", "get_document", {"path": "x.md"}, "success")
                 self.assertEqual(1, mcp_audit.client_summary("client-d")["mcp_call_count"])
+
+    def test_batch4_memory_control_dynamic_paths_cascade_and_pending_diffs_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_a = workspace.initialize_workspace(root / "ws-a")
+            ws_b = workspace.initialize_workspace(root / "ws-b")
+            local_a = root / "local-a"
+            local_b = root / "local-b"
+            local_a.mkdir()
+            local_b.mkdir()
+
+            proj_a = ws_a.projects / "项目甲" / "当前状态.md"
+            proj_b = ws_b.projects / "项目甲" / "当前状态.md"
+            proj_a.parent.mkdir(parents=True, exist_ok=True)
+            proj_b.parent.mkdir(parents=True, exist_ok=True)
+            proj_a.write_text("# 项目甲\n\n- 状态：进行中\n- 当前状态：初始A\n", encoding="utf-8")
+            proj_b.write_text("# 项目甲\n\n- 状态：进行中\n- 当前状态：初始B\n", encoding="utf-8")
+
+            # 1. All W + L + secondary derived paths track runtime switch dynamically.
+            with workspace.runtime_workspace_override(ws_a, local_data=local_a):
+                self.assertEqual(ws_a.root, memory_control.VAULT)
+                self.assertEqual(ws_a.queues / "memory-draft", memory_control.DRAFT)
+                self.assertEqual(local_a.resolve() / "memory_interfaces.json", memory_control.INTERFACE_STATE)
+                self.assertEqual(ws_a.versions / "project-backups", memory_control.BACKUPS)
+                self.assertEqual(ws_a.root / "02_项目", memory_control.PROJECT_ROOT)
+                self.assertEqual(ws_a.root / "01_当前状态", memory_control.STATUS_ROOT)
+                self.assertEqual(ws_a.root / "90_原始档案" / "原始聊天记忆" / "落地项目" / "manifest.json", memory_control.MANIFEST)
+
+            with workspace.runtime_workspace_override(ws_b, local_data=local_b):
+                self.assertEqual(ws_b.root, memory_control.VAULT)
+                self.assertEqual(local_b.resolve() / "memory_interfaces.json", memory_control.INTERFACE_STATE)
+                self.assertEqual(ws_b.root / "02_项目", memory_control.PROJECT_ROOT)
+
+            # 2. Cascade: core.VAULT -> memory_control.VAULT -> secondary derived paths, plus direct override.
+            with patch.object(core, "VAULT", ws_a.root):
+                self.assertEqual(ws_a.root, memory_control.VAULT)
+                self.assertEqual(ws_a.root / "02_项目", memory_control.PROJECT_ROOT)
+                self.assertEqual(ws_a.root / "01_当前状态", memory_control.STATUS_ROOT)
+                with patch.object(memory_control, "VAULT", ws_b.root):
+                    self.assertEqual(ws_b.root, memory_control.VAULT)
+                    self.assertEqual(ws_b.root / "02_项目", memory_control.PROJECT_ROOT)
+                    self.assertEqual(ws_a.root, core.VAULT)
+
+            # Direct INTERFACE_STATE patch never touches active_workspace.
+            direct_iface = root / "direct-interfaces.json"
+            with patch.object(memory_control, "INTERFACE_STATE", direct_iface), \
+                 patch.object(memory_control, "active_workspace", side_effect=AssertionError("must not read workspace")):
+                updated_iface = memory_control.update_interface("mcp", True)
+                self.assertTrue(updated_iface["mcp_enabled"])
+                self.assertTrue(direct_iface.is_file())
+
+            # Both patch.object(memory_control, "active_workspace") and patch("knowledge_bridge.workspace.active_workspace") work.
+            with patch("knowledge_bridge.workspace.active_workspace", return_value=ws_b):
+                self.assertEqual("初始B", memory_control.project_detail("项目甲")["summary"])
+            with patch.object(memory_control, "active_workspace", return_value=ws_a):
+                self.assertEqual("初始A", memory_control.project_detail("项目甲")["summary"])
+
+            # 3. Pitfall 8: _pending_diffs binds workspace_id, clears on switch hook, and rejects cross-workspace confirm.
+            workspace.switch_runtime_workspace(ws_a, local_data=local_a, notify=True)
+            before_a = proj_a.read_text("utf-8")
+            preview_1 = memory_control.preview_project_update("项目甲", "# 项目甲\n\n- 状态：进行中\n- 当前状态：改版1\n")
+            self.assertIn(preview_1["token"], memory_control._pending_diffs)
+            self.assertEqual(ws_a.workspace_id, memory_control._pending_diffs[preview_1["token"]]["workspace_id"])
+
+            # 3a. Runtime switch with notify=True clears _pending_diffs via idempotent hook.
+            workspace.switch_runtime_workspace(ws_b, local_data=local_b, notify=True)
+            self.assertEqual({}, memory_control._pending_diffs)
+            with self.assertRaisesRegex(ValueError, "Diff确认已失效"):
+                memory_control.confirm_project_update(preview_1["token"])
+            self.assertEqual(before_a, proj_a.read_text("utf-8"))
+            self.assertFalse(any((ws_a.versions / "project-backups").glob("*")) if (ws_a.versions / "project-backups").exists() else False)
+
+            # 3b. Cross-workspace confirm WITHOUT switch hook (ContextVar workspace_override) MUST still be rejected with 0 writes.
+            workspace.switch_runtime_workspace(ws_a, local_data=local_a, notify=True)
+            preview_2 = memory_control.preview_project_update("项目甲", "# 项目甲\n\n- 状态：进行中\n- 当前状态：改版2\n")
+            with workspace.workspace_override(ws_b):
+                with self.assertRaisesRegex(ValueError, "工作区已切换"):
+                    memory_control.confirm_project_update(preview_2["token"])
+            self.assertEqual(before_a, proj_a.read_text("utf-8"))
+            self.assertFalse((ws_a.versions / "project-backups").exists())
+
+            # 3c. Confirm in the SAME workspace succeeds and writes backup into ws_a.
+            preview_3 = memory_control.preview_project_update("项目甲", "# 项目甲\n\n- 状态：进行中\n- 当前状态：改版3\n")
+            confirmed = memory_control.confirm_project_update(preview_3["token"])
+            self.assertTrue(confirmed["saved"])
+            self.assertIn("改版3", proj_a.read_text("utf-8"))
+            self.assertTrue(Path(confirmed["backup"]).is_file())
+            self.assertEqual(ws_a.versions / "project-backups", Path(confirmed["backup"]).parent)
+
+    def test_batch4_knowledge_base_loaded_vs_configured_and_audit_override_sentinel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_a = workspace.initialize_workspace(root / "ws-a")
+            ws_b = workspace.initialize_workspace(root / "ws-b")
+            local_dir = root / "local-ctrl"
+            local_dir.mkdir()
+            (ws_a.system / "画像.md").write_text("# 画像A\n", encoding="utf-8")
+            (ws_b.system / "画像.md").write_text("# 画像B\n", encoding="utf-8")
+
+            # Pitfall 14: _DEFAULT_AUDIT_PATH sentinel is removed.
+            self.assertFalse(hasattr(knowledge_base, "_DEFAULT_AUDIT_PATH"))
+
+            with patch.dict(os.environ, {"KNOWLEDGE_BRIDGE_VAULT": "", "KNOWLEDGE_BRIDGE_LOCAL_DATA": str(local_dir)}):
+                workspace.switch_runtime_workspace(ws_a, local_data=local_dir, notify=True)
+                self.assertEqual(ws_a.root, knowledge_base.VAULT)
+                self.assertEqual(local_dir.resolve() / "knowledge-base.json", knowledge_base.CONFIG_PATH)
+
+                # Pitfall 1: connect(ws_b) updates CONFIG_PATH to ws_b, while VAULT stays at loaded ws_a.
+                connected_b = knowledge_base.connect(str(ws_b.root))
+                self.assertEqual(ws_a.root, knowledge_base.VAULT)
+                self.assertEqual("restart_required", connected_b["connection_state"])
+                self.assertTrue(connected_b["restart_required"])
+                self.assertFalse(connected_b["connected"])
+                self.assertEqual(str(ws_a.root.resolve()), connected_b["active_runtime_path"])
+                self.assertEqual(str(ws_b.root.resolve()), connected_b["restart_target_path"])
+                self.assertEqual(ws_a.workspace_id, connected_b["loaded_workspace_id"])
+                self.assertEqual(ws_b.workspace_id, connected_b["workspace_id"])
+
+                # Pitfall 14: without AUDIT_PATH override, connect()/audit() writes to target ws_b's audit dir (NOT ws_a).
+                self.assertTrue((ws_b.audit / "knowledge-base.json").is_file())
+                self.assertFalse((ws_a.audit / "knowledge-base.json").exists())
+                self.assertIsNotNone(connected_b["audit"])
+                self.assertEqual(str(ws_b.root.resolve()), connected_b["audit"]["vault_path"])
+
+                # refresh_scan() still distinguishes loaded ws_a vs configured ws_b.
+                refreshed = knowledge_base.refresh_scan()
+                self.assertTrue(refreshed["restart_required"])
+                self.assertEqual("restart_required", refreshed["connection_state"])
+
+                # Pitfall 14: patching AUDIT_PATH explicitly routes audit() and _audit_summary() to the override path.
+                custom_audit = root / "custom-kb-audit.json"
+                with patch.object(knowledge_base, "AUDIT_PATH", custom_audit):
+                    res_custom = knowledge_base.audit(ws_b.root)
+                    self.assertEqual(str(custom_audit), res_custom["audit_path"])
+                    self.assertTrue(custom_audit.is_file())
+                    summary = knowledge_base._audit_summary()
+                    self.assertIsNotNone(summary)
+                    self.assertEqual(str(ws_b.root.resolve()), summary["vault_path"])
+
+                # Once runtime switches to ws_b, loaded == configured -> connected without restart_required.
+                workspace.switch_runtime_workspace(ws_b, local_data=local_dir, notify=True)
+                matched = knowledge_base.status()
+                self.assertFalse(matched["restart_required"])
+                self.assertTrue(matched["connected"])
+                self.assertEqual(ws_b.workspace_id, matched["loaded_workspace_id"])
+                self.assertEqual(str(ws_b.root.resolve()), matched["active_runtime_path"])
+
+    def test_batch4_core_bootstrap_production_writer_ai_access_and_chatgpt_adapter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_a = workspace.initialize_workspace(root / "ws-a")
+            ws_b = workspace.initialize_workspace(root / "ws-b")
+            local_dir = root / "local-ctrl"
+            local_dir.mkdir()
+            core_file_a = ws_a.system / "我的长期画像.md"
+            core_file_a.write_text("# 我的长期画像\n\n- 偏好简洁清晰\n", encoding="utf-8")
+
+            # 1. core_bootstrap: cascade, Pitfall 1 L24 restart guard, single-snapshot compile.
+            with workspace.runtime_workspace_override(ws_a, local_data=local_dir):
+                self.assertEqual(ws_a.root, core_bootstrap.VAULT)
+                self.assertEqual(ws_a.cache / "core-bootstrap", core_bootstrap.STORE)
+                self.assertEqual(ws_a.cache / "core-bootstrap" / "current.json", core_bootstrap.CURRENT)
+                with patch.object(core_bootstrap, "load_knowledge_base", return_value={"vault_path": str(ws_b.root), "core_files": ["00_系统/我的长期画像.md"]}):
+                    with self.assertRaises(core_bootstrap.CoreUnavailable) as ctx_err:
+                        core_bootstrap.sources()
+                    self.assertEqual("workspace_changed", ctx_err.exception.reason)
+
+                with patch.object(core_bootstrap, "load_knowledge_base", return_value={"vault_path": str(ws_a.root), "core_files": ["00_系统/我的长期画像.md"]}):
+                    compiled = core_bootstrap.compile_core()
+                    self.assertEqual("正式Core已就绪", compiled["status"])
+                    self.assertTrue((ws_a.cache / "core-bootstrap" / "current.json").is_file())
+                    self.assertEqual(1, len(core_bootstrap.versions()))
+
+            custom_cb_store = root / "custom-cb-store"
+            with patch.object(core_bootstrap, "STORE", custom_cb_store), \
+                 patch.object(core_bootstrap, "active_workspace", side_effect=AssertionError("must not read workspace")):
+                self.assertEqual(custom_cb_store / "current.json", core_bootstrap.CURRENT)
+
+            # 2. production_writer: cascade, paired single-snapshot, direct patch isolation.
+            with workspace.runtime_workspace_override(ws_a):
+                self.assertEqual(ws_a.root, production_writer.VAULT)
+                self.assertEqual(ws_a.cache / "production-writer-acceptance", production_writer.ACCEPTANCE_ROOT)
+                self.assertEqual(ws_a.cache / "production-writer-acceptance" / "versions", production_writer.ACCEPTANCE_VERSIONS)
+                self.assertEqual(ws_a.versions / "formal-memory", production_writer.REAL_VERSIONS)
+                w_prod = production_writer.writer("production")
+                self.assertEqual(ws_a.root.resolve(), w_prod.root)
+                self.assertEqual((ws_a.versions / "formal-memory").resolve(), w_prod.versions)
+
+            pw_calls = {"n": 0}
+
+            def _flip_pw_ws():
+                pw_calls["n"] += 1
+                return ws_a if pw_calls["n"] == 1 else ws_b
+
+            with patch.object(production_writer, "active_workspace", side_effect=_flip_pw_ws):
+                w_acc = production_writer.writer("acceptance")
+            self.assertEqual(1, pw_calls["n"])
+            self.assertEqual((ws_a.cache / "production-writer-acceptance" / "vault").resolve(), w_acc.root)
+            self.assertEqual((ws_a.cache / "production-writer-acceptance" / "versions").resolve(), w_acc.versions)
+
+            with patch.multiple(production_writer, VAULT=ws_b.root, REAL_VERSIONS=root / "custom-rv"), \
+                 patch.object(production_writer, "active_workspace", side_effect=AssertionError("must not read workspace")):
+                w_direct = production_writer.writer("production")
+                self.assertEqual(ws_b.root.resolve(), w_direct.root)
+                self.assertEqual((root / "custom-rv").resolve(), w_direct.versions)
+
+            # 3. ai_access: REQUESTS tracks runtime switch & honors direct patch.
+            with workspace.runtime_workspace_override(ws_a):
+                self.assertEqual(ws_a.queues / "change-requests.jsonl", ai_access.REQUESTS)
+            with workspace.runtime_workspace_override(ws_b):
+                self.assertEqual(ws_b.queues / "change-requests.jsonl", ai_access.REQUESTS)
+            direct_req = root / "direct-requests.jsonl"
+            with patch.object(ai_access, "REQUESTS", direct_req):
+                self.assertEqual(direct_req, ai_access.REQUESTS)
+
+            # 4. chatgpt_adapter: dynamic STATE_PATH, single-snapshot anti-tearing in _save(), direct patch isolation.
+            ca_calls = {"n": 0}
+
+            def _flip_ca_ws():
+                ca_calls["n"] += 1
+                return ws_a if ca_calls["n"] == 1 else ws_b
+
+            (ws_a.sync / "chatgpt-adapter.json").write_text(json.dumps({"bridge_request_count": 4}), encoding="utf-8")
+            with patch.object(chatgpt_adapter, "active_workspace", side_effect=_flip_ca_ws):
+                saved = chatgpt_adapter._save({"last_probe_product": "test"})
+            self.assertEqual(1, ca_calls["n"])
+            self.assertEqual(4, saved["bridge_request_count"])
+            self.assertEqual("test", json.loads((ws_a.sync / "chatgpt-adapter.json").read_text("utf-8"))["last_probe_product"])
+            self.assertFalse((ws_b.sync / "chatgpt-adapter.json").exists())
+
+            direct_ca = root / "direct-ca.json"
+            with patch.object(chatgpt_adapter, "STATE_PATH", direct_ca), \
+                 patch.object(chatgpt_adapter, "active_workspace", side_effect=AssertionError("must not read workspace")):
+                chatgpt_adapter._save({"bound_session": "s-1"})
+                self.assertEqual("s-1", chatgpt_adapter._load()["bound_session"])
 
 
 if __name__ == "__main__":

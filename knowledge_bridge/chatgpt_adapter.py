@@ -1,12 +1,15 @@
 """Loopback-only protocol adapter for a future ChatGPT Remote MCP gateway."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import hashlib
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ._lazy_paths import lazy_paths
 from .ai_access import context_state, knowledge_search, request_change
 from .core import ROOT
 from .workspace import active_workspace
@@ -15,7 +18,36 @@ from .memory_control import interface_state,project_detail,record_call,require_i
 from .knowledge_base import load as load_knowledge_base, markdown_files
 
 CLIENT_ID = "chatgpt"
-STATE_PATH = active_workspace().sync / "chatgpt-adapter.json"
+_OP_SNAPSHOT: ContextVar[dict | None] = ContextVar("jiedu_chatgpt_adapter_op_snapshot", default=None)
+
+
+def _snap_val(key: str, fallback):
+    snap = _OP_SNAPSHOT.get()
+    if snap is None:
+        return fallback()
+    if key not in snap:
+        snap[key] = fallback()
+    return snap[key]
+
+
+_paths = lazy_paths(globals(), {
+    "STATE_PATH": lambda _g: _snap_val("state_path", lambda: active_workspace().sync / "chatgpt-adapter.json"),
+})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
+
+
+@contextmanager
+def _operation_snapshot():
+    existing = _OP_SNAPSHOT.get()
+    if existing is not None:
+        yield existing
+        return
+    snap: dict[str, object] = {}
+    token = _OP_SNAPSHOT.set(snap)
+    try:
+        yield snap
+    finally:
+        _OP_SNAPSHOT.reset(token)
 TOOLS = {
     "knowledge_search": {"description": "只读搜索当前知识库；不修改知识。", "permission": "search_memory", "input_schema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10}, "include_raw": {"type": "boolean", "default": False}}, "required": ["query"], "additionalProperties": False}},
     "context_state": {"description": "读取知识库、当前状态与指定项目上下文。", "permission": "get_project_state", "input_schema": {"type": "object", "properties": {"project": {"type": ["string", "null"], "default": None}}, "additionalProperties": False}},
@@ -24,36 +56,42 @@ TOOLS = {
 
 def _now(): return datetime.now(timezone.utc).isoformat()
 def _load():
-    try:return json.loads(STATE_PATH.read_text("utf-8"))
+    state_path=Path(_p("STATE_PATH"))
+    try:return json.loads(state_path.read_text("utf-8"))
     except (OSError,ValueError):return {}
 def _save(update):
-    state={**_load(),**update};STATE_PATH.parent.mkdir(parents=True,exist_ok=True);temp=STATE_PATH.with_suffix(".tmp")
-    temp.write_text(json.dumps(state,ensure_ascii=False,indent=2)+"\n","utf-8");temp.replace(STATE_PATH);return state
+    with _operation_snapshot():
+        state_path=Path(_p("STATE_PATH"))
+        state={**_load(),**update};state_path.parent.mkdir(parents=True,exist_ok=True);temp=state_path.with_suffix(".tmp")
+        temp.write_text(json.dumps(state,ensure_ascii=False,indent=2)+"\n","utf-8");temp.replace(state_path);return state
 
 def status(console_port=8765):
-    state=_load();audit=client_summary(CLIENT_ID);bridge_audit=client_summary("chatgpt-bridge")
-    connected=bool(state.get("chatgpt_handshake"))
-    return {"adapter_status":"available","transport":"localhost_http","endpoint":f"http://127.0.0.1:{console_port}/api/chatgpt-adapter","chatgpt_handshake":state.get("chatgpt_handshake"),"tool_discovery":state.get("chatgpt_tool_discovery"),"bound_session":state.get("bound_session"),"last_call":audit.get("last_mcp_call") if connected else None,"last_tool":audit.get("last_mcp_tool") if connected else None,"last_result":audit.get("last_mcp_outcome") if connected else None,"last_error":audit.get("last_mcp_error") if connected else None,"bridge_last_call":state.get("last_bridge_request") or bridge_audit.get("last_mcp_call"),"bridge_last_source":state.get("last_bridge_source"),"bridge_last_client":state.get("last_bridge_client"),"bridge_last_tool":bridge_audit.get("last_mcp_tool"),"bridge_last_result":bridge_audit.get("last_mcp_outcome"),"bridge_request_count":state.get("bridge_request_count",0),"remote_gateway":"not_configured","chatgpt_direct_local_support":False}
+    with _operation_snapshot():
+        state=_load();audit=client_summary(CLIENT_ID);bridge_audit=client_summary("chatgpt-bridge")
+        connected=bool(state.get("chatgpt_handshake"))
+        return {"adapter_status":"available","transport":"localhost_http","endpoint":f"http://127.0.0.1:{console_port}/api/chatgpt-adapter","chatgpt_handshake":state.get("chatgpt_handshake"),"tool_discovery":state.get("chatgpt_tool_discovery"),"bound_session":state.get("bound_session"),"last_call":audit.get("last_mcp_call") if connected else None,"last_tool":audit.get("last_mcp_tool") if connected else None,"last_result":audit.get("last_mcp_outcome") if connected else None,"last_error":audit.get("last_mcp_error") if connected else None,"bridge_last_call":state.get("last_bridge_request") or bridge_audit.get("last_mcp_call"),"bridge_last_source":state.get("last_bridge_source"),"bridge_last_client":state.get("last_bridge_client"),"bridge_last_tool":bridge_audit.get("last_mcp_tool"),"bridge_last_result":bridge_audit.get("last_mcp_outcome"),"bridge_request_count":state.get("bridge_request_count",0),"remote_gateway":"not_configured","chatgpt_direct_local_support":False}
 
 def discover(client_product="local-adapter-test",session_id=None):
-    _save({"last_probe":_now(),"last_probe_product":client_product})
-    return {"server":"界渡","transport":"localhost_http","tools":[{"name":name,**spec} for name,spec in TOOLS.items()]}
+    with _operation_snapshot():
+        _save({"last_probe":_now(),"last_probe_product":client_product})
+        return {"server":"界渡","transport":"localhost_http","tools":[{"name":name,**spec} for name,spec in TOOLS.items()]}
 
 def call(tool,arguments,client_product="local-adapter-test",session_id=None,access_client_id=CLIENT_ID):
     if tool not in TOOLS:raise ValueError("未知工具")
     if tool=='request_knowledge_change':raise PermissionError('知识候选请通过已配对 MCP 的 request_knowledge_change 提交；旧兼容桥不接受写请求')
-    permission=TOOLS[tool]["permission"];product=client_product.casefold();audit_client=CLIENT_ID if product=="chatgpt" else "chatgpt-bridge" if product=="chatgpt-bridge" else "chatgpt-adapter-test"
-    with audited(audit_client,tool,arguments):
-        require_interface(permission,True,access_client_id);record_call(permission)
-        if tool=="knowledge_search":
-            if arguments.get("include_raw",False):
-                raise PermissionError("原始证据需要已认证客户端和一次性 Owner 确认")
-            query=arguments.get("query","");result=knowledge_search(query,arguments.get("limit",10),False)
-            if "项目" in query:
-                base=Path(load_knowledge_base()["vault_path"]);result["projects"]=sorted({relative.split("/")[1] for relative in markdown_files(base) if relative.startswith("02_项目/") and len(relative.split("/"))>2})
-        elif tool=="context_state":result=context_state(arguments.get("project"))
-        else:result=request_change(CLIENT_ID,arguments.get("target_path",""),arguments.get("proposed_content",""),arguments.get("reason",""),arguments.get("evidence"))
-    _save({"last_probe":_now(),"last_probe_product":client_product});return {"ok":True,"tool":tool,"result":result}
+    with _operation_snapshot():
+        permission=TOOLS[tool]["permission"];product=client_product.casefold();audit_client=CLIENT_ID if product=="chatgpt" else "chatgpt-bridge" if product=="chatgpt-bridge" else "chatgpt-adapter-test"
+        with audited(audit_client,tool,arguments):
+            require_interface(permission,True,access_client_id);record_call(permission)
+            if tool=="knowledge_search":
+                if arguments.get("include_raw",False):
+                    raise PermissionError("原始证据需要已认证客户端和一次性 Owner 确认")
+                query=arguments.get("query","");result=knowledge_search(query,arguments.get("limit",10),False)
+                if "项目" in query:
+                    base=Path(load_knowledge_base()["vault_path"]);result["projects"]=sorted({relative.split("/")[1] for relative in markdown_files(base) if relative.startswith("02_项目/") and len(relative.split("/"))>2})
+            elif tool=="context_state":result=context_state(arguments.get("project"))
+            else:result=request_change(CLIENT_ID,arguments.get("target_path",""),arguments.get("proposed_content",""),arguments.get("reason",""),arguments.get("evidence"))
+        _save({"last_probe":_now(),"last_probe_product":client_product});return {"ok":True,"tool":tool,"result":result}
 
 def _projects() -> list[str]:
     base=Path(load_knowledge_base()["vault_path"])
@@ -87,17 +125,18 @@ def context_request(query:str,project:str|None=None,session_id:str|None=None,sou
     query=query.strip();client_id=client_id.strip().lower()
     if not query:raise ValueError("上下文请求不能为空")
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,63}",client_id):raise ValueError("client_id格式无效")
-    selected_project=_detect_project(query,project)
-    user_context=_user_context(client_id)
-    found=call("knowledge_search",{"query":selected_project or query,"limit":10},"chatgpt-bridge",session_id,access_client_id=client_id)["result"]
-    current=call("context_state",{"project":selected_project},"chatgpt-bridge",session_id,access_client_id=client_id)["result"]
-    project_state=None
-    if selected_project:
-        project_state=project_detail(selected_project)
-    state=_load();count=int(state.get("bridge_request_count",0))+1;called_at=_now()
-    tools=["memory_bootstrap","context_state","knowledge_search"]+(["get_project_state"] if selected_project else [])
-    _save({"bridge_request_count":count,"last_bridge_request":called_at,"last_bridge_source":source,"last_bridge_client":client_id,"last_bridge_session":session_id,"last_bridge_query":query,"last_bridge_result_count":found.get("returned",0)})
-    return {"bridge_status":"ready","request_id":f"bridge-{count}","session_id":session_id,"query":query,"context":{"user":user_context,"project":project_state,"state":current,"related_knowledge":found,"permissions":_permission_status(client_id)},"audit":{"source":source,"client_id":client_id,"requested_at":called_at,"tools":tools,"request_count":count},"instructions":"将context作为本轮知识依据；不得把未命中内容猜成事实。正式知识变化只能提交变更请求并等待Owner确认。","formal_write_performed":False}
+    with _operation_snapshot():
+        selected_project=_detect_project(query,project)
+        user_context=_user_context(client_id)
+        found=call("knowledge_search",{"query":selected_project or query,"limit":10},"chatgpt-bridge",session_id,access_client_id=client_id)["result"]
+        current=call("context_state",{"project":selected_project},"chatgpt-bridge",session_id,access_client_id=client_id)["result"]
+        project_state=None
+        if selected_project:
+            project_state=project_detail(selected_project)
+        state=_load();count=int(state.get("bridge_request_count",0))+1;called_at=_now()
+        tools=["memory_bootstrap","context_state","knowledge_search"]+(["get_project_state"] if selected_project else [])
+        _save({"bridge_request_count":count,"last_bridge_request":called_at,"last_bridge_source":source,"last_bridge_client":client_id,"last_bridge_session":session_id,"last_bridge_query":query,"last_bridge_result_count":found.get("returned",0)})
+        return {"bridge_status":"ready","request_id":f"bridge-{count}","session_id":session_id,"query":query,"context":{"user":user_context,"project":project_state,"state":current,"related_knowledge":found,"permissions":_permission_status(client_id)},"audit":{"source":source,"client_id":client_id,"requested_at":called_at,"tools":tools,"request_count":count},"instructions":"将context作为本轮知识依据；不得把未命中内容猜成事实。正式知识变化只能提交变更请求并等待Owner确认。","formal_write_performed":False}
 
 def bridge_context(client_id:str,query:str,session_id:str|None=None) -> dict:
     """Canonical read-only Bridge response for any permissioned AI client."""

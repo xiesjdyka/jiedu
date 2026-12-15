@@ -33,7 +33,7 @@
         },
         {
           "path": "knowledge_bridge/knowledge_base.py",
-          "sha256": "2eb5107946e64f2bce6f6c140e4a80b8d22b991afaeacb06bd367460beeede04",
+          "sha256": "6f81d4a8efc6335aa265f7ef70f069ac025292e3c0297986fc0f474ad915a7a2",
           "basis": "implementation_inspected"
         }
       ],
@@ -522,7 +522,7 @@
         },
         {
           "path": "knowledge_bridge/chatgpt_adapter.py",
-          "sha256": "a6b13518469d403765bbe2ccb8b93d78e691d8fba4bd3eee86c6a2dec9be6e3b",
+          "sha256": "34281de28229dd93cd0f0e17efa1e458d6d56aa227ebe0a79500853360afdba6",
           "basis": "implementation_inspected"
         },
         {
@@ -597,7 +597,7 @@
         },
         {
           "path": "knowledge_bridge/ai_access.py",
-          "sha256": "5bab304b26a70cf157abe469d7463d0fa5d13500a3eefe58c80435ba36b53aa0",
+          "sha256": "2a942c55fabde52de44123054593ad8fd726be3f1747f73ddebfd4a9428b6d56",
           "basis": "implementation_inspected"
         },
         {
@@ -640,7 +640,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/core_bootstrap.py",
-          "sha256": "36d18189a0294e9860e71a38db73f1b4f8159ad7b775c7861f94f5fd68e508ae",
+          "sha256": "da981a4929731cee2cd7bd87d07ca4cc848356ec499e10ca494599ea16d74c58",
           "basis": "implementation_inspected"
         },
         {
@@ -694,7 +694,7 @@
         },
         {
           "path": "knowledge_bridge/production_writer.py",
-          "sha256": "aa86f0b6b54db503fe1514425d0726be7d88d72bce8cfc523e49ed3925095c85",
+          "sha256": "5462eb36dc21a112a174ec4a54ed49c12e31f6ff322bf6b9592acd72d359de3d",
           "basis": "implementation_inspected"
         },
         {
@@ -740,12 +740,12 @@
         },
         {
           "path": "knowledge_bridge/production_writer.py",
-          "sha256": "aa86f0b6b54db503fe1514425d0726be7d88d72bce8cfc523e49ed3925095c85",
+          "sha256": "5462eb36dc21a112a174ec4a54ed49c12e31f6ff322bf6b9592acd72d359de3d",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/core_bootstrap.py",
-          "sha256": "36d18189a0294e9860e71a38db73f1b4f8159ad7b775c7861f94f5fd68e508ae",
+          "sha256": "da981a4929731cee2cd7bd87d07ca4cc848356ec499e10ca494599ea16d74c58",
           "basis": "implementation_inspected"
         }
       ],
@@ -778,7 +778,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/memory_control.py",
-          "sha256": "c5af03f3ff1a6aaa7662fa2b7d7ba28d9e149efdb7a8187ad57852140ada77a2",
+          "sha256": "69201bf3528a6e8f307190d3dad4a2a6b5e000feeb4cfaea5e931a19147551f8",
           "basis": "implementation_inspected"
         },
         {
@@ -1330,7 +1330,7 @@
         },
         {
           "path": "knowledge_bridge/chatgpt_adapter.py",
-          "sha256": "a6b13518469d403765bbe2ccb8b93d78e691d8fba4bd3eee86c6a2dec9be6e3b",
+          "sha256": "34281de28229dd93cd0f0e17efa1e458d6d56aa227ebe0a79500853360afdba6",
           "basis": "implementation_inspected"
         }
       ],

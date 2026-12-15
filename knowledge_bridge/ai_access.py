@@ -14,13 +14,16 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ._lazy_paths import lazy_paths
 from .core import ROOT
 from .retrieval import RetrievalService
 from .workspace import active_workspace
 from .knowledge_base import load as load_knowledge_base, markdown_files
 
-
-REQUESTS = active_workspace().queues / "change-requests.jsonl"
+_paths = lazy_paths(globals(), {
+    "REQUESTS": lambda _g: active_workspace().queues / "change-requests.jsonl",
+})
+_p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
 FORMAL_PREFIXES = ("00_系统/", "01_当前状态/", "02_项目/", "03_知识/")
 RAW_PREFIX = "90_原始档案/"
 CONSOLE_SEARCH_TIMEOUT_SECONDS = 60.0
