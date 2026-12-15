@@ -15,6 +15,12 @@
   syncDrawer();
   document.addEventListener('keydown',event=>{if(!navOpen)return;if(event.key==='Escape'){event.preventDefault();closeNavigation()}else if(event.key==='Tab'){const items=[toggle,...sidebar.querySelectorAll('button:not(:disabled),a[href]')],first=items[0],last=items.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}}});
   function normalizeDialog(dialog){
+    addDialogHead(dialog);
+    // 打开弹窗时焦点先落在标题，按 Tab 才轮到关闭按钮；弹窗自己指定了焦点的不动
+    const title=dialog.querySelector('.dialog-head h2,.butler-dialog-head h2');
+    if(title&&!dialog.querySelector('[autofocus]')){title.tabIndex=-1;title.autofocus=true}
+  }
+  function addDialogHead(dialog){
     if(dialog.querySelector(':scope>.dialog-head,:scope>.butler-dialog-head'))return;
     const form=dialog.querySelector(':scope>form[method=dialog]'),heading=dialog.querySelector(':scope>h2');
     if(!form||form.children.length!==1||!heading)return;

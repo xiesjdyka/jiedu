@@ -58,7 +58,7 @@ html[data-theme] main .page :where(.file,.knowledge-object-row,[class*="-row"]):
   transform: scale(.995);
 }
 html[data-theme] main .page details > summary { color: var(--text-2) !important; cursor: pointer; transition: color .15s }
-html[data-theme] main .page details > summary:hover { color: var(--text) !important; background: var(--surface-2); border-radius: 8px }
+html[data-theme] main .page details > summary:hover { color: var(--text) !important }
 main .page :is(input,select,textarea):hover:not(:focus) { border-color: var(--line-hot) !important }
 html[data-theme] main .page [role="tablist"] button:not([aria-selected="true"]):not(.active):hover,
 html[data-theme] main .page .knowledge-object-filters button:not(.active):hover {
@@ -111,8 +111,7 @@ html[data-theme] .page > .page-async-state.failed {
   background: var(--surface-2);
   color: var(--text);
 }
-#butler #butlerPickerChoose { border-color: var(--accent); color: var(--bg); font-weight: 600; min-width: 150px }
-#butler #butlerPickerChoose:hover:not(:disabled) { background: var(--text) }
+#butler #butlerPickerChoose { font-weight: 600; min-width: 150px }
 #butler [hidden] { display: none !important }
 #butler button, #butler select { font: inherit; cursor: pointer }
 #butler button {
@@ -123,13 +122,12 @@ html[data-theme] .page > .page-async-state.failed {
   box-shadow: none;
   transition: background 140ms,color 140ms;
 }
-#butler button:disabled { opacity: .45 }
-#butler button:focus-visible, #butler summary:focus-visible, #butler select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+#butler :is(button,summary,select,a):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px }
 #butler code { font: .9em var(--mono); background: var(--b-hover); padding: 2px 5px; border-radius: 4px }
 #butler dialog { padding: 24px; width: min(680px,calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto }
 #butler dialog button { min-height: 44px; padding: 8px 12px; border-radius: 8px }
 #butler dialog p, #butler dialog li { font-size: 14px; line-height: 1.8; color: var(--text-2) }
-#butler dialog summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 13px }
+:where(#butler dialog) summary { min-height: 44px; font-size: 13px }
 #butler dialog select {
   display: block;
   width: 100%;
@@ -153,7 +151,6 @@ html[data-theme] .page > .page-async-state.failed {
 #butler pre code { padding: 0; background: none }
 #butler #butlerProductDialog { width: min(1000px,calc(100vw - 48px)); padding: 26px 30px; max-height: calc(100dvh - 48px) }
 #butler #butlerProductDialog[open] { display: flex; flex-direction: column; height: min(740px,calc(100dvh - 48px)); overflow: hidden }
-#butler #butlerCollapseSidebar { margin-left: auto; width: 30px; height: 32px; min-height: 32px; padding: 6px }
 #butler #butlerQuickModels {
   width: min(340px,calc(100vw - 24px));
   max-height: min(520px,calc(100dvh - 84px));
@@ -207,17 +204,17 @@ html[data-theme] .page > .page-async-state.failed {
   --b-action: var(--accent);
   color: var(--text);
   font-family: system-ui,"Segoe UI","Microsoft YaHei",sans-serif;
-  background: var(--bg) !important;
+  background: transparent !important;
 }
-html[data-theme] #butler #butlerSessions button, html[data-theme] #butler .butler-sidebar-footer button {
+html[data-theme] #butler #butlerSessions button {
   border-radius: 10px !important;
   transition: background .15s,color .15s;
 }
-html[data-theme] #butler #butlerSessions button:hover, #butler .butler-sidebar-footer button:hover {
+html[data-theme] #butler #butlerSessions button:hover {
   background: var(--surface-2) !important;
   color: var(--text) !important;
 }
-html[data-theme] #butler #butlerSessions button:active, #butler .butler-sidebar-footer button:active { background: var(--press) !important }
+html[data-theme] #butler #butlerSessions button:active { background: var(--press) !important }
 html[data-theme] #butler #butlerForm {
   border: 1px solid var(--card-line) !important;
   border-radius: 24px !important;
@@ -248,26 +245,6 @@ html[data-theme] #butler #butlerSettingsDialog {
   overflow: hidden;
 }
 #butler dialog#butlerSettingsDialog #butlerNetworkStatus { width: fit-content; background: var(--surface-2) !important }
-#butler dialog#butlerSettingsDialog details > summary { display: flex !important; align-items: center; gap: 8px; list-style: none }
-#butler dialog#butlerSettingsDialog details > summary::-webkit-details-marker { display: none }
-#butler dialog#butlerSettingsDialog details > summary::before {
-  content: "";
-  display: block;
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  font-size: 0;
-  border: 0;
-  background: currentColor;
-  opacity: .5;
-  -webkit-mask: var(--chev) center/12px no-repeat;
-  mask: var(--chev) center/12px no-repeat;
-  transform: rotate(0);
-  transition: transform .22s cubic-bezier(.2,.8,.2,1) !important;
-}
-#butler dialog#butlerSettingsDialog details[open] > summary::before { transform: rotate(90deg) }
-#butler dialog#butlerSettingsDialog details > summary::after { content: none }
 #butler dialog#butlerSettingsDialog #butlerCustomModelSlot { margin: 12px 0 0 !important }
 #butler dialog#butlerSettingsDialog #butlerProviderSavedState { margin: 0 0 4px !important; font-size: 12px; color: var(--muted) }
 #butler dialog#butlerSettingsDialog {
@@ -334,19 +311,6 @@ html[data-theme] #butlerSettingsDialog .butler-control-panel { border: 0 !import
 }
 
 /* .butler-settings */
-#butlerSettingsDialog .butler-settings-nav { align-self: stretch; margin: 0 }
-#butlerSettingsDialog .butler-settings-section > summary::before { content: "›"; font-size: 20px; margin-right: 8px }
-#butlerSettingsDialog .butler-settings-section[open] > summary::before { transform: rotate(90deg) }
-#butlerSettingsDialog .butler-settings-body button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
-#butlerSettingsDialog .butler-settings-body button[type="submit"],
-#butlerSettingsDialog #butlerUseInstalled,
-#butlerSettingsDialog #butlerReadModels {
-  border-color: var(--accent);
-}
-#butlerSettingsDialog .butler-settings-body button:disabled { opacity: .45 }
-html[data-theme] #butlerSettingsDialog .butler-settings-nav { border: 0 !important; background: transparent !important }
-html[data-theme] #butlerSettingsDialog .butler-settings-nav button { border-radius: 10px !important; transition: background .15s,color .15s }
-#butlerSettingsDialog .butler-settings-nav button:hover { background: var(--surface-2) !important }
 #butlerSettingsDialog .butler-settings-body {
   grid-column: 2;
   grid-row: 3;
@@ -365,9 +329,6 @@ html[data-theme] #butlerSettingsDialog .butler-settings-nav button { border-radi
   margin-top: 12px !important;
   font-size: 12.5px;
   color: var(--text-2,var(--muted));
-}
-@media (max-width:768px) {
-  #butlerSettingsDialog .butler-settings-nav button { padding: 8px 10px }
 }
 
 /* #butlerPickerPath */
@@ -443,48 +404,18 @@ html[data-theme] #butler .butler-compose-options label {
 /* 管家 · .file-picker */
 #butler .file-picker-toolbar button:hover { background: var(--surface-3); border-color: var(--line-hot) }
 
-/* .butler-range */
-#butlerSettingsDialog :is(.butler-range-help,.butler-polish-advanced) > summary {
-  list-style: none;
-  cursor: pointer;
-  padding: 10px 8px;
-  border-radius: 8px;
-  transition: background var(--ease),color var(--ease);
-}
-#butlerSettingsDialog :is(.butler-range-help,.butler-polish-advanced) > summary::before {
-  content: '›';
-  display: inline-block;
-  margin-right: 8px;
-  font-size: 20px;
-  line-height: 1;
-  transform: rotate(0);
-  transition: transform var(--ease);
-}
-#butlerSettingsDialog :is(.butler-range-help,.butler-polish-advanced)[open] > summary::before { transform: rotate(90deg) }
-#butlerSettingsDialog :is(.butler-range-help,.butler-polish-advanced) > summary::after { content: none }
-
-/* .butler-open */
+/* .butler-open：管家页留在主壳里（主侧栏、窄屏导航条都在），只把页面区锁成一屏高的工作台；具体布局见文末「管家 · 工作台」 */
 body.butler-open { height: 100dvh; min-height: 0; overflow: hidden }
-body.butler-open::before { display: none }
-body.butler-open > .sidebar, body.butler-open > main > .topbar { display: none !important }
-body.butler-open > main {
-  margin: 0 !important;
-  padding: 0 !important;
-  width: 100%;
-  max-width: none;
-  height: 100dvh;
-  min-height: 0;
-  overflow: hidden;
-  display: block !important;
-}
+body.butler-open > main > .topbar { display: none !important }
 body.butler-open.isolated-test > main { grid-row: 2; height: 100% !important; min-height: 0 !important }
-html[data-desktop-frame="custom"] body.butler-open { height: 100dvh }
-html[data-desktop-frame="custom"] body.butler-open > main { height: calc(100dvh - var(--desktop-tb-h)) !important }
 html[data-desktop-frame="custom"] body.butler-open.isolated-test > main { height: 100% !important }
-@media (max-width:768px) {
-  body.butler-open > .mobile-workspace-bar, body.butler-open > .workspace-navigation-shade { display: none }
-}
 body.butler-open.isolated-test { display: grid; grid-template-rows: auto minmax(0,1fr); height: 100dvh; min-height: 0 }
+@media (max-width:768px) {
+  /* 窄屏多出「菜单」条：测试横幅、菜单条、页面区各占一行，避免菜单条落进隐式第 3 行被裁掉 */
+  body.butler-open.isolated-test { grid-template-rows: auto auto minmax(0,1fr) }
+  body.butler-open.isolated-test > .mobile-workspace-bar { grid-row: 2 }
+  body.butler-open.isolated-test > main { grid-row: 3 }
+}
 
 /* 管家 · .page */
 #butler.page.active { display: block; padding: 0; height: 100%; min-height: 0; max-width: none }
@@ -511,10 +442,6 @@ body.butler-open.isolated-test { display: grid; grid-template-rows: auto minmax(
   flex: none;
   color: var(--text-2);
 }
-
-/* .butler-brand */
-.butler-brand strong { font-size: 22px; font-weight: 500; letter-spacing: .04em }
-.butler-brand-logo.vector { display: inline-grid; width: 26px; height: 26px; flex: none }
 
 /* #butlerSessions */
 #butlerSessions {
@@ -549,7 +476,7 @@ html[data-theme] #butler #butlerSessions .butler-session-row {
 }
 html[data-theme] #butler #butlerSessions .butler-session-row:hover { background: var(--surface-2) !important }
 html[data-theme] #butler #butlerSessions .butler-session-row:has(.butler-session-open[aria-current="true"]) {
-  background: color-mix(in srgb,var(--accent) 9%,var(--surface-2)) !important;
+  background: var(--sel-dim,var(--accent-dim)) !important;
 }
 html[data-theme] #butler #butlerSessions .butler-session-row:has(:focus-visible) {
   box-shadow: inset 0 0 0 2px color-mix(in srgb,var(--accent) 45%,transparent) !important;
@@ -610,10 +537,6 @@ html[data-theme] #butler #butlerSessions .butler-session-group:first-child { mar
   html[data-theme] #butler #butlerSessions .butler-session-more { opacity: .7 }
 }
 
-/* 管家 · .butler-sidebar */
-#butler .butler-sidebar-footer button { display: flex; align-items: center; gap: 10px; text-align: left; padding: 10px 12px }
-#butler .butler-sidebar-footer { gap: 2px; border-color: var(--line-soft); border-top: 1px solid var(--line-soft,var(--line)) !important }
-
 /* 管家 · .butler-messages */
 #butler .butler-messages {
   min-height: 0;
@@ -645,20 +568,6 @@ html[data-theme] #butler .butler-messages { background: transparent }
   font-size: 12px;
 }
 
-/* .butler-settings */
-#butlerSettingsDialog .butler-settings-nav button {
-  flex: 0 0 auto;
-  height: 44px;
-  text-align: left;
-  display: block;
-  grid-template-columns: none;
-  white-space: nowrap;
-  width: 100%;
-  word-break: normal;
-  overflow-wrap: normal;
-  transform: none;
-}
-
 /* 管家 · .butler-message */
 #butler .butler-message-body strong, #butler .butler-thought strong { font-weight: 500 }
 #butler .butler-message.user {
@@ -688,9 +597,6 @@ html[data-theme] #butler .butler-messages { background: transparent }
   color: var(--text-2);
   font-size: 13px;
 }
-#butler .butler-thought > summary::-webkit-details-marker { display: none }
-#butler .butler-thought > summary .butler-chevron { width: 14px; height: 14px; transition: transform 140ms }
-#butler .butler-thought[open] > summary .butler-chevron { transform: rotate(180deg) }
 #butler .butler-thought-content p { margin: 0 0 12px; white-space: normal }
 #butler .butler-thought-content ul, #butler .butler-thought-content ol { padding-left: 22px; margin: 10px 0 }
 @media (max-width:800px) {
@@ -709,15 +615,9 @@ html[data-theme] #butler .butler-messages { background: transparent }
 
 /* 管家 · .butler-pill */
 #butler .butler-pill[aria-pressed="true"] {
-  background: var(--accent-dim);
-  border-color: color-mix(in srgb,var(--accent) 65%,transparent);
-  color: var(--accent);
-}
-#butler .butler-pill:focus-visible,
-#butler .butler-icon-button:focus-visible,
-#butler .butler-send:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 3px;
+  background: var(--sel-dim,var(--accent-dim));
+  border-color: color-mix(in srgb,var(--sel,var(--accent)) 65%,transparent);
+  color: var(--sel,var(--accent));
 }
 #butler .butler-pill:disabled { opacity: .72; cursor: not-allowed }
 #butler .butler-pill[data-state="unavailable"], #butler .butler-pill[data-state="managed"] {
@@ -771,8 +671,6 @@ html[data-theme] #butler #butlerSettingsDialog .butler-dialog-head h2 { font: 68
 
 /* 管家 · .butler-settings */
 #butler .butler-settings-note { margin-top: 20px; font-size: 12px }
-#butler #butlerSettingsDialog .butler-settings-nav button { height: 36px; border: 0 !important }
-#butler #butlerSettingsDialog .butler-settings-nav button[aria-current="page"] { background: var(--surface-3) !important }
 #butler #butlerSettingsDialog .butler-settings-body > section { padding-bottom: 8px }
 #butler #butlerSettingsDialog .butler-settings-body button {
   min-height: 34px;
@@ -781,30 +679,32 @@ html[data-theme] #butler #butlerSettingsDialog .butler-dialog-head h2 { font: 68
   border-radius: 8px;
   background: var(--surface-2);
 }
-#butler #butlerSettingsDialog .butler-settings-body button[type="submit"],
-#butler #butlerSettingsDialog #butlerUseInstalled,
-#butler #butlerSettingsDialog #butlerReadModels {
-  background: var(--accent);
-  color: var(--bg);
-}
+#butler #butlerSettingsDialog .butler-settings-body :is([type="submit"],#butlerUseInstalled,#butlerReadModels):not(:disabled) { border-color: var(--accent); background: var(--accent); color: var(--on-accent) }
 #butler #butlerSettingsDialog .butler-settings-note { font-size: 11px; margin-top: 14px; color: var(--muted) }
-html[data-theme] #butler #butlerSettingsDialog .butler-settings-nav button {
+/* 对话设置 · 一级折叠 = 一整块容器（二、三级见 shell.css「折叠层级」）；外部服务页整页只有一块，不再重复显示折叠头 */
+#butlerSettingsDialog [data-settings-page="models"] > details > summary { display: none }
+#butler #butlerSettingsDialog :is([data-settings-page]:not([data-settings-page="models"]) > details,.butler-range-help,[data-settings-page="models"] .butler-polish-advanced) { margin: 14px 0; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--nest-bg) }
+#butler #butlerSettingsDialog :is([data-settings-page]:not([data-settings-page="models"]) > details,.butler-range-help,[data-settings-page="models"] .butler-polish-advanced)[open] { padding-bottom: 14px }
+#butler #butlerSettingsDialog :is([data-settings-page]:not([data-settings-page="models"]) > details,.butler-range-help,[data-settings-page="models"] .butler-polish-advanced) > summary { min-height: 44px; padding: 0 14px; color: var(--text) !important; font-size: 13.5px; font-weight: 600 }
+#butler #butlerSettingsDialog :is([data-settings-page]:not([data-settings-page="models"]) > details,.butler-range-help,[data-settings-page="models"] .butler-polish-advanced) > :not(summary) { margin-left: 14px !important; margin-right: 14px !important }
+/* 对话设置 · 左侧导航（唯一定义处；选中态用全站 --sel 中性色） */
+#butlerSettingsDialog .butler-settings-nav { grid-column: 1; grid-row: 3; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 2px 12px 24px 0; border: 0; background: none }
+#butler #butlerSettingsDialog .butler-settings-nav button {
   display: flex;
   align-items: center;
+  flex: none;
+  width: 100%;
+  height: auto;
   min-height: 38px;
   padding: 0 12px;
+  border-radius: 10px;
   color: var(--text-2);
   font-size: 13.5px;
-  text-align: left;
-  cursor: pointer;
+  font-weight: 500;
+  white-space: nowrap;
 }
-html[data-theme] #butler #butlerSettingsDialog .butler-settings-nav button[aria-selected="true"],
-html[data-theme] #butler #butlerSettingsDialog .butler-settings-nav button.active,
-html[data-theme] #butler #butlerSettingsDialog .butler-settings-nav button:is([aria-current="true"],[aria-current="page"],[aria-current="page"]) {
-  background: color-mix(in srgb,var(--accent) 11%,transparent) !important;
-  color: var(--text) !important;
-  font-weight: 600;
-}
+#butler #butlerSettingsDialog .butler-settings-nav button:hover { background: var(--surface-2); color: var(--text) }
+#butler #butlerSettingsDialog .butler-settings-nav button[aria-current="page"] { background: var(--sel-dim,var(--accent-dim)); color: var(--sel,var(--accent)); font-weight: 600 }
 html[data-theme] #butler #butlerSettingsDialog .butler-settings-body {
   grid-column: 2;
   grid-row: 3;
@@ -832,31 +732,12 @@ html[data-theme] #butler #butlerSettingsDialog .butler-settings-body :is(input[t
   border-radius: 11px;
   color: var(--text);
 }
-html[data-theme] #butler #butlerSettingsDialog .butler-settings-body > section > div > button,
-#butlerSettingsDialog .butler-model-paths button {
-  border-radius: 11px !important;
-}
-html[data-theme] #butler #butlerSettingsDialog .butler-settings-nav button:not([aria-current="page"]):not([aria-selected="true"]):not([aria-current="true"]):not([aria-current="page"]) {
-  background: transparent !important;
-}
-html[data-theme] #butler #butlerSettingsDialog .butler-settings-nav button:not([aria-current="page"]):hover {
-  background: var(--surface-2) !important;
-  color: var(--text) !important;
-}
-#butler dialog#butlerSettingsDialog .butler-settings-nav button:not([aria-current="page"]) { background: transparent !important; font-weight: 500 }
-html[data-theme] #butler dialog#butlerSettingsDialog .butler-settings-nav button[aria-current="page"] {
-  background: var(--accent-soft,rgba(88,101,242,.11)) !important;
-  color: var(--accent-ink,var(--accent)) !important;
-  font-weight: 600;
-}
-#butler dialog#butlerSettingsDialog .butler-settings-nav button:focus:not(:focus-visible) { outline: none }
 html[data-theme] #butler dialog#butlerSettingsDialog .butler-settings-body {
   min-height: 0;
   padding-bottom: 32px !important;
   scroll-padding-bottom: 32px;
 }
 #butler dialog#butlerSettingsDialog .butler-settings-body > section > :last-child { margin-bottom: 0 !important }
-#butler dialog#butlerSettingsDialog .butler-settings-nav { padding-bottom: 24px !important }
 
 /* #butlerSource */
 #butlerSource { width: min(820px,calc(100vw - 32px)) !important }
@@ -900,39 +781,8 @@ html[data-theme] #butler dialog#butlerSettingsDialog .butler-settings-body {
 /* 管家 · .butler-setting */
 #butler .butler-setting-field { display: block; font-size: 14px }
 
-/* 管家 · .butler-mobile */
+/* 管家 · .butler-mobile：对话列表的「关闭」只在抽屉形态出现（断点见文末） */
 #butler .butler-mobile-only { display: none }
-@media (max-width:800px) {
-  #butler .butler-mobile-only { display: inline-flex }
-}
-
-/* 管家 · .butler-layout */
-html[data-theme] #butler .butler-layout { background: transparent }
-@media (max-width:800px) {
-  #butler .butler-layout { display: block }
-}
-@media (min-width:801px) and (max-width:1100px) {
-  #butler .butler-layout { grid-template-columns: 260px minmax(0,1fr) }
-}
-
-/* 管家 · .butler-history */
-@media (max-width:800px) {
-  html[data-desktop-frame="custom"] #butler .butler-history { top: var(--desktop-tb-h) !important }
-}
-
-/* 管家 · .drawer-open */
-@media (max-width:800px) {
-  #butler.drawer-open .butler-history { transform: translateX(0) }
-}
-
-/* 管家 · .butler-drawer */
-html[data-theme] #butler .butler-drawer-backdrop { background: var(--card) }
-@media (max-width:800px) {
-  html[data-desktop-frame="custom"] #butler .butler-drawer-backdrop {
-    top: var(--desktop-tb-h) !important;
-    height: calc(100% - var(--desktop-tb-h)) !important;
-  }
-}
 
 /* 管家 · .butler-translation */
 #butler .butler-translation-tools button {
@@ -959,9 +809,6 @@ html[data-theme] #butler .butler-drawer-backdrop { background: var(--card) }
 /* 管家 · .user */
 #butler .user .butler-message-body:empty { display: none }
 
-/* #butlerCollapseSidebar */
-#butlerCollapseSidebar { margin-left: auto; width: 32px; height: 36px; padding: 7px }
-
 /* 管家 · .sidebar-collapsed */
 #butler.sidebar-collapsed .butler-layout { grid-template-columns: minmax(0,1fr) }
 #butler.sidebar-collapsed .butler-history { display: none }
@@ -971,11 +818,6 @@ html[data-theme] #butler .butler-drawer-backdrop { background: var(--card) }
 #butler .is-empty .butler-messages { display: none }
 #butler .is-empty .butler-bottom { grid-row: 3 }
 #butler .is-empty #butlerLatest { display: none }
-
-/* 管家 · .butler-desktop */
-@media (max-width:800px) {
-  #butler .butler-desktop-only { display: none }
-}
 
 /* .butler-welcome */
 @media (max-height:520px) {
@@ -1038,7 +880,6 @@ html[data-theme] #butler .butler-drawer-backdrop { background: var(--card) }
   padding: 12px;
   background: var(--surface-2,#f4f5f7);
 }
-.butler-control-panel :focus-visible, .butler-operation-dialog :focus-visible { outline: 2px solid var(--accent,#285d92); outline-offset: 3px }
 .butler-control-panel input[type="checkbox"] { appearance: auto }
 .butler-control-panel button,
 .butler-operation-dialog .butler-control-actions button,
@@ -1050,8 +891,6 @@ html[data-theme] #butler .butler-drawer-backdrop { background: var(--card) }
   background: var(--accent-dim,#dde8f1);
   border-color: var(--accent,#285d92);
 }
-.butler-control-panel details details > summary::before { content: '›'; margin-right: 8px; font-size: 20px; transition: transform .15s }
-.butler-control-panel details details[open] > summary::before { transform: rotate(90deg) }
 @media (max-width:600px) {
   .butler-control-actions { flex-direction: column }
   .butler-control-actions button { width: 100% }
@@ -1067,41 +906,15 @@ html[data-theme] #butler .butler-drawer-backdrop { background: var(--card) }
 /* #butlerOutgoingScope */
 #butlerOutgoingScope { grid-column: 1/-1; grid-row: 2; display: none }
 
-/* .butler-settings */
-.butler-settings-nav button { text-align: left; background: transparent !important; border-color: transparent !important; font-size: 15px }
-.butler-settings-nav button[aria-current="page"] {
-  background: var(--accent-dim) !important;
-  color: var(--accent);
-  border-color: var(--accent) !important;
-}
-.butler-settings-section > summary::after { content: none }
-
 /* .butler-model */
 .butler-model-row strong { font-size: 14px }
 .butler-model-row button { justify-self: start }
-.butler-model-paths button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-dim) }
-@media (max-width:600px) {
-  .butler-model-paths { flex-wrap: wrap }
-}
 #butlerSettingsDialog .butler-model-row a, #butlerSettingsDialog .butler-model-row a:visited {
   color: var(--accent,#b9ddd6);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 #butlerSettingsDialog .butler-model-row a:hover { color: var(--text,#eef4f2) }
-#butlerSettingsDialog .butler-model-row a:focus-visible {
-  color: var(--text,#eef4f2);
-  outline: 2px solid var(--accent,#b9ddd6);
-  outline-offset: 3px;
-  border-radius: 2px;
-}
-#butlerSettingsDialog .butler-model-paths button { border: 1px solid var(--b-border); white-space: nowrap; flex: 1 }
-#butlerSettingsDialog .butler-model-paths button[aria-pressed="true"] {
-  border: 1px solid var(--accent);
-  color: var(--accent);
-  border-color: var(--accent);
-  box-shadow: none;
-}
 
 /* .butler-settings */
 #butlerSettingsDialog .butler-settings-body button:hover { border-color: var(--accent) }
@@ -1133,7 +946,6 @@ html[data-theme] #butler .butler-drawer-backdrop { background: var(--card) }
   text-overflow: ellipsis;
 }
 #butler .butler-model-choice-copy small { font-size: 11px; color: var(--text-2); line-height: 19px }
-#butler #butlerSettingsDialog .butler-model-paths button { box-shadow: none }
 #butler #butlerSettingsDialog .butler-model-capability {
   padding: 10px 12px;
   border: 1px solid var(--line-soft);
@@ -1165,34 +977,17 @@ html[data-theme] #butler .butler-topbar .butler-text-button:hover {
 }
 html[data-theme] #butler .butler-model-picker:active, html[data-theme] #butler .butler-topbar .butler-text-button:active { transform: scale(.97) }
 html[data-theme] #butler .butler-model-picker p { margin: 0; color: inherit }
-html[data-theme] #butler #butlerSettingsDialog .butler-model-paths {
-  display: flex;
-  gap: 3px;
-  padding: 3px;
-  border-radius: 12px;
-  background: var(--surface-2);
-}
-html[data-theme] #butler #butlerSettingsDialog .butler-model-paths button {
-  flex: 1;
-  min-height: 32px;
-  border: 0 !important;
-  background: transparent !important;
-  color: var(--text-2);
-  font-size: 13px;
-  cursor: pointer;
-  transition: background .15s,color .15s;
-}
-html[data-theme] #butler #butlerSettingsDialog .butler-model-paths button:hover { color: var(--text) }
-html[data-theme] #butler #butlerSettingsDialog .butler-model-paths button:is(.active,[aria-pressed="true"],[aria-selected="true"]) {
-  background: var(--card) !important;
-  color: var(--text);
-  box-shadow: 0 1px 3px rgba(20,24,40,.12);
-}
+/* 对话设置 · 模型来源（二级分段）与下载 / 导入入口（三级轻选项） */
+#butler #butlerSettingsDialog .butler-model-paths { display: flex; gap: 3px; margin-bottom: 16px; padding: 3px; border-radius: 12px; background: var(--surface-2) }
+#butler #butlerSettingsDialog :is(.butler-model-paths,.butler-model-entries) button { flex: 1; min-height: 32px; border: 0; background: none; color: var(--text-2); font-size: 13px; white-space: nowrap }
+#butler #butlerSettingsDialog :is(.butler-model-paths,.butler-model-entries) button:hover { color: var(--text) }
+#butler #butlerSettingsDialog .butler-model-paths button[aria-pressed="true"] { border-radius: 9px; background: var(--tab-on); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12) }
+#butler #butlerSettingsDialog .butler-model-entries { display: flex; gap: 6px; margin: 18px 0 14px; padding-top: 12px; border-top: 1px solid var(--line-soft) }
+#butler #butlerSettingsDialog .butler-model-entries button { flex: none; min-height: 30px; padding: 0 12px; font-size: 12.5px }
+#butler #butlerSettingsDialog .butler-model-entries button[aria-pressed="true"] { background: var(--sel-dim,var(--accent-dim)); color: var(--sel,var(--accent)) }
 
 /* 管家 · .butler-topbar */
 #butler .butler-topbar > .butler-text-button { font-size: 13px }
-html[data-theme] #butler .butler-topbar { background: transparent !important; border: 0 !important; box-shadow: none }
-#butler .butler-topbar > #butlerChooseModel { order: 1; flex: 0 1 auto; min-width: 0; max-width: min(320px,42%) }
 html[data-theme] #butler .butler-topbar > #butlerConversationTitle {
   order: 2;
   flex: 1 1 auto;
@@ -1205,7 +1000,6 @@ html[data-theme] #butler .butler-topbar > #butlerConversationTitle {
 }
 @media (max-width:600px) {
   #butler .butler-topbar h2 { display: none }
-  #butler .butler-topbar > #butlerChooseModel { max-width: none; flex: 1 1 auto }
 }
 
 /* .butler-topbar */
@@ -1228,18 +1022,6 @@ html[data-theme] #butler .butler-topbar > #butlerConversationTitle {
 @media (max-width:600px) {
   #butlerModel { min-width: 0 }
 }
-
-/* .butler-flat */
-#butlerSettingsDialog .butler-flat-section > summary { display: none }
-html[data-theme] #butlerSettingsDialog .butler-flat-section,
-html[data-theme] #butlerSettingsDialog .butler-settings-section {
-  border-color: var(--line-soft,var(--line)) !important;
-  background: transparent !important;
-}
-html[data-theme] #butlerSettingsDialog .butler-flat-section { border-top: 0 !important; margin-top: 4px !important }
-
-/* .butler-polish */
-#butlerSettingsDialog .butler-polish-advanced > summary { font-size: 14px; cursor: pointer }
 
 /* 弹窗 · #butlerSettingsDialog */
 #butlerSettingsDialog label { font-size: 14px; line-height: 1.5 }
@@ -1413,9 +1195,6 @@ html[data-theme] #butlerSettingsDialog .butler-check input[type="checkbox"]:disa
 #butlerDownloadProgress.butler-download-compact progress, #butlerDownloadProgress.butler-download-compact p { display: none }
 #butlerDownloadProgress.butler-download-compact button { padding: 6px 10px; min-height: 36px; font-size: 12px }
 
-/* 管家 · .butler-sidebar */
-#butler .butler-sidebar-footer button { min-height: 38px; font-size: 12px; color: var(--text-2) !important }
-
 /* #butlerImportModelForm */
 #butlerImportModelForm { scroll-margin: 12px }
 #butlerImportModelForm h3 { margin: 8px 0 }
@@ -1469,9 +1248,8 @@ html[data-theme] #butlerSettingsDialog .butler-check input[type="checkbox"]:disa
 
 /* 管家 · .product-help */
 #butler #butlerProductGroups .product-help-group[aria-current="true"] {
-  background: var(--accent-dim);
-  border-color: var(--line-hot);
-  color: var(--accent);
+  background: var(--sel-dim,var(--accent-dim));
+  color: var(--sel,var(--accent));
 }
 #butler #butlerProductTopics > .product-help-topic > summary {
   display: flex;
@@ -1500,9 +1278,6 @@ html[data-theme] #butlerSettingsDialog .butler-check input[type="checkbox"]:disa
 #butler dialog#butlerProductDialog .product-help-topic { overflow: hidden; border-radius: 14px }
 #butler dialog#butlerProductDialog .product-help-topic > summary { padding: 14px 16px !important; gap: 12px }
 #butler dialog#butlerProductDialog .product-help-topic[open] > summary { background: transparent !important; border-bottom: 1px solid var(--line) }
-#butler dialog#butlerProductDialog .product-help-topic[open] {
-  box-shadow: inset 0 0 0 1px var(--line-hot),0 6px 18px -10px rgba(40,50,120,.18) !important;
-}
 #butler dialog#butlerProductDialog .product-help-chevron {
   display: grid;
   place-items: center;
@@ -1571,19 +1346,8 @@ html[data-theme] #butlerSettingsDialog .butler-check input[type="checkbox"]:disa
 /* .butler-dialog */
 #butlerProductDialog > .butler-dialog-head, #butlerProductDialog > .product-help-intro, #butlerProductDialog > .product-help-search { flex: none }
 
-/* 管家 · .butler-brand */
-#butler .butler-brand strong { font-size: 20px; letter-spacing: 0; font-weight: 600 }
-
 /* 管家 · .butler-model */
 #butler .butler-model-choice-copy strong { font-size: 13px; font-weight: 500; color: var(--text) }
-
-/* 管家 · .butler-brand */
-#butler .butler-brand > span { font-size: 12px; white-space: nowrap }
-html[data-theme] #butler .butler-brand strong { font-family: var(--display); color: var(--text) }
-html[data-theme] #butler .butler-brand span { color: var(--muted) }
-@media (min-width:801px) and (max-width:1100px) {
-  #butler .butler-brand > span { display: none }
-}
 
 /* 管家 · .butler-new */
 #butler .butler-new { display: flex; gap: 9px; align-items: center; justify-content: center; width: 100%; margin-bottom: 24px; font-size: 13px }
@@ -1681,30 +1445,9 @@ html[data-theme] #butler .butler-brand span { color: var(--muted) }
   backdrop-filter: blur(24px) saturate(150%);
   box-shadow: none;
 }
-@media (max-width:800px) {
-  #butler .butler-history {
-    position: fixed;
-    z-index: 51;
-    inset: 0 auto 0 0;
-    width: min(288px,86vw);
-    transform: translateX(-100%);
-    transition: transform 180ms ease;
-  }
-}
-
-/* 管家 · .butler-drawer */
-@media (max-width:800px) {
-  #butler .butler-drawer-backdrop { position: fixed; inset: 0; width: 100%; height: 100%; border-radius: 0; z-index: 50 }
-}
-
-/* .butler-polish */
-#butlerSettingsDialog .butler-polish-advanced { margin: 18px 0; border-top: 1px solid var(--b-border); padding-top: 14px }
 
 /* .product-help */
 #butlerProductDialog .product-help-intro { margin: 0 0 20px; color: var(--muted) }
-
-/* 管家 · .butler-brand */
-#butler .butler-brand { gap: 8px; padding: 0 6px 20px 8px; min-height: 52px }
 
 /* 管家 · .butler-new */
 html[data-theme] #butler .butler-new {
@@ -1767,9 +1510,6 @@ html[data-theme] #butler .butler-new:hover {
   #butler .butler-model-picker { min-width: 0; flex: 1 }
 }
 
-/* .butler-flat */
-#butlerSettingsDialog .butler-flat-section { border: 0; margin: 0 0 20px }
-
 /* 管家 · .butler-quick */
 #butler .butler-quick-models { width: min(520px,calc(100vw - 32px)); max-height: 80dvh; padding: 24px }
 
@@ -1778,9 +1518,6 @@ html[data-theme] #butler .butler-new:hover {
 
 /* .butler-api */
 #butlerSettingsDialog .butler-api-save { width: 100% }
-
-/* 管家 · .butler-brand */
-#butler .butler-brand-logo { width: 32px; height: 32px; object-fit: contain; flex: none }
 
 /* 管家 · .butler-session */
 #butler .butler-session-more { height: 40px; min-height: 40px; opacity: 0 }
@@ -1949,11 +1686,9 @@ html[data-theme] #butler .butler-check, html[data-theme] #butlerSettingsDialog .
 }
 
 /* 管家 · .butler-polish */
-#butler #butlerSettingsDialog .butler-polish-advanced { margin: 14px 0; padding-top: 8px; border-color: var(--line-soft) }
-#butler #butlerSettingsDialog .butler-polish-advanced > summary { font-size: 12px; min-height: 32px }
-#butler dialog#butlerSettingsDialog .butler-polish-advanced > label:not(.butler-check) { margin: 14px 0 0 !important }
-#butler dialog#butlerSettingsDialog .butler-polish-advanced > p { margin: 8px 0 0 !important }
-#butler dialog#butlerSettingsDialog .butler-polish-advanced > fieldset { margin: 14px 0 4px !important }
+#butler dialog#butlerSettingsDialog .butler-polish-advanced > label:not(.butler-check) { margin-top: 14px !important }
+#butler dialog#butlerSettingsDialog .butler-polish-advanced > p { margin-top: 8px !important; margin-bottom: 0 !important }
+#butler dialog#butlerSettingsDialog .butler-polish-advanced > fieldset { margin-top: 14px !important }
 
 /* 管家 · .butler-api */
 #butler #butlerSettingsDialog .butler-api-step h3 { margin-bottom: 8px; font-size: 12px }
@@ -2072,7 +1807,7 @@ html[data-theme] main > .page:not(#overview) pre {
   border: 1px solid var(--line-soft) !important;
   border-radius: 12px;
 }
-html[data-theme] main > .page:not(#overview) :is([class$="-console"],[class*="-console "],[class$="-panel"],[class*="-panel "],[class$="-card"],[class*="-card "],.rail-panel,.content-panel,.knowledge-object-toolbar,.client-access-console,.local-chat-collectors,.prompt-workflow-card,.protection-hero,.protection-panel,.search-console,.shared-result-shell,.knowledge-object-hub > .knowledge-object-toolbar):not([class*="title"]):not([class*="head"]):not(details) {
+html[data-theme] main > .page:not(#overview) :is([class$="-console"],[class*="-console "],[class$="-panel"],[class*="-panel "],[class$="-card"],[class*="-card "],.rail-panel,.content-panel,.client-access-console,.local-chat-collectors,.prompt-workflow-card,.protection-hero,.protection-panel,.search-console,.shared-result-shell):not([class*="title"]):not([class*="head"]):not(details):not(:is([class$="-console"],[class*="-console "],[class$="-panel"],[class*="-panel "],[class$="-card"],[class*="-card "],.rail-panel,.content-panel,.client-access-console,.local-chat-collectors,.prompt-workflow-card,.protection-hero,.protection-panel,.search-console,.shared-result-shell,.workspace-grid) *) {
   background: var(--card) !important;
   border: 1px solid var(--card-line) !important;
   border-radius: 18px !important;
@@ -2096,10 +1831,10 @@ html[data-theme] :where(main .page:not(#overview),dialog) button:not(.primary):n
   border-color: var(--line-hot);
   color: var(--text);
 }
-html[data-theme] :is(main .page:not(#overview),dialog) :is(button.primary,.primary-action,[data-primary]) {
+html[data-theme] :is(main .page:not(#overview),dialog) :is(button.primary,.primary-action,[data-primary]):not(:disabled) {
   background: var(--accent) !important;
   border: 1px solid var(--accent) !important;
-  color: #fff !important;
+  color: var(--on-accent);
   box-shadow: 0 6px 16px -8px var(--accent) !important;
 }
 html[data-theme] :is(main .page:not(#overview),dialog) :is(button.danger,.danger-button,[data-danger]) {
@@ -2108,6 +1843,7 @@ html[data-theme] :is(main .page:not(#overview),dialog) :is(button.danger,.danger
   background: color-mix(in srgb,var(--danger) 9%,transparent) !important;
 }
 html[data-theme] :is(main .page:not(#overview),dialog) button:disabled { opacity: .5 }
+html[data-theme] :is(main .page:not(#overview),dialog) :is(button.primary,.execute,.butler-settings-body [type="submit"],#butlerUseInstalled):disabled { opacity: 1; border-color: var(--line); background: var(--surface-3); color: var(--muted); box-shadow: none; filter: none }
 html[data-theme] :is(main .page:not(#overview),dialog) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),select,textarea) {
   background: var(--input-bg) !important;
   border: 1px solid var(--line) !important;
@@ -2256,19 +1992,6 @@ html[data-theme] #butler #butlerSettingsDialog .butler-control-panel > p { grid-
 }
 #butler dialog#butlerSettingsDialog .butler-control-panel { flex: 1 1 auto !important; padding-bottom: 0 !important }
 
-/* 管家 · .butler-flat */
-html[data-theme] #butler #butlerSettingsDialog .butler-flat-section { padding: 16px 0 0 !important }
-
-/* 管家 · .butler-polish */
-#butler dialog#butlerSettingsDialog .butler-polish-advanced > .butler-flat-section {
-  padding-top: 2px !important;
-  margin-top: 0 !important;
-  padding-left: 22px !important;
-}
-
-/* 管家 · .butler-flat */
-#butler dialog#butlerSettingsDialog .butler-flat-section { border-top: 0 !important }
-#butler dialog#butlerSettingsDialog .butler-flat-section > summary { margin: 4px 0 8px !important; min-height: 36px }
 #butler dialog#butlerSettingsDialog .butler-flat-section > button { margin-top: 12px }
 
 /* .butler-switch */
@@ -2439,7 +2162,6 @@ html[data-theme] :is(main,dialog) input[type="checkbox"]:not(.butler-check input
   pointer-events: none !important;
   margin: 0 !important;
 }
-html[data-theme] .s-select > select { background: none !important; border: 0 !important; box-shadow: none !important }
 
 /* 整理知识 · .extraction-session */
 #memory .extraction-session-list > p,
@@ -2493,7 +2215,7 @@ html[data-theme] #archives .raw-progress-step small { display: block; margin-bot
   height: 18px;
   margin-top: -9px;
   border-radius: 0 3px 3px 0;
-  background: var(--accent);
+  background: var(--sel,var(--accent));
 }
 
 /* 弹窗 · #butlerTrashDialog */
@@ -2505,10 +2227,6 @@ html[data-theme] #butlerTrashDialog #butlerTrashList {
   gap: 2px;
   max-height: min(52vh,460px);
   overflow: auto;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--card,var(--surface));
   color: var(--muted);
   font-size: 13px;
 }
@@ -2523,16 +2241,13 @@ html[data-theme] #butlerTrashDialog #butlerTrashList:not(:has(.archive-conversat
 }
 html[data-theme] #butlerTrashDialog .archive-conversation-row {
   position: relative;
-  display: grid !important;
+  display: grid;
   grid-template-columns: minmax(0,1fr) auto;
   align-items: center;
   gap: 16px;
-  margin: 0 !important;
-  padding: 10px 8px 10px 12px !important;
-  border: 0 !important;
-  border-radius: 9px !important;
-  background: transparent !important;
-  box-shadow: none !important;
+  margin: 0;
+  padding: 10px 8px 10px 12px;
+  border-radius: 9px;
   transition: background-color .14s ease;
 }
 #butlerTrashDialog .archive-conversation-row:not(:first-child)::before {
@@ -2550,7 +2265,7 @@ html[data-theme] #butlerTrashDialog .archive-conversation-row {
   opacity: 0;
 }
 html[data-theme] #butlerTrashDialog .archive-conversation-row:is(:hover,:focus-within) {
-  background: color-mix(in srgb,var(--text) 4.5%,transparent) !important;
+  background: color-mix(in srgb,var(--text) 4.5%,transparent);
 }
 html[data-theme] #butlerTrashDialog .archive-conversation-row > span {
   min-width: 0;
@@ -2698,3 +2413,450 @@ html[data-theme] #butler .butler-text-button:not(.butler-topbar *, .butler-welco
 @keyframes mist-page-in { from { opacity:0;transform:translateY(4px) } to { opacity:1;transform:none }  }
 @keyframes wiki-live-pulse { 50% { box-shadow:0 0 0 7px color-mix(in srgb,var(--accent) 6%,transparent) }  }
 @keyframes butler-welcome-in { from { opacity:0;transform:translateY(6px) } to { opacity:1;transform:none }  }
+
+/* ====================================================================================
+   管家 · 工作台（b4-r5）
+   管家页是主工作台的一页：左侧主导航常驻，右侧是一块与侧栏同语言的工作面板。
+   面板内：对话列表（≥1280 内嵌窄栏，可收起并记住；900–1279 左侧浮层；<900 全屏抽屉）
+   + 对话区（顶栏 / 消息流 / 输入区）。层级：页面底色 → 面板 → 输入框与出处卡片。
+   ==================================================================================== */
+
+/* —— 主壳：页面区锁成一屏高，四周留出与主侧栏一致的 18px 呼吸 —— */
+html[data-theme] body.butler-open > main {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  display: block;
+  box-sizing: border-box;
+  padding: 18px 18px 18px 0 !important;
+}
+html[data-desktop-frame="custom"][data-theme] body.butler-open > main { height: calc(100dvh - var(--desktop-tb-h)) }
+@media (max-width:768px) {
+  /* 窄屏：主导航收进顶部「菜单」条（56px），工作面板铺满其下 */
+  html[data-theme] body.butler-open > main { height: calc(100dvh - 56px); padding: 0 !important }
+  html[data-desktop-frame="custom"][data-theme] body.butler-open > main { height: calc(100dvh - 56px - var(--desktop-tb-h)) }
+}
+#butler.page.active { display: block; height: 100%; min-height: 0; max-width: none; padding: 0 }
+/* 设置弹窗另有 display:flex 规则；关闭时一律不占位，避免在面板下方露出一截 */
+#butler dialog:not([open]) { display: none !important }
+
+/* —— 工作面板 —— */
+html[data-theme] #butler .butler-layout {
+  position: relative;
+  display: grid;
+  grid-template-columns: 220px minmax(0,1fr);
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid var(--card-line);
+  border-radius: 20px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+}
+html[data-theme] #butler.sidebar-collapsed .butler-layout { grid-template-columns: minmax(0,1fr) }
+html[data-theme] #butler.sidebar-collapsed .butler-history { display: none }
+@media (max-width:768px) {
+  html[data-theme] #butler .butler-layout { border: 0; border-radius: 0; box-shadow: none }
+}
+
+/* —— 对话列表（内嵌窄栏） —— */
+html[data-theme] #butler .butler-history {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 10px 10px;
+  border: 0 !important;
+  border-right: 1px solid var(--line-soft) !important;
+  background: color-mix(in srgb,var(--surface-2) 40%,transparent) !important;
+  box-shadow: none;
+  backdrop-filter: none;
+  transform: none;
+}
+#butler .butler-history-head { display: flex; align-items: center; gap: 2px; min-height: 30px; margin: 0 0 8px; padding: 0 0 0 8px }
+#butler .butler-history-label { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; color: var(--muted) }
+html[data-theme] #butler .butler-history-head .butler-icon-button {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 6px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+html[data-theme] #butler .butler-history-head .butler-icon-button:hover { background: var(--surface-2) !important; color: var(--text) !important }
+html[data-theme] #butler .butler-new {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  margin: 0 0 6px;
+  padding: 0 10px;
+  border: 1px solid var(--line) !important;
+  border-radius: 10px !important;
+  background: var(--btn-bg,var(--surface)) !important;
+  color: var(--text) !important;
+  font-size: 13px;
+  font-weight: 550;
+  box-shadow: none;
+}
+html[data-theme="dark"] #butler .butler-new { box-shadow: none }
+html[data-theme] #butler .butler-new:hover:not(:disabled) { border-color: var(--line-hot) !important; background: var(--surface-2) !important }
+html[data-theme] #butler .butler-new .butler-icon { width: 16px; height: 16px; color: var(--text-2) }
+html[data-theme] #butler #butlerSessions .butler-session-group { margin: 14px 0 4px; padding: 0 10px; font-size: 11.5px }
+html[data-theme] #butler #butlerSessions .butler-session-open { min-height: 34px; padding: 7px 4px 7px 10px; font-size: 13px }
+html[data-theme] #butler #butlerSessions .butler-session-more { width: 28px !important; min-width: 28px !important; height: 26px !important; min-height: 26px !important; margin-right: 3px }
+
+/* —— 对话列表的浮层 / 抽屉形态（<1280） —— */
+@media (max-width:1279px) {
+  html[data-theme] #butler .butler-layout { grid-template-columns: minmax(0,1fr) }
+  html[data-theme] #butler .butler-history {
+    position: absolute;
+    z-index: 6;
+    inset: 0 auto 0 0;
+    width: min(280px,84%);
+    border-right: 1px solid var(--line) !important;
+    background: var(--dialog-bg,var(--surface)) !important;
+    box-shadow: 18px 0 48px -28px rgba(0,0,0,.45);
+    backdrop-filter: blur(26px) saturate(150%);
+    transform: translateX(-104%);
+    visibility: hidden;
+    transition: transform .22s cubic-bezier(.2,.8,.2,1),visibility 0s linear .22s;
+  }
+  html[data-theme] #butler.drawer-open .butler-history { transform: none; visibility: visible; transition: transform .22s cubic-bezier(.2,.8,.2,1) }
+  html[data-theme] #butler .butler-drawer-backdrop {
+    position: absolute;
+    z-index: 5;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: color-mix(in srgb,var(--bg) 46%,transparent) !important;
+    box-shadow: none;
+  }
+  html[data-theme] #butler .butler-desktop-only { display: none }
+  html[data-theme] #butler .butler-mobile-only { display: inline-flex }
+}
+@media (max-width:899px) {
+  /* 窄屏：对话列表铺满整个工作面板 */
+  html[data-theme] #butler .butler-history { width: 100%; border-right: 0 !important; box-shadow: none; padding: 12px 12px 14px }
+  html[data-theme] #butler #butlerSessions .butler-session-open { min-height: 44px }
+  html[data-theme] #butler #butlerSessions .butler-session-more { width: 40px !important; min-width: 40px !important; height: 40px !important; min-height: 40px !important }
+  html[data-theme] #butler .butler-new { min-height: 44px }
+  html[data-theme] #butler .butler-history-head .butler-icon-button { width: 40px; height: 40px; min-height: 40px; padding: 10px }
+}
+@media (prefers-reduced-motion:reduce) {
+  html[data-theme] #butler .butler-history { transition: none !important }
+}
+
+/* —— 对话区 —— */
+html[data-theme] #butler .butler-chat {
+  display: grid;
+  grid-template-rows: 56px minmax(0,1fr) auto;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: transparent;
+}
+html[data-theme] #butler .butler-chat.is-empty { grid-template-rows: 56px minmax(0,1fr) auto minmax(24px,.9fr) }
+
+/* —— 顶栏：标题 ｜ 模型 · 检索范围 · 更多 · 设置（单行，不换行） —— */
+html[data-theme] #butler .butler-chat > .butler-topbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 12px 0 16px;
+  border: 0 !important;
+  border-bottom: 1px solid var(--line-soft) !important;
+  background: transparent !important;
+  box-shadow: none;
+}
+html[data-theme] #butler .butler-chat > .butler-topbar > #butlerMenuButton { order: 0; margin-left: -6px }
+html[data-theme] #butler .butler-chat > .butler-topbar > #butlerConversationTitle {
+  order: 1;
+  display: block;
+  visibility: visible;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 8px 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600 !important;
+  letter-spacing: 0;
+}
+html[data-theme] #butler .butler-chat.is-empty > .butler-topbar > #butlerConversationTitle { display: block; visibility: visible; color: var(--muted); font-weight: 500 !important }
+html[data-theme] #butler .butler-chat > .butler-topbar > #butlerChooseModel {
+  order: 2;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 7px 0 10px;
+  border: 1px solid var(--line) !important;
+  border-radius: 9px !important;
+  background: transparent !important;
+  color: var(--text) !important;
+  box-shadow: none;
+  backdrop-filter: none;
+  font-size: 13px;
+  font-weight: 500;
+}
+html[data-theme] #butler .butler-chat > .butler-topbar > #butlerChooseModel:hover,
+html[data-theme] #butler .butler-chat > .butler-topbar > #butlerChooseModel[aria-expanded="true"] { border-color: var(--line-hot) !important; background: var(--surface-2) !important }
+html[data-theme] #butler .butler-chat > .butler-topbar > #butlerChooseModel::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+html[data-theme] #butler .butler-chat > .butler-topbar > #butlerChooseModel[data-model-state="ready"]::before { background: var(--st-ok,var(--accent)) }
+html[data-theme] #butler .butler-chat > .butler-topbar > #butlerChooseModel[data-model-state="unconfigured"]::before { background: var(--st-warn,var(--muted)) }
+html[data-theme] #butler .butler-chat > .butler-topbar > #butlerChooseModel[data-model-state="error"]::before { background: var(--st-down,var(--danger)) }
+html[data-theme] #butler .butler-model-picker > #butlerModel { min-width: 0; flex: 0 1 auto; font-size: 13px; line-height: 28px }
+html[data-theme] #butler .butler-chat > .butler-topbar > #butlerAddModel { display: none }
+
+
+html[data-theme] #butler .butler-chat > .butler-topbar > .butler-icon-button {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 7px;
+  border-radius: 9px;
+  color: var(--text-2);
+}
+html[data-theme] #butler .butler-chat > .butler-topbar > .butler-icon-button:hover,
+html[data-theme] #butler .butler-chat > .butler-topbar > .butler-icon-button[aria-expanded="true"] { background: var(--surface-2) !important; color: var(--text) !important }
+html[data-theme] #butler .butler-chat > .butler-topbar > #butlerMoreButton { order: 4 }
+html[data-theme] #butler .butler-chat > .butler-topbar > .butler-topbar-settings {
+  order: 5;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  min-height: 30px;
+  margin: 0;
+  min-width: 0;
+  padding: 0 11px 0 9px;
+  border: 1px solid var(--line) !important;
+  border-radius: 9px !important;
+  background: transparent !important;
+  color: var(--text) !important;
+  box-shadow: none;
+  backdrop-filter: none;
+  font-size: 13px;
+  font-weight: 500;
+}
+html[data-theme] #butler .butler-chat > .butler-topbar > .butler-topbar-settings:hover { border-color: var(--line-hot) !important; background: var(--surface-2) !important }
+html[data-theme] #butler .butler-chat > .butler-topbar > .butler-topbar-settings .butler-icon { width: 16px; height: 16px; color: var(--text-2) }
+
+@media (max-width:899px) {
+  html[data-theme] #butler .butler-chat > .butler-topbar > .butler-topbar-settings { width: 32px; min-width: 0; padding: 0; justify-content: center }
+  html[data-theme] #butler .butler-chat > .butler-topbar > .butler-topbar-settings .butler-topbar-label { display: none }
+}
+@media (max-width:600px) {
+  html[data-theme] #butler .butler-chat > .butler-topbar { gap: 4px; padding: 0 8px 0 10px }
+  html[data-theme] #butler .butler-chat > .butler-topbar > #butlerMenuButton { margin-left: -2px }
+  html[data-theme] #butler .butler-chat > .butler-topbar > #butlerConversationTitle,
+  html[data-theme] #butler .butler-chat.is-empty > .butler-topbar > #butlerConversationTitle { display: none }
+  html[data-theme] #butler .butler-chat > .butler-topbar > #butlerChooseModel { flex: 1 1 auto; max-width: none; padding: 0 8px }
+  html[data-theme] #butler .butler-chat > .butler-topbar > #butlerChooseModel > .butler-icon { display: none }
+  html[data-theme] #butler .butler-chat > .butler-topbar > .butler-icon-button { width: 30px }
+  html[data-theme] #butler .butler-chat > .butler-topbar > .butler-topbar-settings { width: 32px; min-width: 0; padding: 0; justify-content: center; border-color: transparent !important }
+  html[data-theme] #butler .butler-chat > .butler-topbar > .butler-topbar-settings .butler-topbar-label { display: none }
+}
+
+/* —— 「更多」与会话菜单 —— */
+html[data-theme] #butler .butler-popover {
+  min-width: 188px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--dialog-bg,var(--surface));
+  box-shadow: 0 18px 44px -18px rgba(0,0,0,.45),0 0 0 1px var(--line-soft);
+  backdrop-filter: blur(24px) saturate(150%);
+}
+html[data-theme] #butler .butler-popover > button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: var(--text) !important;
+  box-shadow: none !important;
+  font-size: 13px;
+  text-align: left;
+}
+html[data-theme] #butler .butler-popover > button:is(:hover,:focus-visible) { background: var(--surface-2) !important }
+html[data-theme] #butler .butler-popover > button .butler-icon { width: 17px; height: 17px; color: var(--text-2) }
+
+/* —— 欢迎区（只此一处） —— */
+html[data-theme] #butler .butler-welcome { padding: 0 20px 22px; gap: 8px }
+html[data-theme] #butler .butler-orb { width: 64px; height: 64px; margin-bottom: 10px }
+#butler .butler-orb::after { inset: -10px }
+html[data-theme] #butler .butler-chat .butler-welcome .butler-welcome-title h3 { font: 650 21px/1.35 var(--display); letter-spacing: -.01em; color: var(--text) }
+html[data-theme] #butler .butler-welcome > p { font-size: 13px; color: var(--text-2) }
+
+/* —— 消息流 —— */
+html[data-theme] #butler .butler-reading { width: min(720px,calc(100% - 56px)); padding: 26px 0 20px }
+html[data-theme] #butler .butler-message { margin-bottom: 30px; font-size: 15px; line-height: 1.8 }
+html[data-theme] #butler .butler-message-body { line-height: 1.8 }
+html[data-theme] #butler .butler-message-body :is(h3,h4) { margin: 20px 0 8px; font-size: 15.5px; font-weight: 650 }
+html[data-theme] #butler .butler-message.user { font-size: 15px; line-height: 1.7; max-width: 82% }
+html[data-theme] #butler .user .butler-message-body { padding: 9px 14px; border-radius: 16px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line-soft) }
+html[data-theme] #butler .butler-message-actions { gap: 2px; margin-top: 6px }
+html[data-theme] #butler .butler-message-actions .butler-message-action { color: var(--muted) }
+html[data-theme] #butler .butler-message-actions .butler-message-action:hover { color: var(--text); background: var(--surface-2) }
+html[data-theme] #butler .butler-message-actions > .butler-text-button { min-height: 28px; padding: 3px 10px; border-color: var(--line); background: transparent; color: var(--text-2); font-size: 12px }
+html[data-theme] #butler .butler-message-actions > .butler-text-button .butler-icon { width: 15px; height: 15px }
+html[data-theme] #butler .butler-thought > summary { color: var(--muted); font-size: 12.5px }
+html[data-theme] #butler .butler-translation-tools .butler-text-button { min-height: 26px; padding: 2px 8px; border-color: transparent; background: transparent; color: var(--text-2); font-size: 12px }
+html[data-theme] #butler .butler-translation-tools .butler-text-button:hover:not(:disabled) { border-color: var(--line); background: var(--surface-2) }
+
+/* 回答里的出处标注：文字不变，只换成轻标签 */
+html[data-theme] #butler .butler-cite {
+  display: inline-block;
+  max-width: min(16em,100%);
+  margin: 0 2px;
+  padding: 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: -.32em;
+  border-radius: 6px;
+  background: color-mix(in srgb,var(--accent) 9%,transparent);
+  color: var(--text-2);
+  font-size: .8em;
+  font-weight: 500;
+  line-height: 1.75;
+}
+#butler .butler-cite-mark { font-size: 0 }
+
+/* 回答下方的出处小卡（类名用 -chip，避开全站 [class$="-card"] 的大卡片样式）：点开即原文对照 */
+#butler .butler-source-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 2px }
+html[data-theme] #butler .butler-source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: min(100%,320px);
+  min-height: 32px;
+  padding: 5px 10px 5px 8px;
+  border: 1px solid var(--line) !important;
+  border-radius: 9px !important;
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  box-shadow: none !important;
+  font-size: 12.5px;
+  line-height: 1.3;
+  text-align: left;
+}
+html[data-theme] #butler .butler-source-chip:hover { border-color: var(--line-hot) !important; background: var(--surface-2) !important }
+html[data-theme] #butler .butler-source-chip .butler-icon { width: 15px; height: 15px; color: var(--muted) }
+#butler .butler-source-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550 }
+#butler .butler-source-where { flex: 0 1 auto; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px }
+html[data-theme] #butler .butler-source-more { color: var(--text-2) !important }
+@media (max-width:800px) {
+  /* 窄屏触控：来源、本轮详情、中文概述与出处小卡保持 44px 点击高度 */
+  html[data-theme] #butler .butler-source-chip { min-height: 44px }
+  html[data-theme] #butler .butler-message-actions > .butler-text-button,
+  html[data-theme] #butler .butler-translation-tools .butler-text-button { min-height: 44px }
+}
+
+/* —— 底部输入区 —— */
+html[data-theme] #butler .butler-bottom { width: min(720px,calc(100% - 56px)); padding: 6px 0 12px; background: transparent }
+html[data-theme] #butler #butlerForm {
+  padding: 10px 10px 8px 14px;
+  border: 1px solid var(--line) !important;
+  border-radius: 18px !important;
+  background: var(--surface) !important;
+  box-shadow: 0 1px 2px rgba(0,0,0,.04),0 12px 30px -20px rgba(0,0,0,.4) !important;
+  backdrop-filter: none;
+}
+html[data-theme] #butler #butlerForm:focus-within {
+  border-color: color-mix(in srgb,var(--accent) 50%,var(--line)) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent),0 12px 30px -20px rgba(0,0,0,.4) !important;
+}
+html[data-theme] #butler #butlerQuestion { padding: 2px 4px 6px; font-size: 15px; line-height: 26px }
+html[data-theme] #butler .butler-compose-actions { gap: 8px; margin-top: 2px }
+html[data-theme] #butler .butler-compose-options { gap: 2px; flex-wrap: nowrap; min-width: 0 }
+html[data-theme] #butler .butler-compose-options :is(.butler-pill,.butler-compose-tools) {
+  flex: none;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  gap: 6px;
+  border: 1px solid transparent !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: var(--text-2) !important;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+html[data-theme] #butler .butler-compose-options :is(.butler-pill,.butler-compose-tools):hover:not(:disabled):not([data-state="unavailable"]) { background: var(--surface-2) !important; color: var(--text) !important }
+html[data-theme] #butler .butler-compose-options .butler-pill[aria-pressed="true"],
+html[data-theme] #butler .butler-compose-options .butler-compose-tools[data-state="on"] { background: var(--sel-dim,var(--accent-dim)) !important; color: var(--sel,var(--accent)) !important }
+html[data-theme] #butler .butler-compose-options :is(.butler-pill[data-state="unavailable"],.butler-pill[data-state="managed"],.butler-compose-tools[data-state="unavailable"]) { color: var(--muted) !important; border-style: solid !important }
+html[data-theme] #butler .butler-compose-options .butler-toggle-state { font-weight: 600 }
+html[data-theme] #butler .butler-send-actions { gap: 4px }
+html[data-theme] #butler .butler-attach-button { width: 32px; height: 32px; min-height: 32px; padding: 7px; border-radius: 9px; color: var(--text-2) }
+html[data-theme] #butler .butler-attach-button:hover:not(:disabled) { background: var(--surface-2) }
+html[data-theme] #butler .butler-send { width: 32px; height: 32px; min-height: 32px; padding: 7px; border-radius: 50% }
+html[data-theme] #butler .butler-send .butler-icon { width: 18px; height: 18px }
+html[data-theme] #butler .butler-send:disabled { opacity: 1; background: var(--surface-3); color: var(--muted) }
+html[data-theme] #butler .butler-tool-capability-hint,
+html[data-theme] #butler .butler-attachment-help { margin: 4px 4px 0; font-size: 11.5px; line-height: 1.55; color: var(--muted) }
+html[data-theme] #butler .butler-footnote { margin: 8px 0 0; font-size: 11px }
+@media (max-width:600px) {
+  html[data-theme] #butler .butler-reading { width: calc(100% - 28px); padding-top: 18px }
+  html[data-theme] #butler .butler-bottom { width: calc(100% - 20px); padding-bottom: max(10px,env(safe-area-inset-bottom)) }
+  html[data-theme] #butler .butler-message.user { max-width: 90% }
+  html[data-theme] #butler .butler-compose-actions { flex-wrap: wrap; align-items: flex-end; row-gap: 4px }
+  /* 选项组先在自己内部换行，发送键留在右侧；整行换行只作兜底 */
+  html[data-theme] #butler .butler-compose-options { flex: 1 1 0; min-width: 0; flex-wrap: wrap; row-gap: 4px }
+  html[data-theme] #butler .butler-send-actions { flex: none; gap: 2px; margin-left: auto }
+  html[data-theme] #butler .butler-compose-options :is(.butler-pill,.butler-compose-tools) { height: 36px; min-height: 36px; padding: 0 6px; max-width: 100%; min-width: 0; overflow: hidden }
+  html[data-theme] #butler .butler-compose-options .butler-pill > :is(span:last-child:not(.butler-chevron),.butler-scope-text) { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+  html[data-theme] #butler :is(.butler-attach-button,.butler-send) { width: 40px; height: 40px; min-height: 40px; padding: 10px }
+}
+
+/* 管家 · 检索范围弹层（输入区「查：…」） */
+#butler .butler-scope-text { color: var(--muted) }
+#butler #butlerScopeLabel { color: var(--text-2) }
+#butler .butler-scope-trigger .butler-chevron { flex: none; width: 12px; height: 12px; opacity: .7 }
+#butler #butlerScopeSwitch { width: 272px }
+#butler #butlerScopeSwitch > .butler-scope-hint { margin: 4px 10px 6px; color: var(--muted); font-size: 12px }
+html[data-theme] #butler #butlerScopeSwitch > button { position: relative; display: grid; gap: 2px; padding: 8px 10px 8px 28px; text-align: left }
+#butler #butlerScopeSwitch > button small { color: var(--muted); font-size: 12px }
+#butler #butlerScopeSwitch > button[aria-pressed="true"]::before { content: ""; position: absolute; left: 11px; top: 15px; width: 7px; height: 7px; border-radius: 50%; background: var(--sel,var(--accent)) }
+#butler #butlerReading.is-switching { opacity: .45; transition: opacity .16s ease }

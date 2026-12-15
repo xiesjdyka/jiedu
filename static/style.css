@@ -158,8 +158,8 @@ html[data-theme] .sidebar nav button i { border-color: var(--tick-mid) !importan
 html[data-theme] .sidebar nav button:hover { background: var(--surface-2) !important; color: var(--text) !important }
 html[data-theme] .sidebar nav button:active { transform: scale(.98) }
 html[data-theme] .sidebar nav button.active { color: var(--text) !important; background: var(--surface-2) !important; font-weight: 600 }
-.sidebar nav button.active::before { background: var(--accent) !important; box-shadow: 0 0 10px var(--accent) }
-html[data-theme] .sidebar nav button.active i { background: var(--accent) !important; border-color: var(--accent) !important }
+.sidebar nav button.active::before { background: var(--sel,var(--accent)) !important; box-shadow: 0 0 10px var(--sel,var(--accent)) }
+html[data-theme] .sidebar nav button.active i { background: var(--sel,var(--accent)) !important; border-color: var(--sel,var(--accent)) !important }
 .sidebar footer {
   border-top: 1px solid var(--line-soft);
   display: flex;
@@ -212,7 +212,7 @@ html[data-theme="dark"] .sidebar [data-page].active {
 html[data-theme] .sidebar [data-page]:active { transform: scale(.985) }
 html[data-theme] .sidebar [data-page] > i, .sidebar [data-page].active > i { transform: none !important; rotate: none; animation: none !important }
 html[data-theme] .sidebar [data-page]:hover > i { opacity: .95; transform: translateX(1px) !important }
-html[data-theme] .sidebar [data-page].active > i { opacity: 1; color: var(--accent) }
+html[data-theme] .sidebar [data-page].active > i { opacity: 1; color: var(--sel,var(--accent)) }
 .sidebar [data-page] > i::before, .sidebar [data-page] > i::after { content: none !important }
 .sidebar { z-index: 10; width: var(--sidebar); display: flex; flex-direction: column; position: fixed !important }
 html[data-theme="mist"] .sidebar [data-page]:not(.active):hover {
@@ -1664,7 +1664,6 @@ html[data-theme] .permission-row select,
 }
 
 /* .protection-card */
-.protection-card { max-width: 760px }
 
 /* .legacy-connections */
 .legacy-connections > summary { padding: 13px 15px; cursor: pointer }

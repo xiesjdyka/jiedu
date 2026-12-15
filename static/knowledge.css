@@ -40,7 +40,6 @@ html[data-theme] .reader-head { border-color: var(--line) }
 html[data-theme] .clear-query { color: var(--muted) }
 
 /* .execute */
-.execute:disabled { opacity: .45 }
 .execute kbd { margin-left: 7px; font: 10px var(--mono) }
 .execute { cursor: pointer; transition: all var(--ease); height: 44px; font-size: 15px; padding: 0 20px; font-weight: 600; border-radius: 999px }
 .execute:hover { transform: translateY(-1px) }
@@ -85,8 +84,6 @@ html[data-theme] .empty.studio-empty {
   height: auto !important;
   padding: 56px 32px !important;
   text-align: center;
-  background: transparent !important;
-  border: 0 !important;
 }
 .empty.studio-empty::before, .empty.studio-empty::after { content: none !important; display: none !important }
 
@@ -626,7 +623,6 @@ html[data-theme] .memory-test-tabs button.active { background: var(--surface-2) 
 html[data-theme] .pending-list button { color: var(--text) }
 html[data-theme] .pending-list button:hover, html[data-theme] .pending-list button.active { background: var(--surface-2); border-color: var(--line) }
 html[data-theme] .pending-list .suggestion-tabs button[aria-pressed="true"] { background: var(--surface-2) }
-html[data-theme] .pending-list .suggestion-recovery-actions button.primary { color: var(--text) }
 
 /* .pending-detail */
 .pending-detail { min-width: 0 }
@@ -1448,9 +1444,6 @@ html[data-theme] .execute { border: 1px solid var(--line); border-color: var(--l
 .advanced-protection > summary { padding: 15px 2px; cursor: pointer; font-weight: 600 }
 
 /* .knowledge-object */
-.knowledge-object-toolbar h2 { margin: 5px 0 4px; font-size: 22px }
-.knowledge-object-metrics span, .knowledge-object-metrics small { color: var(--muted) }
-.knowledge-object-metrics strong { font-size: 20px }
 .knowledge-object-filters button { padding: 6px 10px; border-radius: 999px; white-space: nowrap; cursor: pointer }
 .knowledge-object-filters button.active { border-color: var(--line) }
 .knowledge-object-main small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -1469,9 +1462,6 @@ html[data-theme] .execute { border: 1px solid var(--line); border-color: var(--l
 }
 .knowledge-object-hub[data-protection-off="true"] .knowledge-object-select { display: none }
 .knowledge-object-hub[data-protection-off="true"] .knowledge-object-row { grid-template-columns: minmax(0,1fr) auto }
-.knowledge-object-hub[data-protection-off="true"] .knowledge-object-metrics { grid-template-columns: repeat(2,minmax(0,1fr)) }
-html[data-theme] .knowledge-object-metrics > div { background: var(--card) }
-html[data-theme] .knowledge-object-metrics .protected strong, html[data-theme] .knowledge-object-metrics .pending strong { color: var(--text) }
 html[data-theme] .knowledge-object-filters button.active { background: var(--surface-2) }
 html[data-theme] .knowledge-object-select input:checked + span {
   background: var(--accent);
@@ -1727,7 +1717,7 @@ html[data-theme] main :is(#files,#wiki) > .knowledge-view-bar .knowledge-view-sw
 html[data-theme] main :is(#files,#wiki) > .knowledge-view-bar .knowledge-view-switch button[data-knowledge-view][type]:hover { border-color: transparent; background: color-mix(in srgb,var(--text) 5%,transparent); color: var(--text) }
 html[data-theme] main :is(#files,#wiki) > .knowledge-view-bar .knowledge-view-switch button[data-knowledge-view][aria-pressed="true"] {
   border-color: var(--line);
-  background: var(--card);
+  background: var(--tab-on);
   color: var(--text);
   box-shadow: 0 1px 2px rgba(0,0,0,.08);
   cursor: default;
@@ -1753,7 +1743,6 @@ html[data-theme="dark"] main :is(#files,#wiki) > .knowledge-view-bar .knowledge-
 
 /* 知识百科 · .primary */
 #wikiHub .primary, #wikiHub .secondary { padding: 10px 18px; border: 1px solid var(--line-soft) }
-#wikiHub .primary { color: var(--text) }
 
 /* 知识百科 · .secondary */
 #wikiHub .secondary { background: transparent; color: var(--text) }
@@ -1875,25 +1864,14 @@ html[data-theme] #wikiHub .wiki-group-card { background: var(--card) }
 
 /* 整理知识 */
 #memory #wikiGuide { grid-column: 1/-1 }
-#memory #organizationTools > summary, #memory #organizeWikiRecords > summary {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text) !important;
-  padding: 4px 2px;
-}
 #memory #organizationTools details, #memory #organizeWikiRecords details {
   border-radius: 0 !important;
-  background: transparent !important;
   box-shadow: none;
   backdrop-filter: none;
 }
 #memory #organizationTools section,
 #memory #organizationTools [class*="-console"],
 #organizeWikiRecords section {
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
   padding-left: 0 !important;
   padding-right: 0 !important;
 }
@@ -1912,39 +1890,15 @@ html[data-theme] #memory #originalArchiveManager { margin-bottom: 4px !important
 /* #butlerDeleteError */
 #butlerDeleteError:empty,
 #butlerControlNotice:empty,
-#butlerToolCapabilityHint:empty,
-#files .knowledge-object-toolbar .access-kicker {
+#butlerToolCapabilityHint:empty {
   display: none;
 }
 
 /* 知识 · .knowledge-object */
-#files .knowledge-object-toolbar h2 { font-size: 18px; line-height: 1.4; margin: 0 0 3px }
-#files .knowledge-object-toolbar p { font-size: 12px; line-height: 1.5; margin: 0; max-width: 55ch }
 #files .knowledge-object-actions { flex-shrink: 0 }
 #files .knowledge-object-toolbar > div:not(.knowledge-object-actions):not(.knowledge-object-metrics) { display: none }
-#files .knowledge-object-metrics {
-  flex-wrap: wrap;
-  align-items: center;
-  display: flex;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-html[data-theme] #files .knowledge-object-metrics > div {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 7px;
-  min-height: 0;
-  padding: 7px 14px;
-  border: 1px solid var(--card-line);
-  border-radius: 999px;
-  background: var(--card);
-  box-shadow: 0 1px 0 rgba(255,255,255,.5) inset,0 6px 16px -12px rgba(20,30,60,.35);
-  backdrop-filter: blur(16px);
-}
-html[data-theme="dark"] #files .knowledge-object-metrics > div { box-shadow: 0 1px 0 rgba(255,255,255,.05) inset }
+#files .knowledge-object-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; min-height: 36px; padding-left: 4px }
+#files .knowledge-object-metrics > div { display: inline-flex; align-items: baseline; gap: 6px }
 #files .knowledge-object-metrics span { font-size: 12.5px; color: var(--muted) }
 #files .knowledge-object-metrics small { display: none }
 #files .knowledge-object-metrics .pending strong { color: var(--text-2) }
@@ -2395,8 +2349,7 @@ html[data-theme] .knowledge-policy.protected, html[data-theme] .knowledge-policy
 #providerStatus > p:not(#organizationProviderResult),
 #memory #motherDistillation .prompt-workflow-card p:not(#motherDistillationStatus),
 #organizeWikiRecords > p,
-#memory .organize-schedule-option > p,
-#memory .wiki-guide-schedule {
+#memory .organize-schedule-option > p {
   display: none !important;
 }
 
@@ -2434,8 +2387,8 @@ html[data-theme] #archives .arc-icon { width: 36px; height: 36px; padding: 0; di
 html[data-theme="dark"] #archives .arc-chip { box-shadow: 0 1px 0 rgba(255,255,255,.05) inset,0 8px 20px -14px #000 }
 #archives .arc-chip:hover { border-color: var(--line-hot); transform: translateY(-1px) }
 #archives .arc-chip.is-on {
-  border-color: color-mix(in srgb,var(--accent) 55%,transparent);
-  background: color-mix(in srgb,var(--accent) 9%,var(--card));
+  border-color: color-mix(in srgb,var(--sel,var(--accent)) 55%,transparent);
+  background: color-mix(in srgb,var(--sel,var(--accent)) 9%,var(--card));
 }
 html[data-theme] #archives .arc-chip-main {
   display: grid;
@@ -2485,7 +2438,7 @@ html[data-theme] #archives .arc-chip-fix:hover { background: var(--btn-hover,var
 html[data-theme] #archives .arc-chip-fix:active { transform: scale(.95); background: var(--press) }
 #archives .arc-chip { scroll-snap-align: start; -webkit-backdrop-filter: none; backdrop-filter: none }
 html[data-theme] #archives .arc-chip.is-on {
-  box-shadow: 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent),0 8px 20px -14px color-mix(in srgb,var(--accent) 60%,transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb,var(--sel,var(--accent)) 45%,transparent),0 8px 20px -14px color-mix(in srgb,var(--sel,var(--accent)) 60%,transparent);
 }
 #archives .arc-chip.idle .arc-dot { background: var(--muted); opacity: .55; box-shadow: none }
 
@@ -3298,9 +3251,9 @@ html[data-theme="dark"] #memory :is(#wikiGuide,#organizeWikiRecords) .wiki-guide
 /* 整理知识 · .suggestion-toolbar */
 #memory .suggestion-toolbar button:hover { background: var(--surface-2); color: var(--text) }
 #memory .suggestion-toolbar button.active, #memory .suggestion-toolbar button[aria-pressed="true"] {
-  background: var(--accent);
-  border-color: var(--accent) !important;
-  color: var(--on-accent);
+  background: var(--sel-fill,var(--accent));
+  border-color: var(--sel-fill,var(--accent)) !important;
+  color: var(--sel,var(--on-accent));
 }
 
 /* 整理知识 · .suggestion-cards */
@@ -3422,17 +3375,6 @@ html[data-desktop-frame="custom"][data-theme] #search .result-stream > .empty { 
 /* 整理知识 · .memory-hub */
 #memory .memory-hub { display: flex; flex-direction: column; gap: 16px; align-items: stretch }
 #memory #memory .memory-hub > *, #memory .memory-hub > *:not([hidden]) { width: 100%; max-width: none; box-sizing: border-box }
-html[data-theme] :is(#memory,#workspace,#troubleshooting) :is(.memory-hub,.workspace-hub,#troubleshootingHub) > details > summary {
-  cursor: pointer;
-  transition: background-color .18s ease,color .18s ease !important;
-}
-:is(#memory,#workspace,#troubleshooting) :is(.memory-hub,.workspace-hub,#troubleshootingHub) > details > summary:hover::before {
-  opacity: 1 !important;
-  background: var(--accent);
-}
-html[data-theme] :is(#memory,#workspace,#troubleshooting) :is(.memory-hub,.workspace-hub,#troubleshootingHub) > details > summary:active {
-  background: color-mix(in srgb,var(--accent) 9%,transparent) !important;
-}
 
 /* 整理知识 · .suggestion-pagination */
 #memory .suggestion-pagination { font-size: 12px; color: var(--muted) }
@@ -3491,8 +3433,6 @@ html[data-theme] #knowledgeObjectDialog #knowledgeObjectDialogBody > label {
   padding-left: 24px !important;
   padding-right: 24px !important;
 }
-#memory .organize-tools:is(#organizationTools,#organizeWikiRecords) > #continuousTasks { padding: 0 !important }
-html[data-theme] #memory .organize-tools:is(#organizationTools,#organizeWikiRecords) details details > :not(summary) { margin-left: 22px !important }
 html[data-theme] #memory .organize-tools:is(#organizationTools,#organizeWikiRecords) #motherDistillation {
   margin: 0 !important;
   padding: 16px 0 8px !important;
@@ -3502,22 +3442,9 @@ html[data-theme] #memory .organize-tools:is(#organizationTools,#organizeWikiReco
   border-bottom: 0 !important;
   background: transparent !important;
 }
-#memory .organize-tools:is(#organizationTools,#organizeWikiRecords) details details > summary,
-#memory .organize-tools:is(#organizationTools,#organizeWikiRecords) > details > summary {
-  background: transparent !important;
-  box-shadow: none;
-}
-html[data-theme] #memory .organize-tools:is(#organizationTools,#organizeWikiRecords) details > :not(summary) {
-  margin-left: 22px !important;
-  max-width: calc(100% - 22px);
-  box-sizing: border-box;
-}
-#memory .organize-tools:is(#organizationTools,#organizeWikiRecords) details > textarea { width: calc(100% - 22px) !important; resize: vertical }
-#memory .organize-tools:is(#organizationTools,#organizeWikiRecords) details > summary,
-#workspace .workspace-hub:has(#knowledgeBaseStatus) details > summary {
-  min-height: 38px !important;
-}
-#memory .organize-tools:is(#organizationTools,#organizeWikiRecords) details details { margin-top: 0 !important }
+#memory .manual-dropzone > button { align-self: flex-start }
+#memory .manual-dropzone textarea { width: 100% !important; resize: vertical }
+#workspace .workspace-hub:has(#knowledgeBaseStatus) details > summary { min-height: 38px }
 
 /* 整理知识 · .original-archive */
 #memory .original-archive-toolbar > span { margin: 0 !important; flex: 1; min-width: 0; color: var(--muted); font-size: 12.5px }
@@ -3545,10 +3472,6 @@ html[data-theme] #memory .organize-tools:is(#organizationTools,#organizeWikiReco
 /* 整理知识 · .manual-actions */
 #memory .manual-actions > .execute { height: 34px !important; min-height: 34px !important }
 
-/* 整理知识 · .manual-dropzone */
-#memory .manual-dropzone > button { align-self: flex-start }
-#memory .manual-dropzone details > :not(summary) { margin-left: 22px !important }
-
 /* 整理知识 · .prompt-workflow */
 #memory #motherDistillation .prompt-workflow-actions { margin-top: 12px !important; gap: 8px }
 
@@ -3558,15 +3481,7 @@ html[data-theme] #memory .organize-tools:is(#organizationTools,#organizeWikiReco
 /* 整理知识 · .deferred-session */
 #memory .deferred-session-list { margin-top: 0 !important }
 
-/* 整理知识 · .deferred-extraction */
-#memory .deferred-extraction-pool > summary { min-height: 38px }
-
 /* 知识库 · .workspace-hub */
-html[data-theme] #workspace .workspace-hub:has(#knowledgeBaseStatus) details > :not(summary) {
-  margin-left: 22px !important;
-  max-width: calc(100% - 22px);
-  box-sizing: border-box;
-}
 #workspace .workspace-hub:has(#knowledgeBaseStatus) details > p { font-size: 12.5px; color: var(--muted) }
 html[data-theme] #workspace .workspace-hub:has(#knowledgeBaseStatus) details > details:last-child,
 html[data-theme] #workspace .workspace-hub:has(#knowledgeBaseStatus) details > :last-child {
