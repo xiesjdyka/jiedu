@@ -397,6 +397,8 @@ class LocalCompletedCollector:
         self.state_path = self.context.sync / f"{source}-source-adapter.json"
         self.lock = FileLock(str(self.context.sync / f"{source}-source-adapter.lock"))
         self.progress_dir = self.context.sync / f"{source}-visible-progress"
+        self._discovery_diagnostics = []
+        self._excluded_session_ids = set()
 
     def _load(self):
         row = read_object(self.state_path)
@@ -424,7 +426,14 @@ class LocalCompletedCollector:
     def discover(self):
         if self.source == "antigravity":
             from .antigravity_source import discover
-            return discover(self.root)
+            diagnostics = []
+            items = discover(self.root, cache_root=self.context.cache, diagnostics=diagnostics)
+            self._excluded_session_ids = {
+                d["session_id"] for d in diagnostics
+                if d.get("kind") in {"subagent_excluded", "unregistered_db_skipped"} and d.get("session_id")
+            }
+            self._discovery_diagnostics = diagnostics[:50]
+            return items
         database, auxiliary = self._paths()
         if not database.is_file():
             return []
@@ -531,6 +540,7 @@ class LocalCompletedCollector:
                                   "attachment_missing": v.get("attachment_missing", 0),
                                   "last_error": v.get("last_error")} for k, v in rows.items()},
                 "last_sync_at": state["last_sync_at"], "last_error": source_error or state["last_error"],
+                **({"discovery_diagnostics": list(self._discovery_diagnostics)} if self.source == "antigravity" else {}),
                 "history_coverage": "本机当前分支可核实的用户与助手可见消息；正文代码保留，工具及思考排除，正在写入时等候重试。用户图片仅关联可读本地原件。" if self.source == "antigravity" else "仅本机可读且获准的已完成用户/最终答复；思考、工具和系统注入排除。"
                                     + (f"范围内另有 {gaps['in_scope_count']} 个索引会话缺少可读转录，未入档。"
                                        if gaps["in_scope_count"] else "")
@@ -582,21 +592,26 @@ class LocalCompletedCollector:
             return _zcode(db, sid)
         return _kimi(Path(item["path"]))
 
-    def _save_progress(self, sid, turn, source_order, entries):
+    def _save_progress(self, sid, turn, source_order, entries, *, source_offset=None):
         for index, (pid, content, timestamp) in enumerate(entries):
             identity = hashlib.sha256(f"{self.source}:{sid}:{pid}".encode()).hexdigest()
             target = self.progress_dir / (identity + ".json")
             self.progress_dir.mkdir(parents=True, exist_ok=True)
+            offset = (float(source_offset) + index * 0.000001
+                      if source_offset is not None else source_order * 2 + 0.5 + index * 0.000001)
             value = {"source": self.source, "session_id": sid, "turn": turn,
                                   "bubble_id": pid, "role": "assistant_progress", "text": content,
-                                  "source_offset": source_order * 2 + 0.5 + index * 0.000001,
+                                  "source_offset": offset,
                                   "timestamp": _stamp(timestamp)}
             if target.exists() and read_object(target) == value:
                 continue
             write_object(target, value, backup=False)
 
     def _sync_antigravity(self, state):
-        from .antigravity_source import messages, snapshot
+        from .antigravity_source import (
+            _journal_path, _stat_or_none, _validate_wal_header, _wal_path,
+            file_snapshot_token, messages_with_progress,
+        )
         try:
             found = self.discover()
         except (OSError, ValueError, sqlite3.Error):
@@ -606,7 +621,11 @@ class LocalCompletedCollector:
         store = ArchiveStore(self.context, recover=False)
         saved = 0
         allowed = set(state["selected_session_ids"]) if state["policy"] == "selected" else None
-        missing = (allowed if allowed is not None else set(state["sessions"])) - {x["session_id"] for x in found}
+        found_ids = {x["session_id"] for x in found}
+        if allowed is not None:
+            missing = allowed - found_ids
+        else:
+            missing = set(state["sessions"]) - found_ids - self._excluded_session_ids
         failed = bool(missing)
         for item in found:
             sid = item["session_id"]
@@ -617,17 +636,35 @@ class LocalCompletedCollector:
                 path = Path(item["path"])
                 if allowed is not None and state["selected_sources"].get(sid) != str(path):
                     raise ValueError("选定会话路径已变化")
-                st = path.stat()
-                token = [st.st_ino, st.st_size, st.st_mtime_ns]
-                if row.get("snapshot") == token and not row.get("last_error") and not row.get("attachment_missing"):
-                    with snapshot(path):
-                        pass
+                token = file_snapshot_token(path)
+                summary_status = item.get("status")
+                not_fully_idle = item.get("not_fully_idle")
+                if (row.get("snapshot") == token
+                        and row.get("summary_status") == summary_status
+                        and row.get("not_fully_idle") == not_fully_idle
+                        and not row.get("last_error")
+                        and not row.get("attachment_missing")
+                        and not row.get("pending_turns")):
+                    if _stat_or_none(_journal_path(path)) is not None:
+                        raise ValueError("来源正在写入，等待稳定快照")
+                    wal = _wal_path(path)
+                    wstat = _stat_or_none(wal)
+                    if wstat is not None and wstat[1] > 0:
+                        _validate_wal_header(wal)
                     continue
-                visible, pending = messages(item)
+                visible, progress, pending = messages_with_progress(item, cache_root=self.context.cache)
+                for turn_idx, step_idx, pid, content, timestamp in progress:
+                    self._save_progress(sid, turn_idx, step_idx, [(pid, content, timestamp)],
+                                        source_offset=float(step_idx))
                 hashes = dict(row.get("message_hashes", {}))
                 digests = {m.message_id: hashlib.sha256(m.content.encode()).hexdigest() for m in visible}
-                edited = {k for k,v in digests.items() if k in hashes and hashes[k] != v}
-                removed = hashes.keys() - digests.keys()
+                progress_digests = {
+                    pid: hashlib.sha256(content.encode()).hexdigest()
+                    for _, _, pid, content, _ in progress
+                }
+                all_digests = {**progress_digests, **digests}
+                edited = {k for k, v in all_digests.items() if k in hashes and hashes[k] != v}
+                removed = hashes.keys() - all_digests.keys()
                 session_key = row.get("session_key")
                 if visible and not session_key:
                     session_key = store.ensure_session(source_key=self.source, source_session_id=sid,
@@ -642,9 +679,10 @@ class LocalCompletedCollector:
                     refs = result["record"].get("attachments", ())
                     available += sum(not x.get("missing") for x in refs)
                     absent += sum(bool(x.get("missing")) for x in refs)
-                hashes.update((k,v) for k,v in digests.items() if k not in edited)
-                row.update(session_key=session_key, snapshot=token, message_hashes=hashes,
-                           saved_messages=len(hashes), pending_turns=pending,
+                hashes.update((k, v) for k, v in digests.items() if k not in edited)
+                row.update(session_key=session_key, snapshot=token,
+                           summary_status=summary_status, not_fully_idle=not_fully_idle,
+                           message_hashes=hashes, saved_messages=len(hashes), pending_turns=pending,
                            attachment_available=available, attachment_missing=absent, last_error=None)
                 if edited or removed:
                     failed = True

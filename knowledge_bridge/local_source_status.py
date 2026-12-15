@@ -305,6 +305,9 @@ def status():
             'skipped_rows': 0,
             'failed_rows': int(claude_errors or 0),
             'retry_supported': True,
+            'source_kind': cs.get('source_kind'),
+            'source_missing': bool(cs.get('source_missing')),
+            'source_summary': cs.get('source_summary'),
         },
     }
     cursor_state = CursorSourceAdapter(adapter.context).status()

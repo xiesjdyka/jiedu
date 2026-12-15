@@ -199,3 +199,295 @@ class CurrentBlobTests(unittest.TestCase):
         store._raw_db._fetched_records.append(other)
         diagnostics=[];records,bad,_,_=_latest_records(store,diagnostics=diagnostics)
         self.assertEqual([r.value for r in records],['another valid current']);self.assertEqual(bad,1)
+
+
+class ClaudeDiscoveryAndEfficiencyTests(unittest.TestCase):
+    def _make_idb(self, user_data_dir: Path) -> tuple[Path, Path]:
+        idb = user_data_dir / "IndexedDB"
+        ldb = idb / "https_claude.ai_0.indexeddb.leveldb"
+        blob = idb / "https_claude.ai_0.indexeddb.blob"
+        ldb.mkdir(parents=True, exist_ok=True)
+        blob.mkdir(parents=True, exist_ok=True)
+        (ldb / "CURRENT").write_text("MANIFEST-000001\n", encoding="utf-8")
+        (ldb / "MANIFEST-000001").write_bytes(b"synthetic-manifest")
+        (ldb / "000001.log").write_bytes(b"synthetic-leveldb-log")
+        return ldb, blob
+
+    def test_extract_user_data_dir_handles_quotes_spaces_and_separate_arg(self):
+        from knowledge_bridge.claude_source_adapter import _extract_user_data_dir
+
+        self.assertEqual(
+            Path(r"D:\Isolated\Claude Data"),
+            _extract_user_data_dir(r'"C:\Program Files\Claude\Claude.exe" --user-data-dir="D:\Isolated\Claude Data" --type=gpu'),
+        )
+        self.assertEqual(
+            Path(r"D:\Claude-Data"),
+            _extract_user_data_dir(r'Claude.exe --user-data-dir D:\Claude-Data --disable-gpu'),
+        )
+        self.assertIsNone(_extract_user_data_dir(r'Claude.exe --type=renderer'))
+
+    def test_hub_version_allows_2x_minor_and_rejects_other_majors(self):
+        from knowledge_bridge.claude_source_adapter import _HUB_VERSION_RE
+
+        for ok in ("2.2.hub", "2.3.hub", "2.15.hub"):
+            self.assertIsNotNone(_HUB_VERSION_RE.fullmatch(ok), ok)
+        for bad in ("1.9.hub", "3.0.hub", "2.x.hub", "2.2.other", "2.٢.hub", ""):
+            self.assertIsNone(_HUB_VERSION_RE.fullmatch(bad), bad)
+
+    def test_running_process_discovery_self_heals_dead_store_and_persists_offline_fallback(self):
+        import os
+        from knowledge_bridge import claude_source_adapter
+        from knowledge_bridge.durable_state import write_object
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ctx = initialize_workspace(root / "vault")
+            empty_local = root / "empty_local"
+            empty_roaming = root / "empty_roaming"
+            isolated_dir = root / "secret_isolated_claude_dir"
+            self._make_idb(isolated_dir)
+            sid = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+            tree = {"conversationUuid": sid, "messages": [row("u1", "human", "hello")]}
+
+            # Seed stale legacy state pointing at dead "store" profile.
+            state_path = ctx.sync / "claude-source-adapter.json"
+            write_object(state_path, {
+                "policy": "all", "profile_id": "store", "resume_policy": "all",
+                "selected_session_ids": [], "sessions": {},
+            })
+
+            env = {"LOCALAPPDATA": str(empty_local), "APPDATA": str(empty_roaming), "JIEDU_CLAUDE_USER_DATA_DIR": ""}
+            with patch.dict(os.environ, env), \
+                 patch.object(claude_source_adapter, "_running_claude_user_data_dirs", return_value=(isolated_dir,)), \
+                 patch.object(claude_source_adapter, "_read_current_trees", return_value=({sid: tree}, 0, True)):
+                adapter = ClaudeSourceAdapter(ctx)
+                st = adapter.status()
+                self.assertEqual("discovered", st["selected_profile"])
+                self.assertEqual("running_process", st["source_kind"])
+                self.assertFalse(st["source_ambiguous"])
+                self.assertFalse(st["source_missing"])
+                self.assertNotIn("secret_isolated_claude_dir", json.dumps(st, ensure_ascii=False))
+                res = adapter.sync()
+                self.assertEqual(1, res["saved_this_sync"])
+                self.assertIsNone(res["last_error"])
+                # Same long-lived adapter instance must short-circuit after healed profile_id is persisted.
+                res_again = adapter.sync()
+                self.assertTrue(res_again.get("cache_unchanged"))
+
+            # After Claude exits, offline fallback keeps the SAME stable profile_id="discovered"
+            # (so source_control.resume_existing never rejects it) while source_kind reports saved_discovered.
+            with patch.dict(os.environ, env), \
+                 patch.object(claude_source_adapter, "_running_claude_user_data_dirs", return_value=()), \
+                 patch.object(claude_source_adapter, "_read_current_trees", return_value=({sid: tree}, 0, True)):
+                offline = ClaudeSourceAdapter(ctx)
+                st_off = offline.status()
+                self.assertEqual("discovered", st_off["selected_profile"])
+                self.assertEqual("saved_discovered", st_off["source_kind"])
+                self.assertFalse(st_off["source_missing"])
+                self.assertNotIn("secret_isolated_claude_dir", json.dumps(st_off, ensure_ascii=False))
+                # Pause then verify source_control.resume_preview / resume_existing accepts stable profile_id.
+                from knowledge_bridge.source_control import resume_existing, resume_preview
+                offline.configure("paused", owner_confirmed=True)
+                preview = resume_preview("claude", ctx)
+                self.assertTrue(preview.get("scope_preserved"), preview)
+                self.assertTrue(preview.get("cursor_preserved"), preview)
+                resumed = resume_existing("claude", ctx, expected=preview)
+                self.assertTrue(resumed.get("enabled") or resumed.get("policy") == "all", resumed)
+
+    def test_manual_env_override_and_source_missing_error_distinction(self):
+        import os
+        from knowledge_bridge import claude_source_adapter
+        from knowledge_bridge.durable_state import write_object
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ctx = initialize_workspace(root / "vault")
+            empty_local = root / "empty_local"
+            empty_roaming = root / "empty_roaming"
+            write_object(ctx.sync / "claude-source-adapter.json", {
+                "policy": "all", "profile_id": "desktop", "resume_policy": "all",
+                "selected_session_ids": [], "sessions": {},
+            })
+
+            env_missing = {"LOCALAPPDATA": str(empty_local), "APPDATA": str(empty_roaming), "JIEDU_CLAUDE_USER_DATA_DIR": ""}
+            with patch.dict(os.environ, env_missing), \
+                 patch.object(claude_source_adapter, "_running_claude_user_data_dirs", return_value=()):
+                missing_adapter = ClaudeSourceAdapter(ctx)
+                res = missing_adapter.sync()
+                self.assertTrue(res["source_missing"])
+                self.assertIn("未找到可用", res["last_error"] or "")
+                self.assertNotIn("不可读记录", res["last_error"] or "")
+
+            manual_dir = root / "manual_claude_dir"
+            self._make_idb(manual_dir)
+            sid = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+            tree = {"conversationUuid": sid, "messages": [row("u1", "human", "manual hi")]}
+            env_manual = {**env_missing, "JIEDU_CLAUDE_USER_DATA_DIR": str(manual_dir)}
+            with patch.dict(os.environ, env_manual), \
+                 patch.object(claude_source_adapter, "_running_claude_user_data_dirs", return_value=()), \
+                 patch.object(claude_source_adapter, "_read_current_trees", return_value=({sid: tree}, 0, True)):
+                manual_adapter = ClaudeSourceAdapter(ctx)
+                self.assertEqual("manual_env", manual_adapter.status()["source_kind"])
+                res2 = manual_adapter.sync()
+                self.assertEqual(1, res2["saved_this_sync"])
+                self.assertIsNone(res2["last_error"])
+
+    def test_cache_signature_short_circuits_and_repeat_sync_avoids_redundant_materialize(self):
+        from knowledge_bridge import claude_source_adapter, doubao_indexeddb_source
+        from knowledge_bridge.archive_store import ArchiveStore
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ctx = initialize_workspace(root / "vault")
+            ldb, blob = self._make_idb(root / "claude_data")
+            sid = "11111111-2222-3333-4444-555555555555"
+            tree = {"conversationUuid": sid, "messages": [
+                row("u1", "human", "first question"),
+                row("a1", "assistant", "first answer"),
+            ]}
+            with patch.object(claude_source_adapter, "_read_current_trees", return_value=({sid: tree}, 0, True)), \
+                 patch.object(doubao_indexeddb_source, "consistent_snapshot", wraps=doubao_indexeddb_source.consistent_snapshot) as spy_snap, \
+                 patch.object(ArchiveStore, "materialize_session", wraps=ArchiveStore.materialize_session, autospec=True) as spy_mat:
+                adapter = ClaudeSourceAdapter(ctx, leveldb=ldb, blob=blob)
+                adapter.configure("all", owner_confirmed=True)
+                spy_snap.reset_mock()
+                spy_mat.reset_mock()
+
+                first = adapter.sync()
+                self.assertEqual(2, first["saved_this_sync"])
+                self.assertEqual(1, spy_snap.call_count)
+                # Batch of 2 new messages materializes once per session, not per message.
+                self.assertEqual(1, spy_mat.call_count)
+
+                # Unchanged IndexedDB directory must short-circuit with 0 snapshot copies and 0 materializations.
+                second = adapter.sync()
+                self.assertEqual(0, second["saved_this_sync"])
+                self.assertTrue(second.get("cache_unchanged"))
+                self.assertEqual(1, spy_snap.call_count)
+                self.assertEqual(1, spy_mat.call_count)
+
+                # Mutating a file in leveldb triggers a re-read, yet identical already-archived messages
+                # must NOT trigger redundant materialize_session calls.
+                (ldb / "000002.log").write_bytes(b"new-log-no-new-messages")
+                third = adapter.sync()
+                self.assertEqual(0, third["saved_this_sync"])
+                self.assertEqual(2, spy_snap.call_count)
+                self.assertEqual(1, spy_mat.call_count)
+
+                # Changing body of existing message_id still raises archive_message_conflict (never swallowed).
+                tree["messages"][0] = row("u1", "human", "tampered question")
+                (ldb / "000003.log").write_bytes(b"new-log-with-conflict")
+                fourth = adapter.sync()
+                self.assertEqual(0, fourth["saved_this_sync"])
+                issues = fourth["sessions"][sid]["message_issues"]
+                self.assertTrue(any(i["reason"] == "archive_message_conflict" and i["message_id"] == "u1" for i in issues))
+
+    def test_running_process_matching_desktop_physical_path_is_deduplicated_without_ambiguity(self):
+        import os
+        from knowledge_bridge import claude_source_adapter
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ctx = initialize_workspace(root / "vault")
+            local = root / "local"
+            roaming = root / "roaming"
+            desktop_data = roaming / "Claude"
+            self._make_idb(desktop_data)
+            env = {"LOCALAPPDATA": str(local), "APPDATA": str(roaming), "JIEDU_CLAUDE_USER_DATA_DIR": ""}
+            with patch.dict(os.environ, env), \
+                 patch.object(claude_source_adapter, "_running_claude_user_data_dirs", return_value=(desktop_data,)):
+                adapter = ClaudeSourceAdapter(ctx)
+                st = adapter.status()
+                self.assertFalse(st["source_ambiguous"])
+                self.assertEqual("desktop", st["selected_profile"])
+                self.assertEqual(1, len(st["available_profiles"]))
+
+    def test_short_circuit_refreshes_stale_heartbeat_and_physical_path_change_invalidates_signature(self):
+        import os
+        import shutil
+        from datetime import datetime, timedelta, timezone
+        from knowledge_bridge import claude_source_adapter, doubao_indexeddb_source
+        from knowledge_bridge.durable_state import read_object, write_object
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ctx = initialize_workspace(root / "vault")
+            empty_local = root / "empty_local"
+            empty_roaming = root / "empty_roaming"
+            dir_a = root / "claude_copy_a"
+            dir_b = root / "claude_copy_b"
+            self._make_idb(dir_a)
+            # Copy dir_a -> dir_b preserving exact file metadata/mtime_ns via copytree(copy_function=copy2).
+            shutil.copytree(dir_a, dir_b, copy_function=shutil.copy2)
+
+            sid_a = "22222222-2222-2222-2222-222222222222"
+            sid_b = "33333333-3333-3333-3333-333333333333"
+            tree_a = {"conversationUuid": sid_a, "messages": [row("u-a", "human", "from dir a")]}
+            tree_b = {"conversationUuid": sid_b, "messages": [row("u-b", "human", "from dir b")]}
+
+            env_a = {"LOCALAPPDATA": str(empty_local), "APPDATA": str(empty_roaming),
+                     "JIEDU_CLAUDE_USER_DATA_DIR": str(dir_a)}
+            with patch.dict(os.environ, env_a), \
+                 patch.object(claude_source_adapter, "_running_claude_user_data_dirs", return_value=()), \
+                 patch.object(claude_source_adapter, "_read_current_trees", return_value=({sid_a: tree_a}, 0, True)), \
+                 patch.object(doubao_indexeddb_source, "consistent_snapshot", wraps=doubao_indexeddb_source.consistent_snapshot) as spy_snap:
+                adapter_a = ClaudeSourceAdapter(ctx)
+                adapter_a.configure("all", owner_confirmed=True)
+                spy_snap.reset_mock()
+                first = adapter_a.sync()
+                self.assertEqual(1, first["saved_this_sync"])
+                self.assertEqual(1, spy_snap.call_count)
+
+                # Backdate last_sync_at beyond 30s heartbeat threshold: short-circuit must still do 0 snapshots
+                # YET refresh last_sync_at so local_source_status does not flip stale after 120s.
+                stale_ts = (datetime.now(timezone.utc) - timedelta(seconds=95)).isoformat()
+                st_obj = read_object(adapter_a.state_path)
+                st_obj["last_sync_at"] = stale_ts
+                write_object(adapter_a.state_path, st_obj)
+
+                hb = adapter_a.sync()
+                self.assertTrue(hb.get("cache_unchanged"))
+                self.assertEqual(1, spy_snap.call_count)
+                self.assertNotEqual(stale_ts, hb["last_sync_at"])
+                refreshed_dt = datetime.fromisoformat(hb["last_sync_at"].replace("Z", "+00:00"))
+                self.assertLess((datetime.now(timezone.utc) - refreshed_dt).total_seconds(), 15)
+
+            # Switch JIEDU_CLAUDE_USER_DATA_DIR (same profile_id="manual_env") to mtime-preserved clone dir_b:
+            # cache_signature includes physical path so it MUST NOT falsely short-circuit!
+            env_b = {**env_a, "JIEDU_CLAUDE_USER_DATA_DIR": str(dir_b)}
+            with patch.dict(os.environ, env_b), \
+                 patch.object(claude_source_adapter, "_running_claude_user_data_dirs", return_value=()), \
+                 patch.object(claude_source_adapter, "_read_current_trees", return_value=({sid_b: tree_b}, 0, True)), \
+                 patch.object(doubao_indexeddb_source, "consistent_snapshot", wraps=doubao_indexeddb_source.consistent_snapshot) as spy_snap_b:
+                adapter_b = ClaudeSourceAdapter(ctx)
+                res_b = adapter_b.sync()
+                self.assertFalse(res_b.get("cache_unchanged"))
+                self.assertEqual(1, res_b["saved_this_sync"])
+                self.assertEqual(1, spy_snap_b.call_count)
+
+    def test_configure_custom_user_data_dir_applies_before_discover(self):
+        import os
+        from knowledge_bridge import claude_source_adapter
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ctx = initialize_workspace(root / "vault")
+            empty_local = root / "empty_local"
+            empty_roaming = root / "empty_roaming"
+            custom_dir = root / "custom_claude"
+            self._make_idb(custom_dir)
+            sid = "44444444-4444-4444-4444-444444444444"
+            tree = {"conversationUuid": sid, "messages": [row("u-c", "human", "custom hi")]}
+
+            env = {"LOCALAPPDATA": str(empty_local), "APPDATA": str(empty_roaming), "JIEDU_CLAUDE_USER_DATA_DIR": ""}
+            with patch.dict(os.environ, env), \
+                 patch.object(claude_source_adapter, "_running_claude_user_data_dirs", return_value=()), \
+                 patch.object(claude_source_adapter, "_read_current_trees", return_value=({sid: tree}, 0, True)):
+                # Adapter starts with NO detected source; passing custom_user_data_dir to configure()
+                # must bind and validate the new directory BEFORE discover().
+                adapter = ClaudeSourceAdapter(ctx)
+                self.assertTrue(adapter.status()["source_missing"])
+                configured = adapter.configure("all", owner_confirmed=True, custom_user_data_dir=custom_dir)
+                self.assertTrue(configured["enabled"])
+                self.assertEqual("manual_custom", configured["source_kind"])
+                self.assertFalse(configured["source_missing"])

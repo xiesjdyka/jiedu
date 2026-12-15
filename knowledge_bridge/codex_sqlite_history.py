@@ -146,11 +146,12 @@ def duplicate_id(rows, message, *, other_adapter=None):
         if exact.get('role') == message.role and exact.get('content_sha256') == hashlib.sha256(message.content.encode()).hexdigest():
             return exact['message_id']
         return None
-    # A body/time pair alone can be two genuine identical utterances.  A
-    # projected assistant turn supplies additional structural identity; user
-    # messages without a common item ID remain separate and reviewable.
+    # A body/time pair alone can be two genuine identical utterances. Only when
+    # both sources carry the exact same structural turn_id anchor (e.g. Codex
+    # turn_context / task_started turn_id + SQLite turn.id) may a user or
+    # assistant message pair 1-to-1 across sources via _claim().
     turn_id = (message.provenance or {}).get('source_turn_id')
-    if message.role != 'assistant' or not turn_id:
+    if message.role not in {'user', 'assistant'} or not turn_id:
         return None
     digest = hashlib.sha256(message.content.encode()).hexdigest()
     stamp = _timestamp_ms(message.timestamp)
@@ -238,14 +239,21 @@ def _normalize(adapter, row):
     source_id = str(item.get('id') or row['item_id'])
     if source_id != str(row['item_id']):
         return None, 'item_id_mismatch'
+    assistant_phase = item.get('phase') if role == 'assistant' else None
+    is_commentary = role == 'assistant' and assistant_phase == 'commentary'
+    provenance = {
+        'adapter': 'codex_sqlite_readonly', 'source_session_id': str(row['thread_id']),
+        'source_item_id': source_id, 'source_turn_id': str(row['turn_id']),
+        'sqlite_rowid': int(row['rowid']), 'knowledge_eligible': not is_commentary,
+        'assistant_phase': assistant_phase,
+        'unknown_content_types': unknown if role == 'user' and unknown else [],
+    }
+    if is_commentary:
+        provenance['commentary_demoted'] = True
     message = NormalizedMessage(
         message_id=source_id, role=role, content=text,
         timestamp=_timestamp(row['created_at_ms']), attachments=tuple(attachments),
-        provenance={'adapter': 'codex_sqlite_readonly', 'source_session_id': str(row['thread_id']),
-                    'source_item_id': source_id, 'source_turn_id': str(row['turn_id']),
-                    'sqlite_rowid': int(row['rowid']), 'knowledge_eligible': True,
-                    'assistant_phase': item.get('phase') if role == 'assistant' else None,
-                    'unknown_content_types': unknown if role == 'user' and unknown else []},
+        provenance=provenance,
         sync_position={'source': 'sqlite', 'rowid': int(row['rowid']),
                        'rollout_ordinal': int(row['rollout_ordinal'])},
     )

@@ -223,5 +223,128 @@ class CodexHistoryTests(unittest.TestCase):
         self.assertEqual('completed_with_issues', history['status'])
         self.assertEqual(0, history['completed_fragments'])
 
+    def test_missing_delivery_and_reviewed_unresolved_stop_60s_spin_and_unblock_history(self):
+        from knowledge_bridge.attachment_reference_review import apply_review
+        from knowledge_bridge.attachment_repair import canonical
+
+        # 1. Missing delivery: link must become terminal after initial capture (no 60s spin, history completed).
+        missing_report = self.base / 'never_created_report.pdf'
+        self._source('deliv', [_message('m01', 'assistant', f'[报告](<{missing_report}>)', phase='final_answer')])
+        adapter = self._adapter(); self.enable(adapter)
+        adapter.sync()
+        st = adapter.status()
+        self.assertEqual('completed', st['history']['status'])
+        self.assertEqual(0, st['missing_attachment_count'])
+        self.assertEqual(1, st['terminal_missing_attachment_count'])
+        self.assertEqual(1, st['caught_up_session_count'])
+        self.assertEqual('complete', st['current_cursors']['deliv']['attachment_status'])
+        self.assertEqual(0, st['current_cursors']['deliv'].get('retry_after', 0))
+        # Raw audit ledger still preserves missing=True for owner inspection.
+        session = next(iter(adapter.store._registry()['sessions'].values()))
+        att_rows = adapter.store.attachment_status(session['session_key'])
+        self.assertEqual(1, len(att_rows))
+        self.assertTrue(att_rows[0]['missing'])
+        self.assertTrue(str(att_rows[0]['source_reference']).startswith('delivery:'))
+        # Subsequent sync ticks must not re-run _sync_one (zero 60s spin).
+        with mock.patch.object(adapter, '_sync_one', wraps=adapter._sync_one) as spy_sync:
+            adapter.sync()
+            self.assertEqual(0, spy_sync.call_count)
+
+        # 2. Missing uploaded locator: initially blocks history, then unblocks cleanly once reviewed unresolved.
+        self._source('upload', [_message('m01', 'user', '请看附件', attachments=[{'type': 'input_file', 'path': 'gone.txt'}])])
+        adapter.sync()
+        st2 = adapter.status()
+        self.assertEqual(1, st2['missing_attachment_count'])
+        self.assertEqual('missing', st2['current_cursors']['upload']['attachment_status'])
+        upload_session = next(
+            item for item in adapter.store._registry()['sessions'].values()
+            if item['source_session_id'] == 'upload'
+        )
+        upload_att = adapter.store.attachment_status(upload_session['session_key'])[0]
+        upload_msg = adapter.store._message_rows(
+            self.workspace.raw_message_store / (upload_session['session_key'] + '.jsonl')
+        )[0]
+        apply_review(
+            self.workspace,
+            [{
+                'session_key': upload_session['session_key'],
+                'source_session_id': 'upload',
+                'message_id': upload_att['source_message_id'],
+                'source_reference': upload_att['source_reference'],
+                'message_canonical_sha256': canonical(upload_msg),
+                'decision': 'unresolved',
+                'reason': '原件已删除',
+            }],
+            apply=True,
+        )
+        with mock.patch.object(adapter, '_sync_one', wraps=adapter._sync_one) as spy_sync2:
+            adapter.sync()
+            self.assertEqual(0, spy_sync2.call_count)
+        st3 = adapter.status()
+        self.assertEqual('completed', st3['history']['status'])
+        self.assertEqual(0, st3['missing_attachment_count'])
+        self.assertEqual(2, st3['caught_up_session_count'])
+        self.assertEqual('complete', st3['current_cursors']['upload']['attachment_status'])
+        # Audit ledger still preserves the missing reference record.
+        self.assertTrue(adapter.store.attachment_status(upload_session['session_key'])[0]['missing'])
+
+    def test_frozen_history_batch_unresolved_migrates_all_fragments_and_updates_status_summary(self):
+        from knowledge_bridge.attachment_reference_review import apply_review
+        from knowledge_bridge.attachment_repair import canonical
+        from knowledge_bridge.codex_source_adapter import status_issues, status_summary
+
+        # Create a session BEFORE enable() so it is frozen inside history_batch (both history and ::live fragments exist).
+        self._source('frozen-u', [_message('m01', 'user', '请看缺失原件', attachments=[{'type': 'input_file', 'path': 'vanished.bin'}])])
+        adapter = self._adapter(); self.enable(adapter)
+        adapter.sync()
+        st_before = status_summary(self.workspace)
+        self.assertEqual('completed_with_issues', st_before['history']['status'])
+        self.assertEqual(1, st_before['missing_attachment_count'])
+        self.assertEqual(0, st_before['terminal_missing_attachment_count'])
+        self.assertEqual(1, st_before['current_cursors']['frozen-u']['missing_attachment_count'])
+
+        session = next(iter(adapter.store._registry()['sessions'].values()))
+        att = adapter.store.attachment_status(session['session_key'])[0]
+        msg = adapter.store._message_rows(self.workspace.raw_message_store / (session['session_key'] + '.jsonl'))[0]
+        apply_review(
+            self.workspace,
+            [{
+                'session_key': session['session_key'],
+                'source_session_id': 'frozen-u',
+                'message_id': att['source_message_id'],
+                'source_reference': att['source_reference'],
+                'message_canonical_sha256': canonical(msg),
+                'decision': 'unresolved',
+                'reason': '原件永久丢失',
+            }],
+            apply=True,
+        )
+
+        # Immediately after apply_review (even BEFORE next background sync()), status_summary(context)
+        # must already pass context to history_summary, report completed, and reflect terminal count = 1.
+        st_immediate = status_summary(self.workspace)
+        self.assertEqual('completed', st_immediate['history']['status'])
+        self.assertEqual(0, st_immediate['missing_attachment_count'])
+        self.assertEqual(1, st_immediate['terminal_missing_attachment_count'])
+        self.assertEqual(0, st_immediate['current_cursors']['frozen-u']['missing_attachment_count'])
+        self.assertEqual(1, st_immediate['current_cursors']['frozen-u']['terminal_missing_attachment_count'])
+        self.assertEqual(0, status_issues(self.workspace)['total'])
+
+        # On next sync(), ALL fragment cursors (both history and ::live) migrate without running _sync_one,
+        # and aggregate() must NEVER resurrect old missing_attachments from the history fragment.
+        with mock.patch.object(adapter, '_sync_one', wraps=adapter._sync_one) as spy_sync:
+            adapter.sync()
+            self.assertEqual(0, spy_sync.call_count)
+        persisted = adapter._state()['sessions']['frozen-u']
+        self.assertEqual([], persisted.get('missing_attachments'))
+        self.assertEqual(1, len(persisted.get('terminal_missing_attachments', [])))
+        for frag in persisted.get('fragments', {}).values():
+            self.assertEqual([], frag.get('missing_attachments'))
+        st_after = status_summary(self.workspace)
+        self.assertEqual('completed', st_after['history']['status'])
+        self.assertEqual(0, st_after['missing_attachment_count'])
+        self.assertEqual(1, st_after['terminal_missing_attachment_count'])
+        self.assertEqual(1, adapter.status()['caught_up_session_count'])
+
 
 if __name__ == '__main__': unittest.main()

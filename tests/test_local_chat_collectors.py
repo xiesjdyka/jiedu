@@ -290,7 +290,8 @@ class LocalChatCollectorsTests(unittest.TestCase):
             path.mkdir(parents=True)
             (path / "CURRENT").write_text("MANIFEST-1\n")
         before = self._workspace_files()
-        with mock.patch.dict(os.environ, {"LOCALAPPDATA":str(local),"APPDATA":str(roaming)}):
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local), "APPDATA": str(roaming), "JIEDU_CLAUDE_USER_DATA_DIR": ""}), \
+             mock.patch("knowledge_bridge.claude_source_adapter._running_claude_user_data_dirs", return_value=()):
             ambiguous = ClaudeSourceAdapter(self.workspace)
             self.assertTrue(ambiguous.status()["source_ambiguous"])
             with self.assertRaisesRegex(ValueError, "多个"):

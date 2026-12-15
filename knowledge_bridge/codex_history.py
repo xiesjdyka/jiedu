@@ -62,9 +62,39 @@ def check_boundary(source,item):
         handle.seek(target-item['tail_bytes']);tail=handle.read(item['tail_bytes'])
     if hashlib.sha256(tail).hexdigest()!=item['tail_sha256']:raise ValueError('历史冻结边界内容已变化，需要核对原档')
 
-def history_summary(state, format_review=None):
+def _migrate_cursor_missing(cursor, reviews=None, *, fallback_session_key=None):
+    from .codex_source_adapter import CodexSourceAdapter
+    if not isinstance(cursor, dict):
+        return []
+    session_key = cursor.get('session_key') or fallback_session_key
+    retryable, newly_terminal = CodexSourceAdapter._split_missing_entries(
+        cursor.get('missing_attachments', []), reviews=reviews, session_key=session_key,
+    )
+    cursor['missing_attachments'] = retryable
+    merged_terminal = CodexSourceAdapter._merge_terminal_entries(
+        cursor.get('terminal_missing_attachments', []), newly_terminal,
+    )
+    if merged_terminal or 'terminal_missing_attachments' in cursor:
+        cursor['terminal_missing_attachments'] = merged_terminal
+    return retryable
+
+
+def _retryable_missing_for_row(row, reviews=None, *, fallback_session_key=None):
+    from .codex_source_adapter import CodexSourceAdapter
+    return CodexSourceAdapter._retryable_missing_entries(
+        (row or {}).get('missing_attachments', []),
+        reviews=reviews, session_key=(row or {}).get('session_key') or fallback_session_key,
+    )
+
+
+def history_summary(state, format_review=None, *, context=None):
     batch=state.get('history_batch')
     if not batch:return {'status':'not_started','session_count':0,'fragment_count':0,'completed_fragments':0,'archived_messages':0,'total_bytes':0,'processed_bytes':0}
+    reviews = None
+    if context is not None:
+        from .attachment_reference_review import read_reviews
+        reviews = read_reviews(context)
+    from .codex_source_adapter import CodexSourceAdapter
     verified=set((format_review or {}).get('verified_session_ids', []))
     items=[dict(i, status='complete') if i.get('status')=='needs_review' and i['session_id'] in verified else i
            for i in batch['items'].values()]
@@ -72,21 +102,49 @@ def history_summary(state, format_review=None):
     completed_sessions=sum(all(i.get('status')=='complete' for i in items if i['session_id']==sid) for sid in {i['session_id'] for i in items})
     pending=counts['pending']+counts['reading'];issues=counts['needs_review']+counts['failed']+counts['source_missing']+counts['excluded']
     session_ids = {i['session_id'] for i in items}
-    missing_attachments = sum(len(state['sessions'].get(sid, {}).get('missing_attachments', [])) for sid in session_ids)
+    missing_attachments = 0
+    terminal_missing_attachments = 0
+    for sid in session_ids:
+        row = state['sessions'].get(sid, {})
+        retryable, newly_terminal = CodexSourceAdapter._split_missing_entries(
+            row.get('missing_attachments', []), reviews=reviews, session_key=row.get('session_key'),
+        )
+        merged_terminal = CodexSourceAdapter._merge_terminal_entries(
+            row.get('terminal_missing_attachments', []), newly_terminal,
+        )
+        missing_attachments += len(retryable)
+        terminal_missing_attachments += len(merged_terminal)
     failed_attachments = sum(state['sessions'].get(sid, {}).get('attachment_failed_count', 0) for sid in session_ids)
     issues += missing_attachments + failed_attachments
     if state.get('resume_policy') == 'all' or state.get('archive_policy') == 'all':
         issues += len(state.get('discovery_issues', []))
-    return {'batch_id':batch['batch_id'],'created_at':batch['created_at'],'status':'paused' if state['archive_policy']=='paused' else 'importing' if pending else 'completed_with_issues' if issues else 'completed','session_count':len({i['session_id'] for i in items}),'fragment_count':len(items),'completed_sessions':completed_sessions,'completed_fragments':counts['complete'],'counts':counts,'archived_messages':sum(i.get('archived_messages',0) for i in items),'total_bytes':sum(i.get('target_offset') if i.get('target_offset') is not None else i['captured_size'] for i in items),'processed_bytes':sum(min(i.get('confirmed_offset',0),i.get('target_offset') or i['captured_size']) for i in items),'deferred_partial_bytes':sum(i.get('deferred_partial_bytes',0) for i in items),'scope':'本批固定源分片与字节水位；不包含之后新增内容','items':[{'session_id':i['session_id'],'source_file':i['source_file'],'status':i['status'],'error':i.get('error')} for i in items]}
+    return {'batch_id':batch['batch_id'],'created_at':batch['created_at'],'status':'paused' if state['archive_policy']=='paused' else 'importing' if pending else 'completed_with_issues' if issues else 'completed','session_count':len({i['session_id'] for i in items}),'fragment_count':len(items),'completed_sessions':completed_sessions,'completed_fragments':counts['complete'],'counts':counts,'archived_messages':sum(i.get('archived_messages',0) for i in items),'total_bytes':sum(i.get('target_offset') if i.get('target_offset') is not None else i['captured_size'] for i in items),'processed_bytes':sum(min(i.get('confirmed_offset',0),i.get('target_offset') or i['captured_size']) for i in items),'deferred_partial_bytes':sum(i.get('deferred_partial_bytes',0) for i in items),'terminal_missing_attachment_count':terminal_missing_attachments,'scope':'本批固定源分片与字节水位；不包含之后新增内容','items':[{'session_id':i['session_id'],'source_file':i['source_file'],'status':i['status'],'error':i.get('error')} for i in items]}
 
-def aggregate(state,discovered):
+def aggregate(state,discovered,*,context=None):
+    from .codex_source_adapter import CodexSourceAdapter
+    reviews = None
+    if context is not None:
+        from .attachment_reference_review import read_reviews
+        reviews = read_reviews(context)
     for sid,row in state['sessions'].items():
         active = {key(s) for s in fragments(discovered[sid])} if sid in discovered else set()
         streams=[c for token,c in row.get('fragments',{}).items() if token.split('::')[0] in active]
         if not streams:continue
+        session_key = row.get('session_key') or next((c.get('session_key') for c in streams if c.get('session_key')), None)
+        _migrate_cursor_missing(row, reviews, fallback_session_key=session_key)
+        all_terminal = list(row.get('terminal_missing_attachments', []))
+        for stream in streams:
+            _migrate_cursor_missing(stream, reviews, fallback_session_key=session_key)
+            all_terminal = CodexSourceAdapter._merge_terminal_entries(
+                all_terminal, stream.get('terminal_missing_attachments', []),
+            )
         latest=max(streams,key=lambda c:c.get('last_attempt',0))
         row.pop('large_record', None)
         row.update({k:v for k,v in latest.items() if k not in ('fragments','last_attempt')})
+        if session_key and not row.get('session_key'):
+            row['session_key'] = session_key
+        if all_terminal or 'terminal_missing_attachments' in row:
+            row['terminal_missing_attachments'] = all_terminal
         # Message and attachment counts are shared ArchiveStore totals, not sums per source file.
         row['archived_message_count']=max(c.get('archived_message_count',0) for c in streams)
         failures = [c for c in streams if c.get('current_status') == 'failed']
@@ -98,16 +156,21 @@ def aggregate(state,discovered):
         row['fragment_count']=len(fragments(discovered[sid])) if sid in discovered else len(row['fragments'])
         row['body_status']='failed' if row['current_status']=='failed' and row.get('failure_stage')!='attachments' else 'needs_review' if row['current_status']=='needs_review' else 'reading' if row['current_status'] in ('failed','reading','partial_line_pending','processing') else 'complete'
         row['attachment_failed_count']=max(c.get('attachment_failed_count',0) for c in streams)
-        row['attachment_status']='failed' if row['attachment_failed_count'] else 'missing' if row.get('missing_attachments') else 'complete'
+        retryable = _retryable_missing_for_row(row, reviews, fallback_session_key=session_key)
+        row['missing_attachments'] = retryable
+        row['attachment_status']='failed' if row['attachment_failed_count'] else 'missing' if retryable else 'complete'
 
 
 def is_caught_up(adapter, source, row):
     if source is None or row.get('body_status') != 'complete' or row.get('attachment_status') != 'complete':
         return False
+    from .attachment_reference_review import read_reviews
+    reviews = read_reviews(adapter.context)
+    session_key = row.get('session_key')
     for fragment in fragments(source):
         streams = row.get('fragments', {})
         cursor = streams.get(key(fragment) + '::live') or streams.get(key(fragment), {})
-        if adapter._needs_sync(fragment, cursor):
+        if adapter._needs_sync(fragment, cursor, reviews=reviews, session_key=session_key):
             return False
     return True
 
@@ -150,15 +213,23 @@ def sync(adapter, manual=False, batch_size=None):
         history, live, known = [], [], set()
         scheduler = state['scheduler']
         now = time.time()
+        from .attachment_reference_review import read_reviews
+        reviews = read_reviews(adapter.context)
         for sid in ids:
             if sid not in discovered:
                 state['sessions'].setdefault(sid, {}).update(current_status='source_missing', last_error='本地未发现来源')
                 continue
+            logical_session = state['sessions'].get(sid, {})
+            logical_skey = logical_session.get('session_key')
+            _migrate_cursor_missing(logical_session, reviews, fallback_session_key=logical_skey)
+            for frag_cursor in logical_session.get('fragments', {}).values():
+                _migrate_cursor_missing(frag_cursor, reviews, fallback_session_key=logical_skey)
             for source in fragments(discovered[sid]):
                 token = key(source)
                 known.add(token)
                 item = items.get(token)
                 cursor = cursor_for(state, source)
+                _migrate_cursor_missing(cursor, reviews, fallback_session_key=logical_skey)
                 legacy_policy = state['sessions'][sid].get('visibility_policy_version', 2)
                 if legacy_policy < 2:
                     cursor['visibility_policy_version'] = legacy_policy
@@ -186,13 +257,23 @@ def sync(adapter, manual=False, batch_size=None):
                     tail = _tail_cursor(adapter, state, source, item)
                     if legacy_policy < 2:
                         tail['visibility_policy_version'] = legacy_policy
-                    # Missing attachments belong to the logical session, so the
-                    # tail queue can retry them independently after body import.
-                    tail['missing_attachments'] = state['sessions'][sid].get('missing_attachments', [])
-                    if adapter._needs_sync(source, tail) and (manual or now >= tail.get('retry_after', 0)):
+                    # Only auto-retryable missing attachments belong on the tail
+                    # retry queue; terminal delivery: / reviewed unresolved refs
+                    # migrate to terminal_missing_attachments across all cursors.
+                    from .codex_source_adapter import CodexSourceAdapter
+                    _migrate_cursor_missing(tail, reviews, fallback_session_key=logical_skey)
+                    tail['missing_attachments'] = list(state['sessions'][sid].get('missing_attachments', []))
+                    merged_term = CodexSourceAdapter._merge_terminal_entries(
+                        tail.get('terminal_missing_attachments', []),
+                        state['sessions'][sid].get('terminal_missing_attachments', []),
+                    )
+                    if merged_term or 'terminal_missing_attachments' in tail:
+                        tail['terminal_missing_attachments'] = merged_term
+                    if adapter._needs_sync(source, tail, reviews=reviews, session_key=logical_skey) and (manual or now >= tail.get('retry_after', 0)):
                         live.append((tail.get('last_attempt', 0), source, 'live', None))
-                elif adapter._needs_sync(source, cursor) and (manual or now >= cursor.get('retry_after', 0)):
-                    live.append((cursor.get('last_attempt', 0), source, 'history', None))
+                else:
+                    if adapter._needs_sync(source, cursor, reviews=reviews, session_key=logical_skey) and (manual or now >= cursor.get('retry_after', 0)):
+                        live.append((cursor.get('last_attempt', 0), source, 'history', None))
         for token, item in items.items():
             if item['session_id'] not in ids:
                 item['status'] = 'excluded'
@@ -232,7 +313,8 @@ def sync(adapter, manual=False, batch_size=None):
             adapter._save_state(state)
             try:
                 result = adapter._sync_one(state, source)
-                cursor['retry_after'] = time.time() + 60 if cursor.get('missing_attachments') and int(cursor.get('confirmed_offset',0))>=int(cursor.get('file_size',0)) else 0
+                retryable_after = _retryable_missing_for_row(cursor, reviews)
+                cursor['retry_after'] = time.time() + 60 if retryable_after and int(cursor.get('confirmed_offset',0))>=int(cursor.get('file_size',0)) else 0
                 if item:
                     reached = int(cursor.get('confirmed_offset', 0)) >= item['target_offset']
                     item.update(confirmed_offset=cursor.get('confirmed_offset', 0),
@@ -248,6 +330,7 @@ def sync(adapter, manual=False, batch_size=None):
                 # fragment's view so an old missing marker cannot remain forever.
                 for other in state['sessions'][source.session_id]['fragments'].values():
                     other['missing_attachments'] = cursor.get('missing_attachments', [])
+                    other['terminal_missing_attachments'] = cursor.get('terminal_missing_attachments', [])
                     other['attachment_count'] = cursor.get('attachment_count', 0)
             except Exception as exc:
                 from .redaction import redact_text
@@ -260,7 +343,7 @@ def sync(adapter, manual=False, batch_size=None):
             finally:
                 adapter._work_cursor = None
                 adapter._read_target = None
-            aggregate(state, discovered)
+            aggregate(state, discovered, context=adapter.context)
             logical = state['sessions'][source.session_id]
             if logical.get('session_key'):
                 adapter.store.update_session(logical['session_key'], sync_status=logical['current_status'],
@@ -272,7 +355,11 @@ def sync(adapter, manual=False, batch_size=None):
             if reviewed:
                 logical=state['sessions'].get(reviewed['session_id'],{})
                 for target in [logical,*logical.get('fragments',{}).values()]:
-                    target.update(attachment_count=reviewed['attachment_count'],missing_attachments=reviewed['missing_attachments'])
+                    target.update(
+                        attachment_count=reviewed['attachment_count'],
+                        missing_attachments=reviewed['missing_attachments'],
+                        terminal_missing_attachments=reviewed.get('terminal_missing_attachments', []),
+                    )
             state.pop('file_delivery_review_error',None)
         except Exception as exc:
             from .redaction import redact_text
@@ -295,7 +382,7 @@ def sync(adapter, manual=False, batch_size=None):
             state.update(last_sync_at=clock(), last_error=None)
             if saved:
                 state.update(last_sync_message_count=saved, last_message_sync_at=state['last_sync_at'])
-        aggregate(state, discovered)
+        aggregate(state, discovered, context=adapter.context)
         snapshot = adapter.status(discovered=discovered, _state_override=state)
         state['status_snapshot'] = snapshot
         adapter._save_state(state)

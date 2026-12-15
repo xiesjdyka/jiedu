@@ -229,3 +229,99 @@ class CodexSqliteHistoryTests(unittest.TestCase):
         result = adapter.sync()
         self.assertEqual('unsupported_thread_items_schema', result['sqlite']['issues'][0]['reason'])
         self.assertIn('turn_id', result['sqlite']['issues'][0]['missing_columns'])
+
+    def test_cross_source_user_deduplicates_with_turn_id_anchor_and_never_collapses_distinct_turns(self):
+        from knowledge_bridge.conversation_visibility import knowledge_message
+
+        # Case 1: JSONL (task_started turn_id precedes user, older Codex layout) then SQLite.
+        self._source('thread-u1', [
+            {'type': 'event_msg', 'timestamp': '2026-01-01T00:00:00Z',
+             'payload': {'type': 'task_started', 'turn_id': 'turn-alpha'}},
+            _message('jsonl-u1', 'user', '继续'),
+            {'type': 'turn_context', 'timestamp': '2026-01-01T00:00:01Z',
+             'payload': {'turn_id': 'turn-alpha'}},
+            _message('jsonl-c1', 'assistant', '排查过程说明', phase='commentary'),
+            {'type': 'event_msg', 'timestamp': '2026-01-01T00:00:02Z',
+             'payload': {'type': 'task_complete', 'turn_id': 'turn-alpha'}},
+            # Second identical user prompt in a DIFFERENT turn must NEVER collapse.
+            {'type': 'event_msg', 'timestamp': '2026-01-01T00:00:03Z',
+             'payload': {'type': 'task_started', 'turn_id': 'turn-beta'}},
+            _message('jsonl-u2', 'user', '继续'),
+            {'type': 'event_msg', 'timestamp': '2026-01-01T00:00:04Z',
+             'payload': {'type': 'task_complete', 'turn_id': 'turn-beta'}},
+        ])
+        self._db([
+            ('thread-u1', {'type': 'userMessage', 'id': 'sql-u1', 'content': [{'type': 'text', 'text': '继续'}]}, 1, 'turn-alpha'),
+            ('thread-u1', {'type': 'agentMessage', 'id': 'sql-c1', 'phase': 'commentary', 'text': '排查过程说明'}, 2, 'turn-alpha'),
+            ('thread-u1', {'type': 'userMessage', 'id': 'sql-u2', 'content': [{'type': 'text', 'text': '继续'}]}, 3, 'turn-beta'),
+        ])
+        adapter = self._adapter()
+        adapter.enable_for_first_pairing()
+        adapter.sync()
+        rows = self._rows(adapter)
+        user_rows = [r for r in rows if r['role'] == 'user']
+        assistant_rows = [r for r in rows if r['role'] == 'assistant']
+        # Exactly 2 distinct user turns (deduplicated cross-source per turn, not collapsed across turns).
+        self.assertEqual(2, len(user_rows), user_rows)
+        self.assertEqual({'jsonl-u1', 'jsonl-u2'}, {r['message_id'] for r in user_rows})
+        # Commentary stays archived in L0 but is demoted out of knowledge extraction.
+        self.assertEqual(1, len(assistant_rows))
+        self.assertEqual('排查过程说明', assistant_rows[0]['original_text'])
+        self.assertFalse(knowledge_message(assistant_rows[0]))
+        self.assertTrue(assistant_rows[0]['provenance'].get('commentary_demoted'))
+
+        # Case 2: SQLite-first, then JSONL arrives later for a new thread (turn_context before user).
+        db_path = self.codex / 'thread_history_1.sqlite'
+        db = sqlite3.connect(db_path)
+        try:
+            db.execute(
+                'insert into thread_items values(?,?,?,?,?,?,?)',
+                ('thread-u2', 'turn-gamma', 'sql-first-u', 4, _ms(1),
+                 json.dumps({'type': 'userMessage', 'id': 'sql-first-u', 'content': [{'type': 'text', 'text': '你好'}]}),
+                 'userMessage'),
+            )
+            db.execute(
+                'insert into thread_items values(?,?,?,?,?,?,?)',
+                ('thread-u2', 'turn-gamma', 'sql-first-c', 5, _ms(2),
+                 json.dumps({'type': 'agentMessage', 'id': 'sql-first-c', 'phase': 'commentary', 'text': 'SQLite 过程'}),
+                 'agentMessage'),
+            )
+            db.commit()
+        finally:
+            db.close()
+        sdb = sqlite3.connect(self.codex / 'state_5.sqlite')
+        try:
+            sdb.execute('insert into threads values(?,?,?)', ('thread-u2', 'user', 'SQLite 会话2'))
+            sdb.commit()
+        finally:
+            sdb.close()
+        adapter.sync()
+        self._source('thread-u2', [
+            {'type': 'turn_context', 'timestamp': '2026-01-01T00:00:00Z', 'payload': {'turn_id': 'turn-gamma'}},
+            _message('jsonl-later-u', 'user', '你好'),
+        ])
+        adapter.sync()
+        t2_rows = [r for r in self._rows(adapter) if (r.get('provenance') or {}).get('source_session_id') == 'thread-u2']
+        t2_users = [r for r in t2_rows if r['role'] == 'user']
+        t2_asst = [r for r in t2_rows if r['role'] == 'assistant']
+        self.assertEqual(1, len(t2_users))
+        self.assertEqual('sql-first-u', t2_users[0]['message_id'])
+        self.assertEqual(1, len(t2_asst))
+        self.assertFalse(knowledge_message(t2_asst[0]))
+        self.assertTrue(t2_asst[0]['provenance'].get('commentary_demoted'))
+
+        # Case 3: turn_aborted clears source_turn_id so a subsequent user message without a new turn_id
+        # never inherits the aborted turn's source_turn_id.
+        self._source('thread-abort', [
+            {'type': 'event_msg', 'timestamp': '2026-01-01T00:00:00Z',
+             'payload': {'type': 'task_started', 'turn_id': 'turn-aborted-1'}},
+            _message('jsonl-ab-1', 'user', '先停一下'),
+            {'type': 'event_msg', 'timestamp': '2026-01-01T00:00:01Z',
+             'payload': {'type': 'turn_aborted', 'turn_id': 'turn-aborted-1'}},
+            _message('jsonl-ab-2', 'user', '先停一下'),
+        ])
+        adapter.sync()
+        ab_rows = [r for r in self._rows(adapter) if (r.get('provenance') or {}).get('source_session_id') == 'thread-abort']
+        by_id = {r['message_id']: r for r in ab_rows}
+        self.assertEqual('turn-aborted-1', by_id['jsonl-ab-1']['provenance'].get('source_turn_id'))
+        self.assertIsNone(by_id['jsonl-ab-2']['provenance'].get('source_turn_id'))

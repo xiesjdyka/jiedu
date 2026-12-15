@@ -369,17 +369,112 @@ class CodexSourceAdapter:
                       reverse=True)
 
     @staticmethod
-    def _needs_sync(source: DiscoveredSession | None, cursor: dict) -> bool:
+    def _split_missing_entries(entries, *, reviews=None, session_key: str | None = None) -> tuple[list[dict], list[dict]]:
+        """Partition missing attachment entries into (retryable, terminal_non_retryable)."""
+        from .attachment_reference_review import review_key
+        retryable: list[dict] = []
+        terminal: list[dict] = []
+        for entry in entries or ():
+            if not isinstance(entry, dict):
+                continue
+            ref = str(entry.get("reference") or entry.get("source_reference") or "")
+            mid = entry.get("message_id") or entry.get("source_message_id")
+            if ref.startswith("delivery:"):
+                terminal.append({
+                    "message_id": mid,
+                    "reference": ref,
+                    "original_name": entry.get("original_name"),
+                    "terminal_reason": entry.get("terminal_reason") or "delivery_missing_terminal",
+                })
+                continue
+            if reviews and session_key and mid and ref:
+                if (reviews.get(review_key(session_key, mid, ref)) or {}).get("decision") == "unresolved":
+                    terminal.append({
+                        "message_id": mid,
+                        "reference": ref,
+                        "original_name": entry.get("original_name"),
+                        "terminal_reason": "reviewed_unresolved",
+                    })
+                    continue
+            retryable.append(entry)
+        return retryable, terminal
+
+    @staticmethod
+    def _merge_terminal_entries(existing, added) -> list[dict]:
+        """Deduplicate terminal missing entries by (message_id, reference)."""
+        merged: list[dict] = []
+        seen: set[tuple[str, str]] = set()
+        for group in (existing or (), added or ()):
+            for entry in group:
+                if not isinstance(entry, dict):
+                    continue
+                mid = str(entry.get("message_id") or entry.get("source_message_id") or "")
+                ref = str(entry.get("reference") or entry.get("source_reference") or "")
+                pair = (mid, ref)
+                if pair in seen:
+                    continue
+                seen.add(pair)
+                merged.append(entry)
+        return merged
+
+    @staticmethod
+    def _retryable_missing_entries(entries, *, reviews=None, session_key: str | None = None) -> list[dict]:
+        """Keep only auto-retryable missing attachments (exclude delivery: and reviewed unresolved)."""
+        retryable, _ = CodexSourceAdapter._split_missing_entries(
+            entries, reviews=reviews, session_key=session_key,
+        )
+        return retryable
+
+    def _classify_missing_attachments(self, session_key: str, attachment_rows: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Split missing attachments into (retryable, terminal_non_retryable).
+
+        Missing delivery: links and manually reviewed unresolved references are
+        intentionally skipped by archive_store.reconcile_attachments; placing
+        them in terminal_missing_attachments ends 60s spin loops and false
+        completed_with_issues locks while keeping raw audit ledgers intact.
+        """
+        from .attachment_reference_review import read_reviews, review_key
+        reviews = read_reviews(self.context)
+        retryable: list[dict] = []
+        terminal: list[dict] = []
+        for row in attachment_rows:
+            if not row.get("missing"):
+                continue
+            message_id = row.get("source_message_id")
+            reference = str(row.get("source_reference") or "")
+            entry = {
+                "message_id": message_id,
+                "reference": reference,
+                "original_name": row.get("original_name"),
+            }
+            review = reviews.get(review_key(session_key, message_id, reference), {})
+            if reference.startswith("delivery:") or review.get("decision") == "unresolved":
+                entry["terminal_reason"] = (
+                    "reviewed_unresolved" if review.get("decision") == "unresolved" else "delivery_missing_terminal"
+                )
+                terminal.append(entry)
+            else:
+                retryable.append(entry)
+        return retryable, terminal
+
+    @staticmethod
+    def _needs_sync(source: DiscoveredSession | None, cursor: dict, *,
+                    reviews=None, session_key: str | None = None) -> bool:
         if source is None or not cursor:
             return True
         if cursor.get("current_status") in {"processing", "failed", "source_missing", "gap_detected", "partial_line_pending"}:
             return True
+        retryable_missing = CodexSourceAdapter._retryable_missing_entries(
+            cursor.get("missing_attachments"),
+            reviews=reviews,
+            session_key=session_key or cursor.get("session_key"),
+        )
         return bool(
             int(cursor.get("confirmed_offset") or 0) != source.size
             or cursor.get("file_mtime_ns") != source.mtime_ns
             or cursor.get('source_file') != source.relative_path
             or cursor.get("parser_version") != PARSER_VERSION
-            or cursor.get("missing_attachments")
+            or retryable_missing
             or cursor.get("resolved_title") != source.title
             or cursor.get("title_source") != source.title_source
             or cursor.get("visibility_policy_version") != VISIBILITY_POLICY_VERSION
@@ -439,7 +534,23 @@ class CodexSourceAdapter:
             if sid in verified_bodies and row.get('body_status') == 'needs_review':
                 row['body_status'] = 'complete'
             return row
-        progress = {'history': history_summary(state, format_review), 'live': state.get('live_progress', {}),
+        from .attachment_reference_review import read_reviews
+        reviews = read_reviews(self.context)
+        def _count_retryable(row_item):
+            retryable, _ = self._split_missing_entries(
+                row_item.get("missing_attachments", []),
+                reviews=reviews, session_key=row_item.get("session_key"),
+            )
+            return len(retryable)
+        def _count_terminal(row_item):
+            _, newly_terminal = self._split_missing_entries(
+                row_item.get("missing_attachments", []),
+                reviews=reviews, session_key=row_item.get("session_key"),
+            )
+            return len(self._merge_terminal_entries(
+                row_item.get("terminal_missing_attachments", []), newly_terminal,
+            ))
+        progress = {'history': history_summary(state, format_review, context=self.context), 'live': state.get('live_progress', {}),
                     'format_review': format_review,
                     'needs_review_event_count': format_review['unresolved_events'],
                     'file_delivery_review_error':state.get('file_delivery_review_error'),
@@ -478,8 +589,9 @@ class CodexSourceAdapter:
                 "total_archived_message_count": sum(int(x.get("archived_message_count") or 0) for x in cursors),
                 "total_attachment_count": sum(int(x.get("attachment_count") or 0) for x in cursors),
                 "title_source_counts": {}, "needs_review_event_count": 0, "needs_review_session_count": 0,
-                "pending_backfill_count": 0, "missing_attachment_count": sum(
-                    len(x.get("missing_attachments", [])) for x in cursors),
+                "pending_backfill_count": 0,
+                "missing_attachment_count": sum(_count_retryable(x) for x in cursors),
+                "terminal_missing_attachment_count": sum(_count_terminal(x) for x in cursors),
                 "gap_detected": any(x.get("current_status") == "gap_detected" for x in cursors),
                 "gap_session_ids": [x.get("source_session_id") for x in cursors
                                     if x.get("current_status") == "gap_detected"],
@@ -487,7 +599,8 @@ class CodexSourceAdapter:
             }
         effective_ids = self._effective_ids(state, discovered)
         cursors = [state["sessions"].get(sid, {}) for sid in effective_ids]
-        missing = sum(len(cursor.get("missing_attachments", [])) for cursor in cursors)
+        missing = sum(_count_retryable(cursor) for cursor in cursors)
+        terminal_missing = sum(_count_terminal(cursor) for cursor in cursors)
         gaps = [cursor for cursor in cursors if cursor.get("current_status") == "gap_detected"]
         processing = sum(cursor.get("current_status") == "processing" for cursor in cursors)
         failed = sum(cursor.get("current_status") == "failed" for cursor in cursors)
@@ -527,6 +640,7 @@ class CodexSourceAdapter:
             "needs_review_event_count": format_review['unresolved_events'],
             "needs_review_session_count": len(format_review['unresolved_by_session']),
             "pending_backfill_count": pending, "missing_attachment_count": missing,
+            "terminal_missing_attachment_count": terminal_missing,
             "gap_detected": bool(gaps), "gap_session_ids": [x.get("source_session_id") for x in gaps],
             "last_error": state.get("last_error"),
         }
@@ -562,10 +676,17 @@ class CodexSourceAdapter:
                 raise ValueError('旧版异常索引需专项复核；本次未执行无界全量扫描')
             self._reindex_review(source)
         safe_incremental = self._can_resume(source, cursor) and not position_backfill and not semantic_backfill
+        from .attachment_reference_review import read_reviews
+        reviews = read_reviews(self.context)
         if (safe_incremental and target == previous_offset
-                and not cursor.get("missing_attachments") and cursor.get("file_mtime_ns") == source.mtime_ns):
+                and not self._retryable_missing_entries(
+                    cursor.get("missing_attachments"),
+                    reviews=reviews, session_key=session["session_key"],
+                )
+                and cursor.get("file_mtime_ns") == source.mtime_ns):
             current = self.store.session(session["session_key"])
             attachments = self.store.attachment_status(session["session_key"])
+            retryable_missing, terminal_missing = self._classify_missing_attachments(session["session_key"], attachments)
             cursor.update({
                 "current_status": "needs_review" if cursor.get('unknown_event_count') else "synced", "last_error": None,
                 "source_file": source.relative_path,
@@ -574,7 +695,8 @@ class CodexSourceAdapter:
                 "review_policy_version": REVIEW_POLICY_VERSION,
                 "archived_message_count": int(current.get("message_count") or 0),
                 "attachment_count": len(attachments),
-                "missing_attachments": [row for row in attachments if row.get("missing")],
+                "missing_attachments": retryable_missing,
+                "terminal_missing_attachments": terminal_missing,
             })
             self.store.update_session(session["session_key"], sync_status=cursor['current_status'],
                                       sync_position=cursor, metadata={"title_source": source.title_source})
@@ -583,11 +705,14 @@ class CodexSourceAdapter:
                     "changed": title_changed,
                     "saved_messages": 0, "duplicate_messages": 0, "unsupported_events": 0,
                     "previous_offset": previous_offset, "confirmed_offset": previous_offset,
-                    "pending_partial_bytes": 0, "missing_attachment_count": 0,
+                    "pending_partial_bytes": 0,
+                    "missing_attachment_count": len(retryable_missing),
+                    "terminal_missing_attachment_count": len(terminal_missing),
                     "gap_detected_during_sync": False}
         start = previous_offset if safe_incremental else 0
         if not safe_incremental:
             cursor.pop('large_record', None)
+            cursor.pop('source_turn_id', None)
         gap = bool(cursor and previous_offset and not safe_incremental and not position_backfill and not semantic_backfill)
         if gap:
             cursor.update({"current_status": "gap_detected", "missing_intervals": [{
@@ -614,14 +739,21 @@ class CodexSourceAdapter:
             except ValueError:
                 unsupported += 1; self._review(source.session_id, last_fingerprint, "invalid_json", line_start, {})
                 continue
-            if isinstance(event, dict) and event.get('type') == 'turn_context':
-                turn_payload = event.get('payload')
-                if isinstance(turn_payload, dict) and turn_payload.get('turn_id'):
-                    cursor['source_turn_id'] = str(turn_payload['turn_id'])
+            if isinstance(event, dict):
+                ev_type = event.get('type')
+                ev_payload = event.get('payload')
+                if ev_type == 'turn_context' and isinstance(ev_payload, dict) and ev_payload.get('turn_id'):
+                    cursor['source_turn_id'] = str(ev_payload['turn_id'])
+                elif ev_type == 'event_msg' and isinstance(ev_payload, dict):
+                    msg_kind = ev_payload.get('type')
+                    if msg_kind == 'task_started' and ev_payload.get('turn_id'):
+                        cursor['source_turn_id'] = str(ev_payload['turn_id'])
+                    elif msg_kind in {'task_complete', 'turn_aborted'}:
+                        cursor.pop('source_turn_id', None)
             parsed = self._normalize_event(event, source.session_id)
             if parsed["status"] == "message":
                 message: NormalizedMessage = parsed["message"]
-                if message.role == 'assistant' and cursor.get('source_turn_id'):
+                if message.role in {'user', 'assistant'} and cursor.get('source_turn_id'):
                     message = replace(message, provenance={**(message.provenance or {}),
                                                            'source_turn_id': cursor['source_turn_id']})
                 from .codex_sqlite_history import match_jsonl
@@ -668,7 +800,7 @@ class CodexSourceAdapter:
         if saved or duplicates or position_backfill or semantic_backfill or cursor.get('attachment_projection_version')!=attachment_version:
             self.store.materialize_session(session["session_key"])
         cursor['attachment_projection_version']=attachment_version
-        missing = [row for row in attachment_rows if row.get("missing")]
+        retryable_missing, terminal_missing = self._classify_missing_attachments(session["session_key"], attachment_rows)
         current = self.store.session(session["session_key"])
         stat = source.path.stat(); cursor.update({
             "source_session_id": source.session_id, "source_file": source.relative_path,
@@ -678,10 +810,9 @@ class CodexSourceAdapter:
             "last_complete_event_fingerprint": last_fingerprint,
             "last_normalized_message_id": last_message_id, "file_size": stat.st_size, "file_mtime_ns": stat.st_mtime_ns,
             "parser_version": PARSER_VERSION, "last_successful_sync": _now(),
-            "pending_partial_bytes": pending, "missing_attachments": [{
-                "message_id": row.get("source_message_id"), "reference": row.get("source_reference"),
-                "original_name": row.get("original_name"),
-            } for row in missing],
+            "pending_partial_bytes": pending,
+            "missing_attachments": retryable_missing,
+            "terminal_missing_attachments": terminal_missing,
             "current_status": "reading" if last_end < target and not pending else "needs_review" if unknown + unsupported else "gap_recovered" if gap else "partial_line_pending" if pending else "synced",
             "unknown_event_count": unknown + unsupported,
             "attachment_failed_count": 0, "failure_stage": None,
@@ -701,7 +832,9 @@ class CodexSourceAdapter:
                                   sync_position=cursor, metadata={
                                       "parser_version": PARSER_VERSION, "codex_instance_id": self._instance_id(),
                                       "collection_method": "codex_local_jsonl_readonly",
-                                      "missing_attachment_count": len(missing), "title_source": source.title_source,
+                                      "missing_attachment_count": len(retryable_missing),
+                                      "terminal_missing_attachment_count": len(terminal_missing),
+                                      "title_source": source.title_source,
                                   })
         return {"session_id": source.session_id, "session_key": session["session_key"],
                 "archive_path": session["archive_path"], "status": cursor["current_status"],
@@ -709,7 +842,9 @@ class CodexSourceAdapter:
                 "saved_messages": saved, "duplicate_messages": duplicates,
                 "unsupported_events": unsupported, "previous_offset": previous_offset,
                 "confirmed_offset": cursor["confirmed_offset"], "pending_partial_bytes": pending,
-                "missing_attachment_count": len(missing), "gap_detected_during_sync": gap}
+                "missing_attachment_count": len(retryable_missing),
+                "terminal_missing_attachment_count": len(terminal_missing),
+                "gap_detected_during_sync": gap}
 
     def _repair_visibility(self, session: dict, source: DiscoveredSession) -> dict:
         """Remove rows admitted by an older visibility rule, without retaining their body."""
@@ -955,15 +1090,21 @@ class CodexSourceAdapter:
             return {"status": "ignored"}
         message_id = str(payload.get("id") or hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest())
         attachments.extend(self._delivery_attachments('\n\n'.join(text_parts), role, 'final' if legacy_public else phase))
+        is_commentary = role == "assistant" and phase == "commentary"
+        provenance = {
+            "adapter": "codex_source_adapter", "parser_version": PARSER_VERSION,
+            "source_session_id": session_id, "assistant_phase": phase,
+            "source_channel": payload.get('channel'), "source_recipient": payload.get('recipient'),
+            "knowledge_eligible": not is_commentary, "message_structure_policy": 1,
+            "format_policy_version": FORMAT_POLICY,
+            "legacy_public_envelope": legacy_public,
+        }
+        if is_commentary:
+            provenance["commentary_demoted"] = True
         return {"status": "message", "message": NormalizedMessage(
             message_id=message_id, role=role, content="\n\n".join(text_parts),
             timestamp=event.get("timestamp"), attachments=tuple(attachments),
-            provenance={"adapter": "codex_source_adapter", "parser_version": PARSER_VERSION,
-                        "source_session_id": session_id, "assistant_phase": phase,
-                        "source_channel": payload.get('channel'), "source_recipient": payload.get('recipient'),
-                        "knowledge_eligible": True, "message_structure_policy": 1,
-                        "format_policy_version": FORMAT_POLICY,
-                        "legacy_public_envelope": legacy_public},
+            provenance=provenance,
         )}
 
     def _delivery_attachments(self, text, role, phase=None):
@@ -1032,8 +1173,11 @@ class CodexSourceAdapter:
         if changed or before!=after:self.store.materialize_session(key)
         review['offsets'][key]=offset
         _atomic_json(review_path,review)
-        return {'session_id':item['source_session_id'],'attachment_count':sum(not x.get('missing') for x in after),
-                'missing_attachments':[x for x in after if x.get('missing')]}
+        retryable_missing, terminal_missing = self._classify_missing_attachments(key, after)
+        return {'session_id': item['source_session_id'],
+                'attachment_count': sum(not x.get('missing') for x in after),
+                'missing_attachments': retryable_missing,
+                'terminal_missing_attachments': terminal_missing}
 
     @staticmethod
     def _is_internal_user_context(parts: list[str]) -> bool:
@@ -1138,10 +1282,21 @@ class CodexSourceAdapter:
 
     def _retry_attachments(self, session_id: str, session_key: str) -> list[dict]:
         locators = _read_json(self.locator_path, {}); grouped: dict[str, list[NormalizedAttachment]] = {}
+        from .attachment_reference_review import read_reviews, review_key
+        reviews = read_reviews(self.context)
         current = self.store.attachment_status(session_key)
-        available = {(row.get('source_message_id'), row.get('source_reference')) for row in current if not row.get('missing')}
+        skip_keys = set()
+        for row in current:
+            pair = (row.get('source_message_id'), row.get('source_reference'))
+            if not row.get('missing'):
+                skip_keys.add(pair)
+                continue
+            ref = str(row.get('source_reference') or '')
+            review = reviews.get(review_key(session_key, row.get('source_message_id'), ref), {})
+            if ref.startswith('delivery:') or review.get('decision') == 'unresolved':
+                skip_keys.add(pair)
         pending = [(key, value) for key, value in locators.items()
-                   if key.startswith(session_id + '\0') and tuple(key.split('\0')[1:]) not in available]
+                   if key.startswith(session_id + '\0') and tuple(key.split('\0')[1:]) not in skip_keys]
         cursor = self._work_cursor if self._work_cursor is not None else {}
         start = cursor.get('attachment_retry_index', 0) % max(1, len(pending))
         selected = (pending[start:] + pending[:start])[:4]
@@ -1282,9 +1437,11 @@ def status_summary(context=None):
     snapshot=state.get('status_snapshot') or {}
     policy=state.get('archive_policy','paused')
     from .codex_history import history_summary
+    from .attachment_reference_review import read_reviews
+    reviews = read_reviews(context)
     format_review=snapshot.get('format_review') or {}
-    history=history_summary(state,format_review)
-    fields={'adapter','parser_version','discovered_session_count','discovered_fragment_count','authorized_session_count','excluded_session_count','last_sync_at','last_message_sync_at','last_sync_message_count','total_archived_message_count','total_attachment_count','missing_attachment_count','failed_session_count','needs_review_event_count','needs_review_session_count','gap_detected','body_complete_session_count','format_review'}
+    history=history_summary(state,format_review,context=context)
+    fields={'adapter','parser_version','discovered_session_count','discovered_fragment_count','authorized_session_count','excluded_session_count','last_sync_at','last_message_sync_at','last_sync_message_count','total_archived_message_count','total_attachment_count','missing_attachment_count','terminal_missing_attachment_count','failed_session_count','needs_review_event_count','needs_review_session_count','gap_detected','body_complete_session_count','format_review'}
     result={k:v for k,v in snapshot.items() if k in fields}
     result.update(adapter='codex',archive_policy=policy,resume_policy=state.get('resume_policy','selected'),enabled=policy!='paused',last_error=state.get('last_error'),snapshot_updated_at=snapshot.get('last_sync_at'),configuration_updated_at=state.get('updated_at'),last_sync_at=state.get('last_sync_at'),live=state.get('live_progress',{}))
     result['total_archived_message_count'] = sum(int(item.get('message_count') or 0)
@@ -1295,7 +1452,25 @@ def status_summary(context=None):
     result['history']['items']=[{k:v for k,v in row.items() if k in {'session_id','status','error','source_file'}} for row in issue_items[:30]]
     result['history']['details_limited']=len(issue_items)>30
     result['discovered_sessions']=[{k:v for k,v in row.items() if k in {'session_id','title','title_source','authorized','excluded','fragment_count'}} for row in snapshot.get('discovered_sessions',[])]
-    result['current_cursors']={sid:{k:v for k,v in row.items() if k in {'body_status','archived_message_count','attachment_failed_count','last_error'}}|{'missing_attachment_count':len(row.get('missing_attachments',[]))} for sid,row in state.get('sessions',{}).items()}
+    current_cursors = {}
+    for sid, row in state.get('sessions', {}).items():
+        retryable, newly_terminal = CodexSourceAdapter._split_missing_entries(
+            row.get('missing_attachments', []), reviews=reviews, session_key=row.get('session_key'),
+        )
+        terminal = CodexSourceAdapter._merge_terminal_entries(
+            row.get('terminal_missing_attachments', []), newly_terminal,
+        )
+        cursor_summary = {k: v for k, v in row.items() if k in {'body_status', 'archived_message_count', 'attachment_failed_count', 'last_error'}}
+        cursor_summary['missing_attachment_count'] = len(retryable)
+        cursor_summary['terminal_missing_attachment_count'] = len(terminal)
+        if 'attachment_status' in row or row.get('attachment_failed_count') or retryable or terminal:
+            cursor_summary['attachment_status'] = (
+                'failed' if row.get('attachment_failed_count')
+                else 'missing' if retryable
+                else 'complete'
+            )
+        current_cursors[sid] = cursor_summary
+    result['current_cursors'] = current_cursors
     for sid in format_review.get('verified_session_ids',[]):
         if sid in result['current_cursors'] and result['current_cursors'][sid].get('body_status')=='needs_review':
             result['current_cursors'][sid]['body_status']='complete'
@@ -1303,6 +1478,17 @@ def status_summary(context=None):
     result['attachment_references']={k:v for k,v in references.items() if k not in {'unavailable'}}
     backlog=[]
     eligible={str(row.get('session_id')) for row in snapshot.get('discovered_sessions',[]) if row.get('authorized') and not row.get('excluded')}
+    active_cursor_ids = eligible if snapshot.get('discovered_sessions') else (
+        set(state.get('sessions', {})) - set(state.get('excluded_session_ids', []))
+    )
+    result['missing_attachment_count'] = sum(
+        current_cursors[sid]['missing_attachment_count']
+        for sid in active_cursor_ids if sid in current_cursors
+    )
+    result['terminal_missing_attachment_count'] = sum(
+        current_cursors[sid]['terminal_missing_attachment_count']
+        for sid in active_cursor_ids if sid in current_cursors
+    )
     for sid,session in state.get('sessions',{}).items():
         if sid not in eligible:continue
         by_file={}
@@ -1326,7 +1512,7 @@ def status_issues(context=None, offset=0, limit=30):
     state=read_object(context.sync/'codex-source-adapter.json')
     from .codex_history import history_summary
     review=(state.get('status_snapshot') or {}).get('format_review') or {}
-    history=history_summary(state,review)
+    history=history_summary(state,review,context=context)
     rows=[{k:v for k,v in row.items() if k in {'session_id','status','error','source_file'}}
           for row in history.get('items',[]) if row.get('status') in {'failed','needs_review','source_missing','excluded'}]
     return {'items':rows[offset:offset+limit],'total':len(rows),'offset':offset,

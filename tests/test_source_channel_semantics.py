@@ -45,7 +45,11 @@ class CodexChannelTests(unittest.TestCase):
                         result=self.normalize(phase=phase,channel=channel,recipient=recipient)
                         self.assertEqual('message',result['status'])
                         self.assertEqual(VISIBLE,result['message'].content)
-                        self.assertTrue(knowledge_message({'role':'assistant','provenance':result['message'].provenance}))
+                        if phase == 'commentary':
+                            self.assertFalse(knowledge_message({'role':'assistant','provenance':result['message'].provenance}))
+                            self.assertTrue(result['message'].provenance.get('commentary_demoted'))
+                        else:
+                            self.assertTrue(knowledge_message({'role':'assistant','provenance':result['message'].provenance}))
 
     def test_explicit_internal_channels_override_visible_phase(self):
         for channel in ('analysis','reasoning'):
