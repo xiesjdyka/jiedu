@@ -63,6 +63,7 @@ docs/changes-1.2.24.md
 docs/changes-1.2.25.md
 docs/changes-1.2.26.md
 docs/changes-1.2.27.md
+docs/changes-1.2.28.md
 docs/changes-20261024.md
 docs/dependencies.json
 docs/design-philosophy.md
@@ -302,6 +303,7 @@ static/wiki.js
 static/workspace-shell.js
 stop.bat
 tests/fixture_documents.py
+tests/test_active_association_routing.py
 tests/test_active_index_generation.py
 tests/test_ai_access.py
 tests/test_ai_chat_bridge.py
