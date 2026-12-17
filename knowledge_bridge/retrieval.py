@@ -57,10 +57,14 @@ class RetrievalService:
         if not self.context.initialized:raise ValueError('检索需要已初始化工作区')
     @classmethod
     def for_root(cls,root):return cls(DirectoryRetrievalContext(root),vector_backend=False)
-    def search(self,query,*,mode='hybrid',scope='formal',limit=10,source_type=None,folder=None,project=None,include_context=True,candidate_budget=80,excerpt_budget=6000):
+    def search(self,query,*,mode='hybrid',scope='formal',limit=10,source_type=None,folder=None,project=None,include_context=True,candidate_budget=80,excerpt_budget=6000,as_of=None):
         if mode not in MODES or scope not in SCOPES:raise ValueError('无效检索模式或范围')
         limit=max(1,min(int(limit),50));candidate_budget=max(limit,min(200,int(candidate_budget)));excerpt_budget=max(256,min(12000,int(excerpt_budget)))
-        from .knowledge_entities import KnowledgeEntities, parse_frontmatter
+        from .knowledge_entities import (
+            KnowledgeEntities, _RETROSPECTIVE_HISTORY_QUERY_RE,
+            evaluate_validity_window, normalize_as_of_date, parse_frontmatter, resolve_temporal_status,
+        )
+        effective_as_of=normalize_as_of_date(as_of)
         entities=KnowledgeEntities(self.context)
         vector=[];reason=None;embedding_ran=False;model_state=None;freshness=None
         if mode!='keyword':
@@ -100,7 +104,7 @@ class RetrievalService:
                             model_state=core.local_model_status();reason='后台索引或其他请求占用共享向量模型，本次使用段落检索；模型等待已限制为100毫秒'
                         except Exception:
                             model_state=core.local_model_status();reason='本地向量模型加载或检索失败，已回退段落检索'
-        result=search_scope(query,scope,limit,self.context,candidate_budget=candidate_budget,excerpt_budget=excerpt_budget,folder=folder,project=project,source_type=source_type,vector_hits=vector,requested_mode=mode,entities=entities)
+        result=search_scope(query,scope,limit,self.context,candidate_budget=candidate_budget,excerpt_budget=excerpt_budget,folder=folder,project=project,source_type=source_type,vector_hits=vector,requested_mode=mode,entities=entities,as_of=effective_as_of)
         routing=entities.expand_routing(project=project,query=query) if scope=='formal' else {'matched_entity':None,'expanded_aliases':[],'expanded_paths':[],'one_hop_paths':[],'triggered_paths':[],'triggered_docs':[],'suppressed_triggers':[]}
         project_entity=entities.resolve(name=project) if project else None
         entity=project_entity or entities.mentioned(query)
@@ -111,6 +115,7 @@ class RetrievalService:
         superseded_redirects=[]
         pinned_rows=[]
         pinned_paths=set()
+        retrospective_history=bool(_RETROSPECTIVE_HISTORY_QUERY_RE.search(query))
         for row in result.get('results',[]):
             src_path=row.get('source_path')
             matched=entities.resolve(path=src_path)
@@ -137,6 +142,7 @@ class RetrievalService:
                     }
                 if doc_info.get('superseded_by'):
                     row['temporal_status']='historical_explicit'
+                    if retrospective_history:continue
                     sup=_latest_replacement(entities,doc_info,folder,prefixes)
                     if not sup:continue
                     target_p=sup['path']
@@ -151,6 +157,7 @@ class RetrievalService:
                                 raw_target=raw_bytes.decode('utf-8-sig')
                                 meta,target_body=parse_frontmatter(raw_target)
                                 if meta.get('superseded_by') or meta.get('被取代'):continue
+                                if evaluate_validity_window(meta.get('valid_from'),meta.get('valid_until'),as_of=effective_as_of)!='active':continue
                                 kind='derived_document' if meta.get('jiedu_derived')=='true' else 'vault_document'
                                 if source_type and source_type!=kind and not (source_type=='formal_core' and target_p.startswith('00_系统/')):continue
                                 clean_body=target_body.strip()
@@ -204,7 +211,7 @@ class RetrievalService:
                                     'project':target_ent['name'] if target_ent else (Path(target_p).parts[1] if len(Path(target_p).parts)>1 and Path(target_p).parts[0]=='02_项目' else ''),
                                     'source_type':kind,
                                     'document_role':target_doc.get('document_role'),
-                                    'temporal_status':'current_authoritative' if target_doc.get('page_role')=='live_state' and not meta.get('valid_until') else 'unspecified',
+                                    'temporal_status':resolve_temporal_status(meta,declared_role=meta.get('document_role') or target_doc.get('document_role'),scope='formal',has_superseded_by=bool(target_doc.get('superseded_by')),as_of=effective_as_of),
                                     'verification':'source_statement',
                                     'support':{'status':'candidate_only','answer_supported':False,'basis':'canonical_redirect_requires_source_read'},
                                     'read':{'source_path':target_p,'chunk_id':target_chunk_id,'page_bytes':8192},

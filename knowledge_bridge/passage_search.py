@@ -100,16 +100,27 @@ def _passage_identity(text):
         lines.pop(0)
     return re.sub(r'\s+','','\n'.join(lines)).casefold()
 
+_METADATA_KEYS=frozenset({
+    'project','updated','date','status','source_path','source_sha256','source_entry_id','jiedu_derived',
+    'document_role','valid_from','valid_until','superseded_by','supersedes','source_version',
+})
+
+
 def metadata(text):
-    match=re.match(r'\A\ufeff?---\r?\n(.*?)\r?\n---(?:\r?\n|$)',text,re.S)
+    from .knowledge_entities import parse_frontmatter
+    raw_meta,body=parse_frontmatter(text)
+    begin=len(text)-len(body) if (raw_meta or body!=text) else 0
     meta={}
-    if match:
-        for line in match[1].splitlines():
-            key,sep,value=line.partition(':')
-            if sep and key in {'project','updated','date','status','source_path','source_sha256','source_entry_id','jiedu_derived',
-                               'document_role','valid_from','valid_until','superseded_by','supersedes','source_version'}:
-                meta[key]=value.strip().strip('"\'')
-    return meta,match.end() if match else 0
+    for key in _METADATA_KEYS:
+        if key not in raw_meta:continue
+        value=raw_meta[key]
+        if isinstance(value,str):meta[key]=value
+        elif isinstance(value,list):
+            if value:meta[key]=', '.join(str(item) for item in value)
+        elif isinstance(value,dict):
+            if value:meta[key]=str(value)
+        elif value is not None:meta[key]=str(value)
+    return meta,begin
 
 def _paragraph_passages(text,begin=0):
     headings=[];offset=0;line_no=1;pending=[];start=begin;start_line=1;message_id=None;message_role=None;message_order=-1
@@ -223,15 +234,16 @@ def matches_path(relative, folder, prefixes):
     return not prefixes or any(relative==p or relative.startswith(p.rstrip('/')+'/') for p in prefixes)
 
 
-def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budget=6000,folder=None,project=None,source_type=None,vector_hits=(),requested_mode='keyword',entities=None):
+def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budget=6000,folder=None,project=None,source_type=None,vector_hits=(),requested_mode='keyword',entities=None,as_of=None):
     started=time.perf_counter();query=query.strip()
     if not query or len(query)>500:raise ValueError('查询须为 1–500 个字符')
     if folder:
         folder=folder.replace('\\','/').strip('/')
         if any(p in {'','..','.'} for p in folder.split('/')) or ':' in folder:raise ValueError('目录筛选必须是工作区内相对目录')
     if project and any(c in project for c in '/\\'):raise ValueError('项目筛选只接受项目名')
+    from .knowledge_entities import KnowledgeEntities, normalize_as_of_date, resolve_temporal_status
+    effective_as_of=normalize_as_of_date(as_of)
     if entities is None:
-        from .knowledge_entities import KnowledgeEntities
         entities=KnowledgeEntities(context)
     routing=entities.expand_routing(project=project,query=query) if scope=='formal' else {'matched_entity':None,'expanded_aliases':[],'expanded_paths':[],'one_hop_paths':[],'triggered_paths':[],'triggered_docs':[],'suppressed_triggers':[]}
     project_entity=entities.resolve(name=project) if project and scope=='formal' else None
@@ -306,10 +318,9 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
                          if has_conditions else {})
             def _build_row(p_item,present_terms,folded_body,vec_rank,b_start,b_end):
                 sec=p_item['section_title']
-                declared_role=meta.get('document_role','');known_roles={'current_snapshot','historical_record','dated_review','source','evidence','stable_definition'}
+                declared_role=meta.get('document_role','');known_roles={'current_snapshot','live_state','historical_record','dated_review','source','evidence','stable_definition'}
                 role=declared_role if declared_role in known_roles else 'source' if scope in {'evidence','workspace'} else declared_role
-                old=role in {'history','historical_record','dated_review'} or bool(meta.get('superseded_by')) or bool(re.search('历史|旧方案|此前|已被.*取代|暂停点',sec))
-                temporal='current_authoritative' if role=='current_snapshot' and not meta.get('valid_until') and not meta.get('superseded_by') else 'historical_explicit' if old else 'source_record' if role in {'source','evidence'} else 'unspecified'
+                temporal=resolve_temporal_status(meta,declared_role=role,scope=scope,section_title=sec,as_of=effective_as_of)
                 dates=re.findall(r'20\d{2}-\d{2}-\d{2}',sec)
                 vector_hit=vector_hits[vec_rank-1] if vec_rank else {}
                 return {**p_item,'role':p_item.get('message_role'),'source_path':relative,'document_title':path.stem,'title':path.stem,'scope':scope,'project':meta.get('project') or (Path(relative).parts[1] if relative.startswith('02_项目/') else None),'source_type':kind,'version':version,'source_version':vector_hit.get('source_version') or digest,'session_id':vector_hit.get('session_id'),'sha256':digest,'chunk_id':f'p1-{version}-{b_start}','position':{'byte_start':b_start,'byte_end':b_end,'line_start':p_item['line_start'],'line_end':p_item['line_end']},'document_date':meta.get('updated') or meta.get('date'),'section_dates':dates,'document_role':role or None,'validity':{k:meta.get(k) for k in ('valid_from','valid_until','superseded_by','supersedes','source_version') if meta.get(k)},'temporal_status':temporal,'source':{k:v for k,v in meta.items() if k.startswith('source_')},'verification':'ocr_unverified' if kind=='derived_document' and ('OCR' in text[:begin+1500] or 'ocr' in text[:begin+1500]) else 'unconfirmed_inbox' if scope=='inbox' else 'raw_evidence' if scope in {'evidence','workspace'} else 'source_statement',**cond_fields,'_present':present_terms,'_folded':folded_body,'_vector_rank':vec_rank,'_one_hop':is_one_hop,'_trigger_active':trigger_active,'_matched_triggers':list(trigger_info.get('matched_triggers') or []) if trigger_active else [],'_matched_applies_when':list(doc_cond['matched_applies_when']) if doc_cond else [],'_excluded_by_not_when':excluded_by_not_when}

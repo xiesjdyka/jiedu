@@ -283,5 +283,45 @@ class IndexGenerationTests(unittest.TestCase):
                 synced = core.sync(paths=["03_知识/b.md"], operation="no_fts_sync")
                 self.assertEqual("incremental_synced", synced["status"])
 
+    def test_core_imports_without_lancedb_and_lazy_connect_reports_missing_dependency(self):
+        import subprocess
+        import sys
+
+        repo = str(Path(__file__).resolve().parents[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            script = (
+                "import importlib.abc, os, sys\n"
+                "class BlockLance(importlib.abc.MetaPathFinder):\n"
+                "    def find_spec(self, fullname, path, target=None):\n"
+                "        if fullname in {'lancedb', 'pyarrow'} or fullname.startswith(('lancedb.', 'pyarrow.')):\n"
+                "            raise ModuleNotFoundError(f'blocked {fullname}')\n"
+                "        return None\n"
+                "sys.meta_path.insert(0, BlockLance())\n"
+                f"sys.path.insert(0, {repo!r})\n"
+                "from knowledge_bridge import core\n"
+                "from knowledge_bridge.workspace import initialize_workspace, runtime_workspace_override\n"
+                f"ws = initialize_workspace({str(Path(tmp) / 'vault')!r})\n"
+                "with runtime_workspace_override(ws):\n"
+                "    assert core.table() is None\n"
+                "    assert not core.DB_PATH.exists(), 'DB_PATH should not exist before db()'\n"
+                "    try:\n"
+                "        core.db()\n"
+                "        raise AssertionError('expected ImportError')\n"
+                "    except ImportError as exc:\n"
+                "        assert 'lancedb' in str(exc), str(exc)\n"
+                "    assert not core.DB_PATH.exists(), 'failed db() must not create empty DB_PATH dir'\n"
+                "    assert core.table() is None, 'subsequent table() must still return None'\n"
+                "print('LAZY_LANCEDB_OK')\n"
+            )
+            env = {
+                **os.environ,
+                "KNOWLEDGE_BRIDGE_LOCAL_DATA": str(Path(tmp) / "local"),
+                "PYTHONNOUSERSITE": "1",
+                "PYTHONUTF8": "1",
+            }
+            done = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(0, done.returncode, done.stderr + done.stdout)
+            self.assertIn("LAZY_LANCEDB_OK", done.stdout)
+
 
 if __name__=="__main__":unittest.main()

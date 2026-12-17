@@ -491,3 +491,145 @@ class ClaudeDiscoveryAndEfficiencyTests(unittest.TestCase):
                 self.assertTrue(configured["enabled"])
                 self.assertEqual("manual_custom", configured["source_kind"])
                 self.assertFalse(configured["source_missing"])
+
+    def test_modern_tool_blocks_preserve_final_text_and_deterministic_needs_review_short_circuits(self):
+        import os
+        from datetime import datetime, timedelta, timezone
+        from knowledge_bridge import claude_source_adapter, doubao_indexeddb_source
+        from knowledge_bridge.durable_state import read_object, write_object
+
+        # 1. Modern Claude content blocks (server_tool_use / web_search_tool_result / mcp_tool_use / mcp_tool_result / citation)
+        #    MUST advance tool boundary cleanly, preserve final text, and raise 0 needs_review issues.
+        modern_assistant = {
+            "uuid": "a-modern",
+            "sender": "assistant",
+            "stop_reason": "end_turn",
+            "content": [
+                {"type": "thinking", "thinking": "INTERNAL_THOUGHT"},
+                {"type": "text", "text": "PRE_TOOL_NARRATION"},
+                {"type": "server_tool_use", "id": "srv_1", "name": "web_search"},
+                {"type": "web_search_tool_result", "tool_use_id": "srv_1", "content": []},
+                {"type": "mcp_tool_use", "id": "mcp_1", "name": "knowledge_search"},
+                {"type": "mcp_tool_result", "tool_use_id": "mcp_1", "content": []},
+                {"type": "redacted_thinking", "data": "REDACTED"},
+                {"type": "citation", "source": "doc-1"},
+                {"type": "text", "text": "最终可见结论：现代工具块正常兼容。"},
+            ],
+        }
+        modern_issues = []
+        modern_msgs = _messages({"messages": [row("u-1", "human", "问题"), modern_assistant]}, diagnostics=modern_issues)
+        self.assertEqual([], modern_issues)
+        self.assertEqual(["问题", "最终可见结论：现代工具块正常兼容。"], [m.content for m in modern_msgs])
+        self.assertNotIn("INTERNAL_THOUGHT", repr(modern_msgs))
+        self.assertNotIn("PRE_TOOL_NARRATION", repr(modern_msgs))
+
+        # 2. Deterministic needs_review (empty_final_answer / archive_message_conflict) on disk-backed adapter:
+        #    sync #1 runs 1 snapshot; syncs #2..#5 short-circuit with 0 additional consistent_snapshot calls!
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ctx = initialize_workspace(root / "vault")
+            user_dir = root / "claude_data"
+            self._make_idb(user_dir)
+            sid = "55555555-5555-5555-5555-555555555555"
+            empty_row = row("a-empty")
+            empty_row["content"] = []
+            tree = {"conversationUuid": sid, "messages": [row("u-ok", "human", "正常问题"), empty_row, row("a-ok", "assistant", "正常回答")]}
+            env = {
+                "LOCALAPPDATA": str(root / "empty_local"),
+                "APPDATA": str(root / "empty_roaming"),
+                "JIEDU_CLAUDE_USER_DATA_DIR": str(user_dir),
+            }
+            with patch.dict(os.environ, env), \
+                 patch.object(claude_source_adapter, "_running_claude_user_data_dirs", return_value=()), \
+                 patch.object(claude_source_adapter, "_read_current_trees", return_value=({sid: tree}, 0, True)):
+                adapter = ClaudeSourceAdapter(ctx)
+                adapter.configure("all", owner_confirmed=True)
+
+                with patch.object(doubao_indexeddb_source, "consistent_snapshot", wraps=doubao_indexeddb_source.consistent_snapshot) as spy_snap:
+                    first = adapter.sync()
+                    self.assertEqual(2, first["saved_this_sync"])
+                    self.assertIsNotNone(first["last_error"])
+                    self.assertEqual(1, spy_snap.call_count)
+
+                    # Syncs #2..#5 on unchanged disk MUST all short-circuit (total snapshots remains 1!)
+                    for _ in range(4):
+                        nxt = adapter.sync()
+                        self.assertTrue(nxt.get("cache_unchanged"))
+                        self.assertEqual(0, nxt["saved_this_sync"])
+                        self.assertIsNotNone(nxt["last_error"])
+                    self.assertEqual(1, spy_snap.call_count)
+
+                    # Heartbeat refreshes after >30s even during deterministic needs_review short-circuit
+                    stale_ts = (datetime.now(timezone.utc) - timedelta(seconds=95)).isoformat()
+                    st_obj = read_object(adapter.state_path)
+                    st_obj["last_sync_at"] = stale_ts
+                    write_object(adapter.state_path, st_obj)
+                    hb = adapter.sync()
+                    self.assertTrue(hb.get("cache_unchanged"))
+                    self.assertEqual(1, spy_snap.call_count)
+                    self.assertNotEqual(stale_ts, hb["last_sync_at"])
+
+                    # Legacy state without last_error_transient key MUST rescan once to classify
+                    st_legacy = read_object(adapter.state_path)
+                    st_legacy.pop("last_error_transient", None)
+                    write_object(adapter.state_path, st_legacy)
+                    rescanned = adapter.sync()
+                    self.assertFalse(rescanned.get("cache_unchanged"))
+                    self.assertEqual(2, spy_snap.call_count)
+                    self.assertIs(read_object(adapter.state_path).get("last_error_transient"), False)
+                    # Next sync short-circuits again
+                    again = adapter.sync()
+                    self.assertTrue(again.get("cache_unchanged"))
+                    self.assertEqual(2, spy_snap.call_count)
+
+    def test_run_outer_exception_marks_transient_and_clears_cache_signature(self):
+        import os
+        import threading
+        from knowledge_bridge import claude_source_adapter, doubao_indexeddb_source
+        from knowledge_bridge.durable_state import read_object, write_object
+        from knowledge_bridge.workspace import runtime_workspace_override
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ctx = initialize_workspace(root / "vault")
+            user_dir = root / "claude_data"
+            self._make_idb(user_dir)
+            sid = "66666666-6666-6666-6666-666666666666"
+            empty_row = row("a-empty")
+            empty_row["content"] = []
+            tree = {"conversationUuid": sid, "messages": [row("u-ok", "human", "问题"), empty_row, row("a-ok", "assistant", "回答")]}
+            env = {
+                "LOCALAPPDATA": str(root / "empty_local"),
+                "APPDATA": str(root / "empty_roaming"),
+                "JIEDU_CLAUDE_USER_DATA_DIR": str(user_dir),
+            }
+            with runtime_workspace_override(ctx), \
+                 patch.dict(os.environ, env), \
+                 patch.object(claude_source_adapter, "_running_claude_user_data_dirs", return_value=()), \
+                 patch.object(claude_source_adapter, "_read_current_trees", return_value=({sid: tree}, 0, True)):
+                adapter = ClaudeSourceAdapter(ctx)
+                adapter.configure("all", owner_confirmed=True)
+                # 1. First sync produces deterministic needs_review (last_error_transient=False, cache_signature set)
+                adapter.sync()
+                st_before = read_object(adapter.state_path)
+                self.assertIs(st_before.get("last_error_transient"), False)
+                self.assertIsNotNone(st_before.get("cache_signature"))
+
+                # 2. Simulate unexpected exception escaping adapter.sync() inside run()
+                stop_ev = threading.Event()
+                def _boom_sync(self_inner):
+                    stop_ev.set()
+                    raise RuntimeError("synthetic outer boom")
+                with patch.object(ClaudeSourceAdapter, "sync", _boom_sync):
+                    claude_source_adapter.run(interval=0.01, stop_event=stop_ev)
+
+                st_after = read_object(adapter.state_path)
+                self.assertEqual("Claude 采集检查未完成：RuntimeError", st_after.get("last_error"))
+                self.assertIs(st_after.get("last_error_transient"), True)
+                self.assertIsNone(st_after.get("cache_signature"))
+
+                # 3. Subsequent sync on unchanged disk MUST NOT short-circuit
+                with patch.object(doubao_indexeddb_source, "consistent_snapshot", wraps=doubao_indexeddb_source.consistent_snapshot) as spy_snap:
+                    recovered = adapter.sync()
+                    self.assertFalse(recovered.get("cache_unchanged"))
+                    self.assertEqual(1, spy_snap.call_count)

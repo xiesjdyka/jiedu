@@ -67,8 +67,9 @@ class PassageTests(unittest.TestCase):
             r=mcp_service.search('报告',mode='hybrid');self.assertEqual('keyword',r['effective_mode']);self.assertEqual('MCP 单实例边界',r['fallback_reason']);warm.assert_not_called()
         with patch.object(core,'VAULT',self.context.root),patch.object(core,'local_model_status',return_value={'state':'unavailable'}),patch.object(core,'index_freshness',return_value={'fresh':True}),patch.object(core,'table',return_value=object()),patch.object(core,'embed') as embed:
             r=service.search('报告',mode='hybrid');self.assertEqual('keyword',r['effective_mode']);embed.assert_not_called()
-        with patch.object(core,'VAULT',self.context.root),patch.object(core,'local_model_status',side_effect=[{'state':'available_unloaded'},{'state':'loading'}]),patch.object(core,'index_freshness',return_value={'fresh':True}),patch.object(core,'table',return_value=object()),patch.object(core,'start_model_warmup') as warm,patch.object(core,'embed') as embed:
-            r=service.search('报告',mode='vector');self.assertEqual('keyword',r['effective_mode']);self.assertIn('后台加载',r['fallback_reason']);warm.assert_called_once();embed.assert_not_called()
+        from knowledge_bridge import retrieval
+        with patch.object(core,'VAULT',self.context.root),patch.object(core,'local_model_status',side_effect=lambda states=iter([{'state':'available_unloaded'}]): next(states,{'state':'loading'})),patch.object(retrieval,'MODEL_READY_WAIT_SECONDS',0.02),patch.object(core,'index_freshness',return_value={'fresh':True}),patch.object(core,'table',return_value=object()),patch.object(core,'start_model_warmup') as warm,patch.object(core,'embed') as embed:
+            r=service.search('报告',mode='vector');self.assertEqual('keyword',r['effective_mode']);self.assertIn('仍在加载',r['fallback_reason']);warm.assert_called_once();embed.assert_not_called()
         hit={'source_path':'02_项目/星舟/当前状态.md','content':'报告导出格式为 CSV。此决定替代 2026-06-01 的 PDF 方案。'}
         with patch.object(core,'VAULT',self.context.root),patch.object(core,'local_model_status',return_value={'state':'loaded'}),patch.object(core,'index_freshness',return_value={'fresh':True}),patch.object(core,'table',return_value=object()),patch.object(core,'embed',return_value=[[0]]),patch.object(core,'_vector_rows',return_value=[hit]):
             r=service.search('无词面交集',mode='vector');self.assertTrue(r['vector_used']);self.assertIn('CSV',r['results'][0]['content'])
@@ -92,9 +93,9 @@ class PassageTests(unittest.TestCase):
         current.write_text('---\nproject: 航灯\ndocument_role: current_snapshot\nvalid_from: 2026-09-21\n---\n# 进度\n\n导出方案现在采用 JSONL。','utf-8')
         old=self.context.projects/'航灯/方案记录.md'
         old.write_text('---\nproject: 航灯\ndocument_role: historical_record\nvalid_until: 2026-09-20\nsuperseded_by: 02_项目/航灯/进度记录.md\n---\n# 方案\n\n导出方案采用 XML。','utf-8')
-        latest=self.service.search('航灯导出方案采用什么',mode='keyword',limit=2)['results']
+        latest=self.service.search('航灯导出方案采用什么',mode='keyword',limit=2,as_of='2026-09-25')['results']
         self.assertEqual('current_snapshot',latest[0]['document_role']);self.assertIn('JSONL',latest[0]['content'])
-        history=self.service.search('航灯以前的历史导出方案',mode='keyword',limit=2)['results']
+        history=self.service.search('航灯以前的历史导出方案',mode='keyword',limit=2,as_of='2026-09-25')['results']
         self.assertEqual('historical_record',history[0]['document_role']);self.assertIn('XML',history[0]['content'])
         self.assertEqual('02_项目/航灯/进度记录.md',history[0]['validity']['superseded_by'])
     def test_raw_chat_hit_returns_bounded_adjacent_correction_with_stable_ids(self):

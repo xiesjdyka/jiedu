@@ -795,6 +795,170 @@ class ActiveAssociationRoutingTests(unittest.TestCase):
         self.assertEqual(["第一行备注\n第二行备注", "折叠首句 折叠尾句"], meta["custom_notes"])
         self.assertEqual("排查生产环境 反向代理错误", meta["applies_when"])
 
+    def test_temporal_validity_window_closed_interval_boundaries_and_redirect_guard(self):
+        # 1. Pure-date closed interval unit checks
+        self.assertEqual("active", ke.evaluate_validity_window("2026-06-15", "2026-06-15", as_of="2026-06-15"))
+        self.assertEqual("future", ke.evaluate_validity_window("2026-06-15", "2026-06-15", as_of="2026-06-14"))
+        self.assertEqual("expired", ke.evaluate_validity_window("2026-06-15", "2026-06-15", as_of="2026-06-16"))
+        self.assertEqual("invalid", ke.evaluate_validity_window("2026-12-01", "2026-01-01", as_of="2026-06-15"))
+        self.assertEqual("invalid", ke.evaluate_validity_window("2026-02-30", None, as_of="2026-06-15"))
+        self.assertEqual("invalid", ke.evaluate_validity_window(None, "soon", as_of="2026-06-15"))
+
+        # 2. Inline YAML comments on date fields stripped cleanly via unified passage_search.metadata()
+        meta_comment, _ = passage_search.metadata("---\ndocument_role: current_snapshot\nvalid_from: 2026-01-01 # 生效日\nvalid_until: 2026-12-31 # 截止日\n---\n正文")
+        self.assertEqual("2026-01-01", meta_comment["valid_from"])
+        self.assertEqual("2026-12-31", meta_comment["valid_until"])
+
+        # 3. Search ranking across future / active-with-valid_until / expired-no-superseded / reversed / invalid
+        active_rel = "02_项目/时效验证/当前限时.md"
+        future_rel = "02_项目/时效验证/未来生效.md"
+        expired_rel = "02_项目/时效验证/已过期无取代.md"
+        reversed_rel = "02_项目/时效验证/逆序日期.md"
+        invalid_rel = "02_项目/时效验证/非法日期.md"
+        self._write_md(
+            active_rel,
+            "---\ndocument_role: current_snapshot\nvalid_from: 2026-01-01 # comment\nvalid_until: 2099-12-31\n---\n# 当前\n\n银河调度协议现行版。\n",
+        )
+        self._write_md(
+            future_rel,
+            "---\ndocument_role: current_snapshot\nvalid_from: 2099-01-01\n---\n# 未来\n\n银河调度协议未来草案。\n",
+        )
+        self._write_md(
+            expired_rel,
+            "---\ndocument_role: current_snapshot\nvalid_until: 2020-01-01\n---\n# 过期\n\n银河调度协议过期旧版。\n",
+        )
+        self._write_md(
+            reversed_rel,
+            "---\ndocument_role: current_snapshot\nvalid_from: 2026-12-31\nvalid_until: 2026-01-01\n---\n# 逆序\n\n银河调度协议逆序页。\n",
+        )
+        self._write_md(
+            invalid_rel,
+            "---\ndocument_role: current_snapshot\nvalid_from: 2026-02-30\n---\n# 非法\n\n银河调度协议非法日期页。\n",
+        )
+
+        svc = RetrievalService(self.context, vector_backend=False)
+        res_kw = svc.search("银河调度协议", mode="keyword", scope="formal", limit=10, as_of="2026-06-15")
+        by_path = {r["source_path"]: r for r in res_kw["results"]}
+        self.assertEqual("current_authoritative", by_path[active_rel]["temporal_status"])
+        self.assertEqual("unspecified", by_path[future_rel]["temporal_status"])
+        self.assertEqual("historical_explicit", by_path[expired_rel]["temporal_status"])
+        self.assertEqual("unspecified", by_path[reversed_rel]["temporal_status"])
+        self.assertEqual("unspecified", by_path[invalid_rel]["temporal_status"])
+        self.assertEqual(active_rel, res_kw["results"][0]["source_path"])
+        self.assertEqual(expired_rel, res_kw["results"][-1]["source_path"])
+
+        # Historic query gives expired (no superseded_by) historical boost over active
+        res_hist = svc.search("以前的银河调度协议", mode="keyword", scope="formal", limit=10, as_of="2026-06-15")
+        self.assertEqual(expired_rel, res_hist["results"][0]["source_path"])
+
+        # Exact closed-interval boundary day check (valid_from == valid_until == as_of)
+        exact_rel = "02_项目/时效验证/当天闭区间.md"
+        self._write_md(
+            exact_rel,
+            "---\ndocument_role: current_snapshot\nvalid_from: 2026-06-15\nvalid_until: 2026-06-15\n---\n# 当天\n\n闭区间核验暗号。\n",
+        )
+        self.assertEqual("current_authoritative", svc.search("闭区间核验暗号", mode="keyword", as_of="2026-06-15")["results"][0]["temporal_status"])
+        self.assertEqual("unspecified", svc.search("闭区间核验暗号", mode="keyword", as_of="2026-06-14")["results"][0]["temporal_status"])
+        self.assertEqual("historical_explicit", svc.search("闭区间核验暗号", mode="keyword", as_of="2026-06-16")["results"][0]["temporal_status"])
+
+        # Hybrid RRF temporal weight linkage across active / future / expired
+        files_rrf = [self.context.root / expired_rel, self.context.root / future_rel, self.context.root / active_rel]
+        hits_rrf = [
+            {"source_path": expired_rel, "content": "银河调度协议过期旧版。"},
+            {"source_path": future_rel, "content": "银河调度协议未来草案。"},
+            {"source_path": active_rel, "content": "银河调度协议现行版。"},
+        ]
+        rrf_now = passage_search.search("银河调度协议", "formal", self.context, files_rrf, limit=3, vector_hits=hits_rrf, requested_mode="hybrid", as_of="2026-06-15")
+        self.assertEqual(active_rel, rrf_now["results"][0]["source_path"])
+        self.assertEqual(expired_rel, rrf_now["results"][-1]["source_path"])
+        rrf_hist = passage_search.search("以前的银河调度协议", "formal", self.context, files_rrf, limit=3, vector_hits=hits_rrf, requested_mode="hybrid", as_of="2026-06-15")
+        self.assertEqual(expired_rel, rrf_hist["results"][0]["source_path"])
+
+        # 4. superseded_by pointing to future / expired / reversed replacement MUST NOT pin to #1
+        for label, target_fm in (
+            ("未来目标", "document_role: current_snapshot\nvalid_from: 2099-01-01\n"),
+            ("过期目标", "document_role: current_snapshot\nvalid_until: 2020-01-01\n"),
+            ("逆序目标", "document_role: current_snapshot\nvalid_from: 2026-12-01\nvalid_until: 2026-01-01\n"),
+        ):
+            src_rel = f"03_知识/旧_{label}.md"
+            dst_rel = f"03_知识/新_{label}.md"
+            self._write_md(src_rel, f"---\ndocument_role: historical_record\nsuperseded_by: {dst_rel}\n---\n# 旧\n\n唯一标识词_{label}。\n")
+            self._write_md(dst_rel, f"---\n{target_fm}---\n# 新\n\n未生效替代内容_{label}。\n")
+            res_pin = svc.search(f"唯一标识词_{label}", mode="keyword", scope="formal", limit=3, as_of="2026-06-15")
+            self.assertEqual(src_rel, res_pin["results"][0]["source_path"])
+            self.assertFalse(res_pin["results"][0]["canonical_redirect"])
+            self.assertEqual([], res_pin["ontology_routing"]["superseded_redirects"])
+
+    def test_empty_yaml_keys_fullwidth_digits_and_invalid_as_of_rejected(self):
+        # P1 #1: Empty YAML frontmatter keys must NOT become '[]' or '{}'
+        meta_empty, _ = passage_search.metadata(
+            "---\n"
+            "document_role: current_snapshot\n"
+            "valid_from: 2026-01-01\n"
+            "valid_until: # 长期有效\n"
+            "superseded_by:\n"
+            "supersedes: []\n"
+            "source_path: {}\n"
+            "---\n"
+            "# 正文\n"
+        )
+        self.assertEqual("current_snapshot", meta_empty["document_role"])
+        self.assertEqual("2026-01-01", meta_empty["valid_from"])
+        self.assertNotIn("valid_until", meta_empty)
+        self.assertNotIn("superseded_by", meta_empty)
+        self.assertNotIn("supersedes", meta_empty)
+        self.assertNotIn("source_path", meta_empty)
+
+        # Empty list/dict treated as unset; non-empty list/dict and full-width digits rejected
+        self.assertEqual("active", ke.evaluate_validity_window([], [], as_of="2026-06-15"))
+        self.assertEqual("active", ke.evaluate_validity_window({}, {}, as_of="2026-06-15"))
+        self.assertEqual("invalid", ke.evaluate_validity_window(["2026-01-01"], None, as_of="2026-06-15"))
+        self.assertEqual("invalid", ke.evaluate_validity_window(None, {"k": "v"}, as_of="2026-06-15"))
+        self.assertIsNone(ke.parse_iso_date("２０２６-０６-１５"))
+        self.assertEqual("invalid", ke.evaluate_validity_window("２０２６-０６-１５", None, as_of="2026-06-15"))
+
+        # End-to-end: empty valid_until:/superseded_by: keeps current_authoritative AND allows superseded_by pinning
+        cur_empty_rel = "03_知识/现行_空键.md"
+        old_empty_rel = "03_知识/旧版_指向空键.md"
+        self._write_md(
+            cur_empty_rel,
+            "---\n"
+            "document_role: current_snapshot\n"
+            "valid_from: 2026-01-01\n"
+            "valid_until: # 长期有效\n"
+            "superseded_by:\n"
+            "---\n"
+            "# 空键现行页\n\n空键核验最新规则。\n",
+        )
+        self._write_md(
+            old_empty_rel,
+            "---\n"
+            "document_role: historical_record\n"
+            f"superseded_by: {cur_empty_rel}\n"
+            "---\n"
+            "# 空键旧版页\n\n旧暗号独有词条。\n",
+        )
+        svc = RetrievalService(self.context, vector_backend=False)
+        res_cur = svc.search("空键核验最新规则", mode="keyword", scope="formal", limit=5, as_of="2026-06-15")
+        self.assertEqual(cur_empty_rel, res_cur["results"][0]["source_path"])
+        self.assertFalse(res_cur["results"][0]["canonical_redirect"])
+        self.assertEqual("current_authoritative", res_cur["results"][0]["temporal_status"])
+        self.assertEqual({"valid_from": "2026-01-01"}, res_cur["results"][0]["validity"])
+
+        res_redirect = svc.search("旧暗号独有词条", mode="keyword", scope="formal", limit=5, as_of="2026-06-15")
+        self.assertEqual(cur_empty_rel, res_redirect["results"][0]["source_path"])
+        self.assertTrue(res_redirect["results"][0]["canonical_redirect"])
+        self.assertEqual("current_authoritative", res_redirect["results"][0]["temporal_status"])
+        self.assertEqual(1, len(res_redirect["ontology_routing"]["superseded_redirects"]))
+
+        # P2 #3: Invalid as_of MUST raise ValueError before scanning (never swallowed into skipped)
+        files = [self.context.root / cur_empty_rel]
+        for bad_as_of in ("not-a-date", "2026-02-30", "２０２６-０６-１５"):
+            with self.assertRaises(ValueError):
+                passage_search.search("空键核验", "formal", self.context, files, as_of=bad_as_of)
+            with self.assertRaises(ValueError):
+                svc.search("空键核验", mode="keyword", scope="formal", as_of=bad_as_of)
+
 
 if __name__ == "__main__":
     unittest.main()

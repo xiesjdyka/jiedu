@@ -6,7 +6,9 @@ Windows SQLite format (steps.step_format=0). No client executable or RPC runs.
 import hashlib
 import shutil
 import sqlite3
+import sys
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -31,6 +33,33 @@ def _stat_or_none(p):
     except OSError:
         return None
     return None
+
+
+def _cleanup_tmpdir(tmpdir: Path, *, delays: tuple[float, ...] = (0.05, 0.15)) -> bool:
+    """Best-effort temp WAL cleanup with brief retry so transient AV locks never clobber reads."""
+    last_exc: OSError | None = None
+    for attempt in range(len(delays) + 1):
+        try:
+            if not tmpdir.exists():
+                return True
+            shutil.rmtree(tmpdir, ignore_errors=False)
+            return True
+        except OSError as exc:
+            last_exc = exc
+            if attempt < len(delays):
+                time.sleep(delays[attempt])
+    if last_exc is not None:
+        stream = sys.stderr
+        if stream is not None:
+            try:
+                print(
+                    f"Jiedu Antigravity: temp WAL cleanup deferred ({type(last_exc).__name__}): {tmpdir.name}",
+                    file=stream,
+                    flush=True,
+                )
+            except Exception:
+                pass
+    return False
 
 
 def _wal_path(path):
@@ -160,7 +189,7 @@ def snapshot(path, *, cache_root=None):
                 db.close()
             except Exception:
                 pass
-        shutil.rmtree(tmpdir, ignore_errors=False)
+        _cleanup_tmpdir(tmpdir)
 
 
 def _valid_uuid(value):

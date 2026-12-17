@@ -14,7 +14,7 @@ import os
 import re
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 FORMAL_ROOTS = ('00_系统', '01_当前状态', '02_项目', '03_知识')
@@ -59,6 +59,104 @@ def safe_formal_path(value) -> str | None:
     if parts[0] not in FORMAL_ROOTS:
         return None
     return '/'.join(parts)
+
+
+_ISO_DATE_RE = re.compile(r'^(\d{4})-(\d{2})-(\d{2})$', re.ASCII)
+_CURRENT_DOCUMENT_ROLES = frozenset({'current_snapshot', 'live_state'})
+_HISTORICAL_DOCUMENT_ROLES = frozenset({'history', 'historical_record', 'dated_review'})
+_HISTORICAL_SECTION_RE = re.compile(r'历史|旧方案|此前|已被.*取代|暂停点')
+_RETROSPECTIVE_HISTORY_QUERY_RE = re.compile(r'以前|当时|历史|最初|早期|20\d{2}-\d{2}-\d{2}')
+
+
+def parse_iso_date(value) -> date | None:
+    """Strictly parse a pure YYYY-MM-DD calendar date; return None on invalid input."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if not isinstance(value, str):
+        return None
+    match = _ISO_DATE_RE.fullmatch(value.strip())
+    if not match:
+        return None
+    try:
+        return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        return None
+
+
+def normalize_as_of_date(as_of: date | str | None = None) -> date:
+    """Validate and resolve optional as_of reference date to a calendar date."""
+    if as_of is None:
+        return date.today()
+    parsed = parse_iso_date(as_of)
+    if parsed is None:
+        raise ValueError(f'无效的参考日期：{as_of!r}')
+    return parsed
+
+
+def _has_validity_value(value) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, (list, dict)):
+        return bool(value)
+    if isinstance(value, str):
+        return bool(value.strip())
+    return True
+
+
+def evaluate_validity_window(valid_from, valid_until, *, as_of: date | str | None = None) -> str:
+    """Evaluate closed pure-date interval [valid_from, valid_until] against query date.
+
+    Returns one of: 'active', 'future', 'expired', 'invalid'.
+    """
+    query_date = normalize_as_of_date(as_of)
+
+    has_from = _has_validity_value(valid_from)
+    has_until = _has_validity_value(valid_until)
+    d_from = parse_iso_date(valid_from) if has_from else None
+    d_until = parse_iso_date(valid_until) if has_until else None
+
+    if (has_from and d_from is None) or (has_until and d_until is None):
+        return 'invalid'
+    if d_from is not None and d_until is not None and d_from > d_until:
+        return 'invalid'
+    if d_from is not None and query_date < d_from:
+        return 'future'
+    if d_until is not None and query_date > d_until:
+        return 'expired'
+    return 'active'
+
+
+def resolve_temporal_status(
+    meta: dict | None,
+    *,
+    declared_role: str | None = None,
+    scope: str = 'formal',
+    section_title: str = '',
+    has_superseded_by: bool = False,
+    as_of: date | str | None = None,
+) -> str:
+    """Unified temporal_status resolver shared by passage_search and retrieval."""
+    info = meta if isinstance(meta, dict) else {}
+    raw_role = declared_role if declared_role is not None else info.get('document_role') or ''
+    role = str(raw_role).strip().casefold()
+    if not role and scope in {'evidence', 'workspace'}:
+        role = 'source'
+    superseded = bool(has_superseded_by or info.get('superseded_by') or info.get('被取代'))
+    window = evaluate_validity_window(info.get('valid_from'), info.get('valid_until'), as_of=as_of)
+
+    if window == 'expired':
+        return 'historical_explicit'
+    if superseded or role in _HISTORICAL_DOCUMENT_ROLES or bool(_HISTORICAL_SECTION_RE.search(section_title or '')):
+        return 'historical_explicit'
+    if window in {'future', 'invalid'}:
+        return 'source_record' if role in {'source', 'evidence'} else 'unspecified'
+    if role in _CURRENT_DOCUMENT_ROLES:
+        return 'current_authoritative'
+    if role in {'source', 'evidence'}:
+        return 'source_record'
+    return 'unspecified'
 
 
 def normalize_page_role(relative: str, document_role: str | None) -> str:

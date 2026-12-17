@@ -4,9 +4,7 @@ from contextvars import ContextVar
 import hashlib, json, math, os, re, threading, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
-import lancedb
 import numpy as np
-import pyarrow as pa
 from ._lazy_paths import lazy_paths
 from .redaction import SECRET_PATTERNS, redact_secrets as redact
 from .workspace import FORMAL_LAYERS, PROGRAM_ROOT, active_workspace, on_workspace_switch
@@ -387,16 +385,26 @@ def save_state(s,path:Path|None=None):
     with _operation_snapshot():
         target=Path(path) if path is not None else _active_state_path()
         _atomic_json(target,s);invalidate_index_freshness()
+def _lancedb():
+    try:
+        import lancedb
+    except ModuleNotFoundError as exc:
+        raise ImportError("缺少向量索引依赖 lancedb，请安装后重试") from exc
+    return lancedb
+
+
 def db():
     with _operation_snapshot():
         if not _p("_WORKSPACE").initialized: raise RuntimeError("尚未选择或初始化工作区")
+        lancedb=_lancedb()
         db_path=Path(_p("DB_PATH"))
         db_path.mkdir(parents=True,exist_ok=True); return lancedb.connect(db_path)
 def table():
     with _operation_snapshot():
         if not _p("_WORKSPACE").initialized:return None
-        d=db();name=_active_descriptor().get("table")
-        if not name:return None
+        name=_active_descriptor().get("table")
+        if not name or not Path(_p("DB_PATH")).exists():return None
+        d=db()
         # table_names() is paginated (ten by default); an active generation can be
         # outside its first page. Open the exact atomically published name instead.
         try:return d.open_table(name)

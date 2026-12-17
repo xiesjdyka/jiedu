@@ -29,11 +29,24 @@ MAX_TEXT = 512 * 1024
 MAX_LINE = 8 * 1024 * 1024
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
 ATTACHMENT_SCAN_VERSION = 1
+_HEARTBEAT_REFRESH_SECONDS = 30.0
 _stop = threading.Event()
 
 
 def _now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def _heartbeat_due(last_sync_at: str | None, *, interval: float = _HEARTBEAT_REFRESH_SECONDS) -> bool:
+    if not last_sync_at:
+        return True
+    try:
+        previous = datetime.fromisoformat(str(last_sync_at).replace("Z", "+00:00"))
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - previous).total_seconds() >= interval
+    except ValueError:
+        return True
 
 
 def _text(value):
@@ -626,7 +639,9 @@ class LocalCompletedCollector:
             missing = allowed - found_ids
         else:
             missing = set(state["sessions"]) - found_ids - self._excluded_session_ids
-        failed = bool(missing)
+        transient_failed = bool(missing)
+        conflict_present = False
+        state_mutated = False
         for item in found:
             sid = item["session_id"]
             if allowed is not None and sid not in allowed:
@@ -639,18 +654,23 @@ class LocalCompletedCollector:
                 token = file_snapshot_token(path)
                 summary_status = item.get("status")
                 not_fully_idle = item.get("not_fully_idle")
+                short_circuit_error_ok = (
+                    not row.get("last_error")
+                    or row.get("last_error_kind") == "deterministic_conflict"
+                )
                 if (row.get("snapshot") == token
                         and row.get("summary_status") == summary_status
                         and row.get("not_fully_idle") == not_fully_idle
-                        and not row.get("last_error")
-                        and not row.get("attachment_missing")
-                        and not row.get("pending_turns")):
+                        and short_circuit_error_ok
+                        and not row.get("attachment_missing")):
                     if _stat_or_none(_journal_path(path)) is not None:
                         raise ValueError("来源正在写入，等待稳定快照")
                     wal = _wal_path(path)
                     wstat = _stat_or_none(wal)
                     if wstat is not None and wstat[1] > 0:
                         _validate_wal_header(wal)
+                    if row.get("last_error_kind") == "deterministic_conflict":
+                        conflict_present = True
                     continue
                 visible, progress, pending = messages_with_progress(item, cache_root=self.context.cache)
                 for turn_idx, step_idx, pid, content, timestamp in progress:
@@ -670,10 +690,36 @@ class LocalCompletedCollector:
                     session_key = store.ensure_session(source_key=self.source, source_session_id=sid,
                         source_instance=self.source + ":" + hashlib.sha256(str(self.root).encode()).hexdigest()[:16],
                         title=item["title"], acquisition_method="antigravity_local_readonly")["session_key"]
+                prev_attachment_missing = int(row.get("attachment_missing") or 0)
+                skip_archived_attachments = prev_attachment_missing == 0 and bool(session_key)
+                existing_ok_att_refs = None
+                if skip_archived_attachments and any(m.message_id in hashes and m.attachments for m in visible):
+                    existing_ok_att_refs = set()
+                    for att_row in store.attachment_status(session_key):
+                        mid = att_row.get("source_message_id")
+                        ref = att_row.get("source_reference")
+                        if not mid or not ref:
+                            continue
+                        is_miss = (
+                            bool(att_row.get("missing"))
+                            or str(att_row.get("status") or "").casefold() == "missing"
+                        )
+                        if not is_miss:
+                            existing_ok_att_refs.add((mid, ref))
                 available = absent = 0
                 for m in visible:
-                    if m.message_id in edited or (m.message_id in hashes and not m.attachments):
+                    if m.message_id in edited:
                         continue
+                    if m.message_id in hashes:
+                        if not m.attachments:
+                            continue
+                        if skip_archived_attachments and existing_ok_att_refs is not None:
+                            if all(
+                                bool(att.reference) and (m.message_id, att.reference) in existing_ok_att_refs
+                                for att in m.attachments
+                            ):
+                                available += len(m.attachments)
+                                continue
                     result = store.append_normalized_message(session_key, m)
                     saved += int(result["saved"])
                     refs = result["record"].get("attachments", ())
@@ -683,18 +729,29 @@ class LocalCompletedCollector:
                 row.update(session_key=session_key, snapshot=token,
                            summary_status=summary_status, not_fully_idle=not_fully_idle,
                            message_hashes=hashes, saved_messages=len(hashes), pending_turns=pending,
-                           attachment_available=available, attachment_missing=absent, last_error=None)
+                           attachment_available=available, attachment_missing=absent,
+                           last_error=None, last_error_kind=None)
                 if edited or removed:
-                    failed = True
+                    conflict_present = True
+                    row["last_error_kind"] = "deterministic_conflict"
                     row["last_error"] = "来源有改写或分叉，保留已归档版本；其他可核实的新消息已同步"
+                state_mutated = True
             except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:
-                failed = True
+                transient_failed = True
+                row["last_error_kind"] = "transient"
                 row["last_error"] = "当前会话无法核验，原归档保留：" + type(exc).__name__
+                state_mutated = True
             write_object(self.state_path, state, backup=True)
-        state["last_error"] = "有来源尚未核验，原归档保留" if failed else None
-        if not failed:
-            state["last_sync_at"] = _now()
-        write_object(self.state_path, state, backup=True)
+        new_last_error = "有来源尚未核验，原归档保留" if (transient_failed or conflict_present) else None
+        if state.get("last_error") != new_last_error:
+            state["last_error"] = new_last_error
+            state_mutated = True
+        if not transient_failed:
+            if state_mutated or _heartbeat_due(state.get("last_sync_at")):
+                state["last_sync_at"] = _now()
+                state_mutated = True
+        if state_mutated:
+            write_object(self.state_path, state, backup=True)
         return {**self.status(), "saved_this_sync": saved}
 
     def sync(self):

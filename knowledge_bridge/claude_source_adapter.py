@@ -307,13 +307,41 @@ def _safe_string(value, limit=240):
     return value[:limit] if isinstance(value, str) else ""
 
 
+_TOOL_BOUNDARY_BLOCKS = frozenset({
+    "tool_use",
+    "tool_result",
+    "server_tool_use",
+    "mcp_tool_use",
+    "mcp_tool_result",
+    "web_search_tool_result",
+    "web_fetch_tool_result",
+    "code_execution_tool_result",
+    "bash_code_execution_tool_result",
+    "text_editor_code_execution_tool_result",
+    "tool_search_tool_result",
+})
+_KNOWN_CONTENT_BLOCKS = _TOOL_BOUNDARY_BLOCKS | frozenset({
+    "text",
+    "thinking",
+    "redacted_thinking",
+    "image",
+    "document",
+    "search_result",
+    "citation",
+    "citations",
+    "container_upload",
+    "compaction",
+    "voice_note",
+})
+
+
 def _text(parts, *, assistant):
     if not isinstance(parts, list):
         return ""
     start = 0
     if assistant:
         for index, block in enumerate(parts):
-            if isinstance(block, dict) and block.get("type") in ("tool_use", "tool_result"):
+            if isinstance(block, dict) and isinstance(block.get("type"), str) and block.get("type") in _TOOL_BOUNDARY_BLOCKS:
                 start = index + 1
     text = "\n".join(block["text"] for block in parts[start:]
                      if isinstance(block, dict) and block.get("type") == "text"
@@ -372,12 +400,11 @@ def _messages(tree, *, diagnostics=None):
         identity = _safe_string(row.get("uuid"))
         if not identity:
             issue('missing_message_identity');continue
-        known_blocks={'text','thinking','redacted_thinking','tool_use','tool_result','image','document'}
         visible_blocks=row['content']
         if sender=='assistant':
-            last_tool=max((i for i,block in enumerate(visible_blocks) if isinstance(block,dict) and block.get('type') in ('tool_use','tool_result')),default=-1)
+            last_tool=max((i for i,block in enumerate(visible_blocks) if isinstance(block,dict) and isinstance(block.get('type'),str) and block.get('type') in _TOOL_BOUNDARY_BLOCKS),default=-1)
             visible_blocks=visible_blocks[last_tool+1:]
-        if any(not isinstance(block,dict) or not isinstance(block.get('type'),str) or block.get('type') not in known_blocks or
+        if any(not isinstance(block,dict) or not isinstance(block.get('type'),str) or block.get('type') not in _KNOWN_CONTENT_BLOCKS or
                (block.get('type')=='text' and not isinstance(block.get('text'),str)) for block in visible_blocks):
             issue('unknown_content_block')
             # Do not publish a partial guess under a stable message ID. When
@@ -583,7 +610,9 @@ class ClaudeSourceAdapter:
                 "resume_policy": value.get("resume_policy", "selected"),
                 "selected_session_ids": value.get("selected_session_ids", []),
                 "sessions": value.get("sessions", {}), "last_sync_at": value.get("last_sync_at"),
-                "last_error": value.get("last_error"), "current_decode_errors": value.get("current_decode_errors", 0),
+                "last_error": value.get("last_error"),
+                "last_error_transient": value.get("last_error_transient"),
+                "current_decode_errors": value.get("current_decode_errors", 0),
                 "decode_diagnostics": value.get("decode_diagnostics", []),
                 "historical_decode_errors": value.get("historical_decode_errors", 0),
                 "recovered_current_records": value.get("recovered_current_records", 0),
@@ -748,13 +777,17 @@ class ClaudeSourceAdapter:
                     ).hexdigest()
                 except OSError:
                     current_sig = None
+                short_circuit_error_ok = (
+                    not state.get("last_error")
+                    or state.get("last_error_transient") is False
+                )
                 if (current_sig is not None
                         and state.get("cache_signature") == current_sig
                         and state.get("cache_parser_version") == PARSER_VERSION
                         and state.get("cache_profile_id") == self.profile_id
                         and state.get("cache_policy_signature") == policy_sig
                         and state.get("current_state_verified") is True
-                        and not state.get("last_error")
+                        and short_circuit_error_ok
                         and not state.get("current_decode_errors")
                         and self._profile_healed_from is None):
                     if _heartbeat_due(state.get("last_sync_at")):
@@ -767,6 +800,7 @@ class ClaudeSourceAdapter:
                 trees, errors, verified = self._trees()
             except Exception as exc:
                 state["last_error"] = "Claude 本机缓存快照或解码失败：" + type(exc).__name__
+                state["last_error_transient"] = True
                 state["cache_signature"] = None
                 write_object(self.state_path, state, backup=True)
                 return {**self.status(), "saved_this_sync": 0}
@@ -778,6 +812,7 @@ class ClaudeSourceAdapter:
                 state["current_checked_at"] = _now()
                 state["cache_signature"] = None
                 state["last_error"] = "未找到可用的 Claude 本机缓存目录；请启动桌面版 Claude 或手动指定缓存目录"
+                state["last_error_transient"] = True
                 write_object(self.state_path, state, backup=True)
                 return {**self.status(), "saved_this_sync": 0}
             self._record_discovered_metadata(state)
@@ -794,6 +829,7 @@ class ClaudeSourceAdapter:
             missing_selected = selected - set(trees)
             if missing_selected:
                 state["last_error"] = "已选择的 Claude 会话当前不在可读本机缓存；原档案保留"
+            has_transient_error = bool(errors or not verified or missing_selected)
             store = ArchiveStore(self.context, recover=False)
             saved = 0
             for sid, tree in trees.items():
@@ -832,9 +868,14 @@ class ClaudeSourceAdapter:
                         try:
                             result = store.append_normalized_message(session["session_key"], message, materialize=False)
                         except (OSError, ValueError) as exc:
+                            issue_reason = ('archive_message_conflict'
+                                            if isinstance(exc, ValueError) and str(exc) == '同一原始消息ID出现冲突内容'
+                                            else 'archive_message_write_error')
+                            if issue_reason == 'archive_message_write_error':
+                                has_transient_error = True
                             message_issues.append({'tree_index':message.provenance['tree_index'],
                                 'message_id':message.message_id, 'status':'needs_review',
-                                'reason':'archive_message_conflict' if isinstance(exc,ValueError) and str(exc)=='同一原始消息ID出现冲突内容' else 'archive_message_write_error',
+                                'reason':issue_reason,
                                 'exception_type':type(exc).__name__})
                             continue
                         if result["saved"]:
@@ -859,10 +900,12 @@ class ClaudeSourceAdapter:
                                last_checked_at=_now())
                     if needs_review:state['last_error']='有 Claude 源消息需核对；其余正常消息已保留'
                 except (OSError, ValueError) as exc:
+                    has_transient_error = True
                     row["last_error"] = type(exc).__name__ + ": " + str(exc)[:240]
                     state["last_error"] = "有 Claude 会话未完成归档；原记录保留"
                 write_object(self.state_path, state, backup=True)
-            if current_sig is not None and verified and not errors and not state.get("last_error"):
+            state["last_error_transient"] = bool(has_transient_error) if state.get("last_error") else False
+            if current_sig is not None and verified and not errors and not has_transient_error:
                 state["cache_signature"] = current_sig
                 state["cache_parser_version"] = PARSER_VERSION
                 state["cache_profile_id"] = self.profile_id
@@ -888,6 +931,8 @@ def run(interval=10.0, stop_event=None):
                     with adapter.lock:
                         state = adapter._load()
                         state["last_error"] = "Claude 采集检查未完成：" + type(exc).__name__
+                        state["last_error_transient"] = True
+                        state["cache_signature"] = None
                         write_object(adapter.state_path, state, backup=True)
             except Exception:
                 pass

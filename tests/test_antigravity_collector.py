@@ -28,11 +28,14 @@ def field(k, val):
     return var(k*8+2) + var(len(val)) + val
 
 
-def step(kind, text, mid, hidden=False, tool_call=False):
+def step(kind, text, mid, hidden=False, tool_call=False, media=()):
     user = kind == 14
     md = field(3, 4 if user else 2)
     body = field(2 if user else 1, text) + field(19 if user else 6, mid)
-    if not user:
+    if user:
+        for item in media:
+            body += field(9, item)
+    else:
         body += field(4, "private thinking") + field(5, "tool arguments")
         if tool_call:
             body += field(7, b"tool-call-envelope")
@@ -427,3 +430,195 @@ class AntigravityCollectorTests(unittest.TestCase):
         a = _media(field(5, str(outside)), self.directory, 0)
         self.assertIsNone(a.local_path)
         self.assertIsNone(a.inline_data)
+
+    def test_deterministic_conflict_pending_legacy_heartbeat_attachment_skip_and_rmtree_retry(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+        from knowledge_bridge import antigravity_source
+        from knowledge_bridge.archive_store import ArchiveStore
+        from knowledge_bridge.durable_state import read_object, write_object
+
+        # 1. Session with image attachment + running pending turn (status=RUNNING, not_fully_idle=1)
+        media_blob = field(1, "image/png") + field(2, b"\x89PNG\r\n\x1a\nfictional-png") + field(9, "shot.png")
+        s_img = step(14, "看图", "u-img", media=[media_blob])
+        sid, path = self.fixture([
+            s_img,
+            step(15, "收到图片", "a-img"),
+            step(14, "等待回复中", "u-pending"),
+            step(15, "正在调用工具...", "a-prog", tool_call=True),
+        ])
+        with closing(sqlite3.connect(self.index)) as db, db:
+            db.execute("alter table conversation_summaries add column status text default 'CASCADE_RUN_STATUS_IDLE'")
+            db.execute("alter table conversation_summaries add column not_fully_idle int default 0")
+            db.execute(
+                "update conversation_summaries set status='CASCADE_RUN_STATUS_RUNNING', not_fully_idle=1 where conversation_id=?",
+                (sid,),
+            )
+        self.enable()
+        first = self.ad.sync()
+        self.assertEqual(3, first["saved_this_sync"])
+        self.assertEqual(1, first["sessions"][sid]["pending_turns"])
+        self.assertEqual(1, first["sessions"][sid]["attachment_available"])
+        self.assertEqual(0, first["sessions"][sid]["attachment_missing"])
+
+        # 2. Pending turn with unchanged disk/summary MUST short-circuit (0 messages_with_progress calls)
+        with patch.object(antigravity_source, "messages_with_progress", wraps=antigravity_source.messages_with_progress) as spy_mwp:
+            res_pending_sc = self.ad.sync()
+            self.assertEqual(0, res_pending_sc["saved_this_sync"])
+            self.assertEqual(0, spy_mwp.call_count)
+
+        # 3. Finish turn & append a new message: already-archived image message MUST NOT be re-passed to append_normalized_message
+        with closing(sqlite3.connect(self.index)) as db, db:
+            db.execute(
+                "update conversation_summaries set status='CASCADE_RUN_STATUS_IDLE', not_fully_idle=0 where conversation_id=?",
+                (sid,),
+            )
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("insert into steps values (?,?,?,?,?,?)", (4, *step(15, "新回复内容", "a-new")))
+        orig_append = ArchiveStore.append_normalized_message
+        seen_mids = []
+        def _spy_append(store_self, session_key, message, *args, **kwargs):
+            seen_mids.append(message.message_id)
+            return orig_append(store_self, session_key, message, *args, **kwargs)
+        with patch.object(ArchiveStore, "append_normalized_message", _spy_append):
+            res_new = self.ad.sync()
+        self.assertEqual(1, res_new["saved_this_sync"])
+        self.assertEqual(1, len(seen_mids))
+        self.assertEqual(1, res_new["sessions"][sid]["attachment_available"])
+        self.assertEqual(0, res_new["sessions"][sid]["attachment_missing"])
+
+        # 4. Edit old step -> deterministic_conflict: next unchanged polls short-circuit AND refresh 30s heartbeat
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("update steps set step_payload=? where idx=1", (step(15, "被改写的回复", "a-img")[3],))
+        conflict_res = self.ad.sync()
+        self.assertEqual("deterministic_conflict", read_object(self.ad.state_path)["sessions"][sid]["last_error_kind"])
+        self.assertIsNotNone(conflict_res["sessions"][sid]["last_error"])
+        self.assertIsNotNone(conflict_res["last_error"])
+        self.assertIsNotNone(conflict_res["last_sync_at"])
+
+        # Backdate last_sync_at > 30s -> unchanged sync must STILL do 0 reads AND refresh heartbeat so live != stale
+        stale_ts = (datetime.now(timezone.utc) - timedelta(seconds=95)).isoformat()
+        st = read_object(self.ad.state_path)
+        st["last_sync_at"] = stale_ts
+        write_object(self.ad.state_path, st)
+
+        with patch.object(antigravity_source, "messages_with_progress", wraps=antigravity_source.messages_with_progress) as spy_sc:
+            hb_res = self.ad.sync()
+            self.assertEqual(0, spy_sc.call_count)
+            self.assertIsNotNone(hb_res["last_error"])
+            self.assertNotEqual(stale_ts, hb_res["last_sync_at"])
+            refreshed = datetime.fromisoformat(hb_res["last_sync_at"].replace("Z", "+00:00"))
+            self.assertLess((datetime.now(timezone.utc) - refreshed).total_seconds(), 15)
+
+        # 5. Legacy state (last_error present, last_error_kind missing) MUST rescan once to classify
+        st_legacy = read_object(self.ad.state_path)
+        st_legacy["sessions"][sid].pop("last_error_kind", None)
+        write_object(self.ad.state_path, st_legacy)
+        with patch.object(antigravity_source, "messages_with_progress", wraps=antigravity_source.messages_with_progress) as spy_legacy:
+            self.ad.sync()
+            self.assertEqual(1, spy_legacy.call_count)
+            self.assertEqual("deterministic_conflict", read_object(self.ad.state_path)["sessions"][sid]["last_error_kind"])
+
+        # 6. Hot-WAL snapshot temp cleanup AV PermissionError MUST retry and NOT clobber read results
+        wal_sid = str(uuid.uuid4())
+        wal_path = self.directory / (wal_sid + ".db")
+        writer = sqlite3.connect(wal_path)
+        self.addCleanup(writer.close)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("create table steps (idx int, step_type int, status int, step_format int, step_payload blob, created_at text)")
+        writer.execute("insert into steps values (?,?,?,?,?,?)", (0, *step(14, "热WAL成功读出", "u-wal")))
+        writer.commit()
+        rmtree_calls = []
+        def _flaky_rmtree(target, *args, **kwargs):
+            rmtree_calls.append(target)
+            raise PermissionError("simulated AV lock")
+        with patch.object(antigravity_source.shutil, "rmtree", side_effect=_flaky_rmtree), \
+             patch.object(antigravity_source.time, "sleep"):
+            with antigravity_source.snapshot(wal_path, cache_root=self.context.cache) as snap_db:
+                cnt = snap_db.execute("select count(*) from steps").fetchone()[0]
+        self.assertEqual(1, cnt)
+        self.assertEqual(3, len(rmtree_calls))
+
+    def test_cleanup_tmpdir_safe_when_stderr_none_or_closed_and_attachment_skip_matches_ref(self):
+        import io
+        import sys
+        from unittest.mock import patch
+        from knowledge_bridge import antigravity_source
+        from knowledge_bridge.archive_store import ArchiveStore
+        from knowledge_bridge.durable_state import read_object
+
+        # P1 #2a: sys.stderr is None MUST NOT fall back to sys.stdout
+        dummy_dir = self.root / "locked_tmp"
+        dummy_dir.mkdir()
+        stdout_buf = io.StringIO()
+        with patch.object(sys, "stderr", None), \
+             patch.object(sys, "stdout", stdout_buf), \
+             patch.object(antigravity_source.shutil, "rmtree", side_effect=PermissionError("locked")), \
+             patch.object(antigravity_source.time, "sleep"):
+            ok = antigravity_source._cleanup_tmpdir(dummy_dir, delays=(0.01,))
+        self.assertFalse(ok)
+        self.assertEqual("", stdout_buf.getvalue())
+
+        # P1 #2b: closed sys.stderr inside snapshot() finally MUST NOT raise or clobber read results
+        wal_sid = str(uuid.uuid4())
+        wal_path = self.directory / (wal_sid + ".db")
+        writer = sqlite3.connect(wal_path)
+        self.addCleanup(writer.close)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("create table steps (idx int, step_type int, status int, step_format int, step_payload blob, created_at text)")
+        writer.execute("insert into steps values (?,?,?,?,?,?)", (0, *step(14, "关闭stderr仍成功读出", "u-closed-stderr")))
+        writer.commit()
+        closed_stderr = io.StringIO()
+        closed_stderr.close()
+        with patch.object(sys, "stderr", closed_stderr), \
+             patch.object(antigravity_source.shutil, "rmtree", side_effect=PermissionError("av-lock")), \
+             patch.object(antigravity_source.time, "sleep"):
+            with antigravity_source.snapshot(wal_path, cache_root=self.context.cache) as snap_db:
+                cnt = snap_db.execute("select count(*) from steps").fetchone()[0]
+        self.assertEqual(1, cnt)
+
+        # P2 #5: Pure-image / same-text attachment replacement MUST NOT be skipped by count equality
+        media_a = field(1, "image/png") + field(2, b"\x89PNG\r\n\x1a\nimage-alpha") + field(9, "a.png")
+        media_b = field(1, "image/png") + field(2, b"\x89PNG\r\n\x1a\nimage-beta-replaced") + field(9, "b.png")
+        sid, path = self.fixture([
+            step(14, "", "u-pure-img", media=[media_a]),
+            step(15, "已收到图A", "a-1"),
+        ])
+        self.enable()
+        first = self.ad.sync()
+        self.assertEqual(2, first["saved_this_sync"])
+        skey = read_object(self.ad.state_path)["sessions"][sid]["session_key"]
+        store = ArchiveStore(self.context, recover=False)
+        refs_before = {row["source_reference"] for row in store.attachment_status(skey)}
+        self.assertEqual(1, len(refs_before))
+
+        # Replace attachment in the same pure-image message (same message_id, same empty text, count still 1)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("update steps set step_payload=? where idx=0", (step(14, "", "u-pure-img", media=[media_b])[3],))
+        orig_append = ArchiveStore.append_normalized_message
+        appended_mids = []
+        def _spy_append(store_self, session_key, message, *args, **kwargs):
+            appended_mids.append(message.message_id)
+            return orig_append(store_self, session_key, message, *args, **kwargs)
+        with patch.object(ArchiveStore, "append_normalized_message", _spy_append):
+            second = self.ad.sync()
+        self.assertEqual(1, len(appended_mids))
+        self.assertEqual(1, second["sessions"][sid]["attachment_available"])
+        refs_after = {row["source_reference"] for row in store.attachment_status(skey)}
+        self.assertEqual(2, len(refs_after))
+        self.assertTrue(refs_after - refs_before)
+
+        # If ledger row has missing=True (even without status='missing'), MUST NOT skip
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("insert into steps values (?,?,?,?,?,?)", (2, *step(15, "追加一条触发重扫", "a-2")))
+        fake_missing = [
+            {**row, "missing": True, "status": "available"}
+            for row in store.attachment_status(skey)
+        ]
+        appended_mids.clear()
+        with patch.object(ArchiveStore, "attachment_status", return_value=fake_missing), \
+             patch.object(ArchiveStore, "append_normalized_message", _spy_append):
+            self.ad.sync()
+        self.assertEqual(2, len(appended_mids))
