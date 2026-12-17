@@ -204,6 +204,97 @@ def _parse_inline_list(text: str) -> list:
     return items
 
 
+def _parse_block_scalar_header(val: str) -> tuple[str, str, int | None] | None:
+    """Parse YAML block scalar indicator such as |, |-, |+, >, >-, >+, |2, >-2."""
+    if not val or val[0] not in {'|', '>'}:
+        return None
+    style = val[0]
+    chomp = ''
+    explicit_indent: int | None = None
+    for ch in val[1:]:
+        if ch in {'+', '-'} and not chomp:
+            chomp = ch
+        elif ch in '123456789' and explicit_indent is None:
+            explicit_indent = int(ch)
+        else:
+            return None
+    return style, chomp, explicit_indent
+
+
+def _read_block_scalar(
+    lines: list[str],
+    idx: int,
+    parent_indent: int,
+    style: str,
+    chomp: str,
+    explicit_indent: int | None,
+) -> tuple[str, int]:
+    """Read a YAML literal (|) or folded (>) block scalar starting at lines[idx]."""
+    block_indent: int | None = (parent_indent + explicit_indent) if explicit_indent is not None else None
+    if block_indent is None:
+        probe = idx
+        while probe < len(lines) and not lines[probe].strip():
+            probe += 1
+        if probe < len(lines):
+            first_indent = len(lines[probe]) - len(lines[probe].lstrip(' \t'))
+            if first_indent > parent_indent:
+                block_indent = first_indent
+    if block_indent is None:
+        empty_count = 0
+        while idx < len(lines) and not lines[idx].strip():
+            empty_count += 1
+            idx += 1
+        return ('\n' * empty_count) if chomp == '+' else '', idx
+
+    collected: list[tuple[str, bool]] = []
+    while idx < len(lines):
+        line = lines[idx]
+        if not line.strip():
+            extra = line[block_indent:] if (style == '|' and len(line) > block_indent) else ''
+            collected.append((extra, not bool(extra)))
+            idx += 1
+            continue
+        indent = len(line) - len(line.lstrip(' \t'))
+        if indent < block_indent:
+            break
+        collected.append((line[block_indent:], False))
+        idx += 1
+
+    trailing_empty = 0
+    while trailing_empty < len(collected) and collected[len(collected) - 1 - trailing_empty][1]:
+        trailing_empty += 1
+    content_lines = collected[:len(collected) - trailing_empty]
+    if not content_lines:
+        return ('\n' * trailing_empty) if chomp == '+' else '', idx
+
+    if style == '|':
+        body_text = '\n'.join(text for text, _ in content_lines)
+    else:
+        out: list[str] = []
+        prev_kind: str | None = None
+        empty_count = 0
+        for text, is_empty in content_lines:
+            if is_empty:
+                empty_count += 1
+                continue
+            cur_kind = 'more' if text.startswith((' ', '\t')) else 'normal'
+            if prev_kind is None:
+                out.append(('\n' * empty_count) + text)
+            elif prev_kind == 'normal' and cur_kind == 'normal':
+                out.append((' ' if empty_count == 0 else ('\n' * empty_count)) + text)
+            else:
+                out.append(('\n' * (empty_count + 1)) + text)
+            prev_kind = cur_kind
+            empty_count = 0
+        body_text = ''.join(out)
+
+    if chomp == '-':
+        return body_text, idx
+    if chomp == '+':
+        return body_text + ('\n' * (1 + trailing_empty)), idx
+    return body_text + '\n', idx
+
+
 def parse_frontmatter(text: str) -> tuple[dict, str]:
     """Lightweight, deterministic YAML frontmatter parser (no PyYAML required)."""
     match = re.match(r'\A\ufeff?---\r?\n(.*?)\r?\n---(?:\r?\n|$)', text, re.S)
@@ -227,7 +318,12 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
         val = _strip_yaml_comment(rest).strip()
         idx += 1
         if val:
-            if val.startswith('[') and val.endswith(']'):
+            block_header = _parse_block_scalar_header(val)
+            if block_header is not None:
+                style, chomp, explicit_indent = block_header
+                scalar, idx = _read_block_scalar(lines, idx, 0, style, chomp, explicit_indent)
+                meta[key] = scalar
+            elif val.startswith('[') and val.endswith(']'):
                 meta[key] = _parse_inline_list(val)
             elif val.startswith('{') and val.endswith('}'):
                 meta[key] = _parse_inline_dict(val) or {}
@@ -250,6 +346,14 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
             if sub_stripped.startswith('-'):
                 after_dash = _strip_yaml_comment(sub_stripped[1:]).strip()
                 idx += 1
+                item_block = _parse_block_scalar_header(after_dash)
+                if item_block is not None:
+                    style, chomp, explicit_indent = item_block
+                    scalar, idx = _read_block_scalar(lines, idx, indent, style, chomp, explicit_indent)
+                    cleaned = scalar.strip() if key in _STRING_LIST_KEYS else scalar
+                    if cleaned or key not in _STRING_LIST_KEYS:
+                        items.append(cleaned)
+                    continue
                 if key in _STRING_LIST_KEYS:
                     cleaned = _strip_quotes(after_dash)
                     if cleaned:

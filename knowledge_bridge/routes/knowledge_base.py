@@ -135,6 +135,8 @@ def api_internal_mcp_search(request:Request,payload:InternalSearchRequest):
     if (revision and (not permissions.path.exists() or hashlib.sha256(permissions.path.read_bytes()).hexdigest()!=revision)) or not registry.identity_current(identity):
         raise HTTPException(403,'检索期间权限或身份已变化')
     registry.mark_read_success(identity,payload.scope,'console_semantic_search')
+    from ..redaction import redact_search_result
+    result=redact_search_result(result)
     result['retrieval_process']='console_single_instance'
     return result
 

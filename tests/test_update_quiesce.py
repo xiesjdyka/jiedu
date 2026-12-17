@@ -184,5 +184,40 @@ class CooperativeUpdateTests(unittest.TestCase):
             if resume_thread:resume_thread.join(1)
             for thread in created:thread.join(1)
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows LOCALAPPDATA fallback')
+    def test_maintenance_path_falls_back_when_localappdata_missing(self):
+        from knowledge_bridge import update_quiesce
+
+        program = self.root / 'program'
+        env_without = {k: v for k, v in os.environ.items() if k.upper() != 'LOCALAPPDATA'}
+        known_dir = self.root / 'known_local'
+        fake_home = self.root / 'fake_home'
+
+        # 1. Missing LOCALAPPDATA -> uses Windows KnownFolder when available
+        with patch.dict(os.environ, env_without, clear=True), \
+             patch.object(update_quiesce, '_known_folder_local_appdata', return_value=known_dir):
+            resolved = maintenance_path(program)
+        self.assertIsNotNone(resolved)
+        self.assertEqual(known_dir.resolve() / 'Jiedu' / 'update-maintenance', resolved.parent)
+
+        # 2. Missing LOCALAPPDATA + KnownFolder failure -> falls back to Path.home() / AppData / Local
+        with patch.dict(os.environ, env_without, clear=True), \
+             patch.object(update_quiesce, '_known_folder_local_appdata', return_value=None), \
+             patch.object(Path, 'home', return_value=fake_home):
+            resolved_home = maintenance_path(program)
+        self.assertIsNotNone(resolved_home)
+        self.assertEqual((fake_home / 'AppData' / 'Local').resolve() / 'Jiedu' / 'update-maintenance', resolved_home.parent)
+
+        # 3. Live Windows KnownFolder API call (unmocked) resolves a real existing directory
+        live_known = update_quiesce._known_folder_local_appdata()
+        self.assertIsNotNone(live_known)
+        self.assertTrue(live_known.is_dir())
+        if os.environ.get('LOCALAPPDATA'):
+            self.assertEqual(Path(os.environ['LOCALAPPDATA']).resolve(), live_known.resolve())
+        with patch.dict(os.environ, env_without, clear=True):
+            live_path = maintenance_path(program)
+        self.assertIsNotNone(live_path)
+        self.assertEqual(live_known.resolve() / 'Jiedu' / 'update-maintenance', live_path.parent)
+
 
 if __name__=='__main__':unittest.main()

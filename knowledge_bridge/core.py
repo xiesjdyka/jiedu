@@ -8,6 +8,7 @@ import lancedb
 import numpy as np
 import pyarrow as pa
 from ._lazy_paths import lazy_paths
+from .redaction import SECRET_PATTERNS, redact_secrets as redact
 from .workspace import FORMAL_LAYERS, PROGRAM_ROOT, active_workspace, on_workspace_switch
 from .index_gate import IndexBusyError, IndexWriteGate
 
@@ -56,11 +57,6 @@ def _operation_snapshot():
         _OP_SNAPSHOT.reset(token)
 EXCLUDED = {".jiedu", ".obsidian", ".knowledge-bridge", ".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build"}
 DEDICATED_MEMORY_SOURCES={"00_系统/我的长期画像.md","00_系统/AI协作规则.md","00_系统/AI错误与教训.md"}
-SECRET_PATTERNS = [
-    re.compile(r"(?i)(authorization\s*:\s*(?:bearer|basic)\s+)[^\s]+"),
-    re.compile(r"(?i)\b(api[_ -]?key|password|passwd|token|secret)\b\s*[:=]\s*[^\s,;]+"),
-    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
-]
 _model = None
 _model_error = None
 _model_load_ms = None
@@ -109,9 +105,6 @@ def scan_files():
     with _operation_snapshot():
         vault = _vault_path()
         return sorted(p for name in FORMAL_LAYERS for p in (vault/name).rglob("*.md") if is_allowed(p))
-def redact(text: str):
-    for p in SECRET_PATTERNS: text = p.sub(lambda m: (m.group(1) if m.lastindex else "") + "[REDACTED]", text)
-    return text
 def sha(text: str): return hashlib.sha256(text.encode("utf-8")).hexdigest()
 def layer_project(source: str):
     parts = Path(source).parts; layer = parts[0] if parts else "根目录"
@@ -410,8 +403,6 @@ def table():
         except ValueError as exc:
             if 'was not found' in str(exc):return None
             raise
-def _fts(t):
-    t.create_fts_index("content",replace=True,base_tokenizer="ngram",ngram_min_length=2,ngram_max_length=4,stem=False,remove_stop_words=False,ascii_folding=False,with_position=True)
 def _source_version(files):
     compact={path:{'hash':item.get('hash'),'chunks':item.get('chunks')} for path,item in sorted(files.items())}
     return hashlib.sha256(json.dumps(compact,ensure_ascii=False,separators=(',',':')).encode('utf-8')).hexdigest()
@@ -452,13 +443,10 @@ def _sync_locked(paths=None,operation='incremental'):
                     for r,v in zip(rows,vectors): r["vector"]=v.tolist()
                     if t is None:
                         table_name=_active_descriptor().get("table") or "chunks"
-                        t=db().create_table(table_name,data=rows);_fts(t)
+                        t=db().create_table(table_name,data=rows)
                     else: t.add(_project_rows_for_table(t,rows))
                     added_rows.extend(rows)
                 s["files"][source]={"hash":h,"mtime":p.stat().st_mtime,"chunks":len(rows)}
-            if t and (changed or deleted):
-                try:_fts(t)
-                except Exception: pass
             result={"status":"incremental_synced","operation":operation,"generation":descriptor.get('generation'),
                     "added_or_modified":len(changed),"deleted":len(deleted),"unchanged":len(unchanged),"embedded_chunks":len(added_rows),
                     "changed_paths":[x[0] for x in changed],"deleted_paths":deleted,"source_version_before":before_version,
@@ -498,7 +486,7 @@ def rebuild_index(*,lock_timeout:float=8.0,operation:str="manual_rebuild"):
                 state_relative=f"generations/state-{generation}.json"
                 state_path=ws.index_root("formal")/state_relative
                 if rows:
-                    created=db().create_table(table_name,data=rows);_fts(created)
+                    created=db().create_table(table_name,data=rows)
                     written=created.to_arrow().to_pylist()
                     if len(written)!=len(rows) or len({row["chunk_id"] for row in written})!=len(rows):
                         db().drop_table(table_name)
@@ -551,10 +539,6 @@ def _lexical_terms(query):
     for run in re.findall(r"[\u3400-\u9fff]+",query):
         for size in (4,3,2):
             terms.extend(run[i:i+size] for i in range(len(run)-size+1) if run[i:i+size] not in _LEXICAL_STOP)
-    if any(x in query for x in ("不满","纠正","纠错","不满意")):
-        terms.extend(("不对","不是","不要","纠正","纠错","误解","擅自","幻觉","停止重试"))
-    if any(x in query for x in ("跨聊天","跨对话","长期认识","记住我")):
-        terms.extend(("新对话","聊天窗口","长期协作","记住","上下文","迁移","协作档案","带走"))
     return list(dict.fromkeys(terms))
 
 def _expand_project_filter(project:str|None,entities=None):
@@ -603,28 +587,11 @@ def _matches_filters(row,source_type=None,folder=None,project=None,expanded_name
             return False
     return True
 
-def _historical_intent(query): return any(x in query for x in ("以前","过去","当时","后来","什么时候","开始","曾经","聊天","对话","记得","长期认识"))
 def _quality(row,query):
     content=row.get("content","").strip(); factor=1.0
     if row.get("source_type")=="raw_chat_metadata": factor*=.18
     if re.fullmatch(r"(?:\[\[[^]]+\]\]|\[[^]]+\]\([^)]+\))\s*",content): factor*=.18
     elif len(content)<45: factor*=.68
-    if _historical_intent(query):
-        if row.get("source_type")=="raw_chat": factor*=1.38
-        elif row.get("knowledge_layer")=="00_系统": factor*=.52
-        else: factor*=.8
-        if query.lstrip().startswith("我") and any(x in query for x in ("为什么","不满","纠正")):
-            factor*=1.18 if row.get("role")=="USER" else .94
-    elif any(x in query for x in ("系统规则","知识库规则","配置规则","规范")) and row.get("knowledge_layer")=="00_系统": factor*=1.3
-    if any(x in query for x in ("不满","纠正","纠错","不满意")):
-        evidence=sum(content.count(x) for x in ("不对","不是","不要","纠正","纠错","误解","擅自","幻觉","停止重试"))
-        factor*=1+min(.32,evidence*.045)
-    if any(x in query for x in ("跨聊天","跨对话","长期认识","记住我")):
-        evidence=sum(content.count(x) for x in ("新对话","聊天窗口","长期协作","记住","上下文","迁移","协作档案","带走"))
-        factor*=1+min(.4,evidence*.065)
-    if any(x in query for x in ("主要解决","解决什么")):
-        evidence=content.count("真实需求")*4+sum(content.count(x) for x in ("完成","实现","问题","流程","交付","系统","产品设计","软件开发"))
-        factor*=1+min(.5,evidence*.055)
     return factor
 
 def _keyword_rows(query,limit,source_type=None,folder=None,project=None,*,entities=None):

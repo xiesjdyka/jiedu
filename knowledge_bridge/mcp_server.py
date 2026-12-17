@@ -1,10 +1,12 @@
-import hashlib,inspect,os,re
+import hashlib,inspect,json,os,re
 from datetime import datetime,timezone
+from pathlib import Path
 from threading import Lock
 from typing import Annotated
 from pydantic import Field
 from .mcp_protocol import server
-from .core import message_context,all_rows
+from .core import message_context,table as core_table
+from .redaction import redact_search_result
 from .source_reading import read_source
 from .retrieval import retrieve
 from .memory_control import require_interface,record_call,bootstrap_documents,project_detail,raw_message
@@ -24,29 +26,74 @@ if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,63}",CLIENT_ID):CLIENT_ID="other"
 _REGISTRY = _PERMISSIONS = _IDENTITY = _GATE = None
 _ACCESS_LOCK = Lock()
 _ACCESS_READY = False
+_ACCESS_WORKSPACE_ID: str | None = None
+_ACCESS_WORKSPACE_ROOT: str | None = None
+_ACCESS_BOUND_REGISTRY = None
 
 
 def _ensure_access_ready():
     global _REGISTRY, _PERMISSIONS, _IDENTITY, _GATE, _ACCESS_READY
+    global _ACCESS_WORKSPACE_ID, _ACCESS_WORKSPACE_ROOT, _ACCESS_BOUND_REGISTRY
     secret = os.getenv("KNOWLEDGE_BRIDGE_CLIENT_SECRET")
     with _ACCESS_LOCK:
-        if not _ACCESS_READY:
-            validate_settings(load_settings())
-            workspace = active_workspace()
-            if workspace.initialized:
-                _REGISTRY = ClientIdentityRegistry(workspace)
-                _PERMISSIONS = ClientPermissionService(_REGISTRY)
-                _IDENTITY = _REGISTRY.authenticate(CLIENT_ID, secret, mark_seen=False)
-                _GATE = ClientAccessGate(_PERMISSIONS, _IDENTITY)
-            _ACCESS_READY = True
+        if _ACCESS_READY:
+            return
+        validate_settings(load_settings())
+        workspace = active_workspace()
+        if not workspace.initialized:
+            return
+        registry = ClientIdentityRegistry(workspace)
+        permissions = ClientPermissionService(registry)
+        identity = registry.authenticate(CLIENT_ID, secret, mark_seen=False)
+        gate = ClientAccessGate(permissions, identity)
+        _REGISTRY = registry
+        _PERMISSIONS = permissions
+        _IDENTITY = identity
+        _GATE = gate
+        _ACCESS_WORKSPACE_ID = workspace.workspace_id
+        _ACCESS_WORKSPACE_ROOT = str(workspace.root.resolve())
+        _ACCESS_BOUND_REGISTRY = registry
+        _ACCESS_READY = True
+
+
+def _check_workspace_bound() -> None:
+    if _ACCESS_WORKSPACE_ID is None or _REGISTRY is not _ACCESS_BOUND_REGISTRY:
+        return
+    current = active_workspace()
+    if (
+        not current.initialized
+        or current.workspace_id != _ACCESS_WORKSPACE_ID
+        or (_ACCESS_WORKSPACE_ROOT is not None and str(current.root.resolve()) != _ACCESS_WORKSPACE_ROOT)
+    ):
+        raise PermissionError("知识库已切换，请重新连接")
+    from . import workspace as _ws_mod
+    if _ws_mod._workspace_override.get() is None and _ws_mod.runtime_workspace() is None:
+        from . import knowledge_base as _kb_mod
+        config_path = Path(_kb_mod.CONFIG_PATH)
+        if config_path.is_file():
+            try:
+                saved = json.loads(config_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                saved = None
+            if isinstance(saved, dict) and isinstance(saved.get("vault_path"), str) and saved["vault_path"].strip():
+                try:
+                    cfg = _kb_mod.load()
+                    configured_root = Path(cfg["vault_path"]).resolve()
+                except (OSError, ValueError, KeyError, TypeError):
+                    raise PermissionError("知识库已切换，请重新连接") from None
+                cfg_ws_id = cfg.get("workspace_id")
+                if configured_root != current.root.resolve() or (cfg_ws_id and cfg_ws_id != _ACCESS_WORKSPACE_ID):
+                    raise PermissionError("知识库已切换，请重新连接")
 
 
 def prepare_tool_call(name):
     secret = os.getenv("KNOWLEDGE_BRIDGE_CLIENT_SECRET")
     _ensure_access_ready()
+    if name != "client_identity":
+        _check_workspace_bound()
     paired = os.getenv("KNOWLEDGE_BRIDGE_REQUIRE_PAIRED_CLIENT") == "1"
     if name != "client_identity" and (secret or paired):
-        if not _IDENTITY or not _REGISTRY.identity_current(_IDENTITY):
+        if not _IDENTITY or not _REGISTRY or not _REGISTRY.identity_current(_IDENTITY):
             raise PermissionError("客户端认证失败，或原配对已撤销")
 
 
@@ -124,6 +171,7 @@ def client_has_protected_allow() -> bool:
     if not _IDENTITY or not _IDENTITY.authenticated or _PERMISSIONS is None:
         return False
     try:
+        _check_workspace_bound()
         if _REGISTRY is not None and not _REGISTRY.identity_current(_IDENTITY):
             return False
         rules = _PERMISSIONS.policies(_IDENTITY.internal_id)
@@ -162,6 +210,7 @@ _ACCESS_MAP={
     "submit_review":("formal","submit_candidate"),
 }
 def _allow(name,approval_token=None,selector=None):
+    _check_workspace_bound()
     if _IDENTITY and _IDENTITY.status in {"invalid","revoked","rate_limited"}:raise PermissionError("客户端认证失败")
     if _IDENTITY and _IDENTITY.authenticated:
         scope,operation=_ACCESS_MAP.get(name,("formal","read"))
@@ -189,8 +238,9 @@ def _gate_result(target,decision):
 def doc(source_path,chunk_id=None,**options):return read_source(active_workspace(),source_path,chunk_id,**options)
 def _knowledge_search_impl(query:str,limit:int=10,include_raw:bool=False,approval_token:str|None=None,scope:str='formal',mode:str='hybrid',source_type:str|None=None,folder:str|None=None,project:str|None=None,candidate_budget:int=80,excerpt_budget:int=6000,audit_name:str='knowledge_search'):
     if scope not in {'formal','evidence','inbox','workspace'}:raise ValueError('无效检索范围')
+    _check_workspace_bound()
     if scope=='inbox' and not include_raw:
-        return _object_broker('search',{'scope':'inbox','query':query,'limit':limit,'search_mode':mode,'folder':folder,'project':project,'candidate_budget':candidate_budget,'excerpt_budget':excerpt_budget})
+        return redact_search_result(_object_broker('search',{'scope':'inbox','query':query,'limit':limit,'search_mode':mode,'folder':folder,'project':project,'candidate_budget':candidate_budget,'excerpt_budget':excerpt_budget}))
     options={}
     if mode!='keyword' or source_type or folder or project or candidate_budget!=80 or excerpt_budget!=6000:
         options={'mode':mode,'source_type':source_type,'folder':folder,'project':project,'candidate_budget':candidate_budget,'excerpt_budget':excerpt_budget}
@@ -206,7 +256,7 @@ def _knowledge_search_impl(query:str,limit:int=10,include_raw:bool=False,approva
         revision=hashlib.sha256(_PERMISSIONS.path.read_bytes()).hexdigest() if _PERMISSIONS and _PERMISSIONS.path.exists() else None
         result=direct_knowledge_search(query,limit,include_raw,scope,mode=mode,source_type=source_type,folder=folder,project=project,candidate_budget=candidate_budget,excerpt_budget=excerpt_budget)
         if revision and (hashlib.sha256(_PERMISSIONS.path.read_bytes()).hexdigest()!=revision or (_IDENTITY and _IDENTITY.authenticated and not _PERMISSIONS.registry.identity_current(_IDENTITY))):raise PermissionError('检索期间权限或身份已变化')
-        _mark_read(scope,audit_name);return result
+        _mark_read(scope,audit_name);return redact_search_result(result)
 
 @server.tool()
 def knowledge_search(query:str,limit:int=10,include_raw:bool=False,approval_token:str|None=None,scope:Annotated[str,Field(description='检索范围：formal=正式知识；evidence=原始对话与证据；inbox=待确认收件箱；workspace=本机资料。默认 formal。include_raw=true 时使用 evidence。',json_schema_extra={'enum':['formal','evidence','inbox','workspace']})]='formal',mode:str='hybrid',source_type:str|None=None,folder:str|None=None,project:str|None=None,candidate_budget:int=80,excerpt_budget:int=6000):
@@ -245,7 +295,7 @@ def request_knowledge_change(target_path:str,proposed_content:str,reason:str,evi
     if merge_key is not None:body['merge_key']=merge_key
     return _organizer_broker('submit',body)
 @server.tool()
-def keyword_search(query:str,limit:int=8,source_type:str|None=None,folder:str|None=None,project:str|None=None,approval_token:str|None=None):return _call("search_memory",{"query":query,"mode":"keyword","limit":limit,"approval_token":approval_token},lambda:retrieve(query,mode="keyword",scope="formal",limit=limit,source_type=source_type,folder=folder,project=project)["results"])
+def keyword_search(query:str,limit:int=8,source_type:str|None=None,folder:str|None=None,project:str|None=None,approval_token:str|None=None):return _call("search_memory",{"query":query,"mode":"keyword","limit":limit,"approval_token":approval_token},lambda:redact_search_result(retrieve(query,mode="keyword",scope="formal",limit=limit,source_type=source_type,folder=folder,project=project)["results"]))
 @server.tool()
 def vector_search(query:str,limit:int=8,source_type:str|None=None,folder:str|None=None,project:str|None=None,approval_token:str|None=None):return _knowledge_search_impl(query,limit,False,approval_token,'formal','vector',source_type,folder,project,80,6000,'vector_search')["results"]
 @server.tool()
@@ -256,6 +306,7 @@ def get_document(source_path:str,chunk_id:str|None=None,approval_token:str|None=
     Keep source_path and chunk_id when continuing next_cursor. Up to 64 KiB/page;
     complete means end of source, not that earlier source bytes were reviewed."""
     with audited(CLIENT_ID,"get_document",{"source_path":source_path,"chunk_id":chunk_id,"approval_token":approval_token},_IDENTITY.internal_id if _IDENTITY else None,_IDENTITY.status if _IDENTITY else "unavailable"):
+        _check_workspace_bound()
         if not _GATE or not _IDENTITY.authenticated:raise PermissionError("文档读取需要已认证客户端")
         from .client_access import resolve_document_target
         target=resolve_document_target(_GATE.context,source_path,chunk_id)
@@ -268,8 +319,17 @@ def get_document(source_path:str,chunk_id:str|None=None,approval_token:str|None=
         result=doc(target.relative_path,chunk_id,cursor=cursor,page_bytes=page_bytes,binding=_IDENTITY.internal_id+':'+revision)
         if (_PERMISSIONS.path.exists() and hashlib.sha256(_PERMISSIONS.path.read_bytes()).hexdigest()!=revision) or not _PERMISSIONS.registry.identity_current(_IDENTITY):raise PermissionError('读取期间权限或身份已变化')
         _mark_read(target.scope.value,'get_document');return result
+def _query_current_state_rows(limit:int)->list[dict]:
+    max_rows=max(0,int(limit))
+    if max_rows<=0:return []
+    t=core_table()
+    if t is None:return []
+    cols=[name for name in t.schema.names if name!="vector"]
+    rows=(t.search().where("knowledge_layer = '01_当前状态'").select(cols).limit(None).to_arrow().to_pylist())
+    rows.sort(key=lambda r:(str(r.get("source_path") or ""),str(r.get("chunk_id") or "")))
+    return redact_search_result(rows[:max_rows])
 @server.tool()
-def get_current_state(limit:int=20):return _call("get_project_state",{"limit":limit},lambda:_without_vectors([r for r in all_rows() if r["knowledge_layer"]=="01_当前状态"][:limit]))
+def get_current_state(limit:int=20):return _call("get_project_state",{"limit":limit},lambda:_query_current_state_rows(limit))
 @server.tool()
 def get_project_state(project:str,limit:int=20):return _call("get_project_state",{"project":project,"limit":limit},lambda:project_detail(project))
 @server.tool()
@@ -277,13 +337,14 @@ def memory_bootstrap(approval_token:str|None=None):return _call("memory_bootstra
 @server.tool()
 def search_memory(query:str,limit:int=10,include_context:bool=True,approval_token:str|None=None):
     result=_knowledge_search_impl(query,limit,False,approval_token,'formal','hybrid',None,None,None,80,6000,'search_memory')
-    if include_context:
+    if include_context and isinstance(result.get("results"),list):
         for item in result["results"]:
-            if item.get("message_id"):item["neighbor_context"]=message_context(item["message_id"],1,1)["messages"]
+            if item.get("message_id"):item["neighbor_context"]=redact_search_result(message_context(item["message_id"],1,1)["messages"])
     return result
 @server.tool()
 def get_raw_message(message_id:str,session_id:str|None=None,approval_token:str|None=None):
     with audited(CLIENT_ID,"get_raw_message",{"message_id":message_id,"session_id":session_id,"approval_token":approval_token},_IDENTITY.internal_id if _IDENTITY else None,_IDENTITY.status if _IDENTITY else "unavailable"):
+        _check_workspace_bound()
         if not _GATE or not _IDENTITY.authenticated:raise PermissionError("原始证据需要已认证客户端")
         target,decision=_GATE.raw_message(message_id,approval_token,session_id);pending=_gate_result(target,decision)
         if pending:return pending
@@ -303,6 +364,7 @@ def session_archive(session_id:str|None=None,limit:int=20,cursor:str|None=None,
                 "returned":len(rows),"total":page["total"],"has_more":page["has_more"],
                 "next_cursor":str(offset+len(rows)) if page["has_more"] else None}
     with audited(CLIENT_ID,"session_archive",{"session_id":session_id,"limit":limit,"cursor":cursor,"include_attachments":include_attachments,"approval_token":approval_token},_IDENTITY.internal_id if _IDENTITY else None,_IDENTITY.status if _IDENTITY else "unavailable"):
+        _check_workspace_bound()
         if not _GATE or not _IDENTITY.authenticated:raise PermissionError("原始证据需要已认证客户端")
         target,decision=_GATE.session_archive(session_id,limit,cursor,include_attachments,approval_token);pending=_gate_result(target,decision)
         if pending:return pending
@@ -336,6 +398,7 @@ def save_to_inbox(session_key:str,message_id:str,note:str='',approval_token:str|
     return _organizer_broker('save',{'session_key':session_key,'message_id':message_id,'note':note,'approval_token':approval_token},channel='inbox')
 
 def _organizer_broker(action,payload,channel='organizer'):
+    _check_workspace_bound()
     secret=os.getenv('KNOWLEDGE_BRIDGE_CLIENT_SECRET') or ''
     try:
         return post_console(load_settings()['console']['port'], f'/api/client-access/{channel}/{action}', payload,
@@ -497,6 +560,7 @@ def client_identity():
 @server.tool()
 def request_access_confirmation(scope:str,operation:str,selector:dict|None=None):
     """Create a bound one-time request for a paired client; it grants nothing by itself."""
+    _check_workspace_bound()
     if not _IDENTITY or not _IDENTITY.authenticated:raise PermissionError("客户端认证失败")
     if scope!="protected" or operation!="read_protected" or not selector or not selector.get("object_id"):
         raise PermissionError("证据授权必须由具体搜索或读取请求生成")
@@ -509,6 +573,7 @@ def request_access_confirmation(scope:str,operation:str,selector:dict|None=None)
 @server.tool()
 def read_protected_object(object_id:str,approval_token:str|None=None):
     """Read one explicit object through the unlocked Console broker; never lists objects."""
+    _check_workspace_bound()
     if not _IDENTITY or not _IDENTITY.authenticated:raise PermissionError("客户端认证失败")
     secret=os.getenv("KNOWLEDGE_BRIDGE_CLIENT_SECRET") or ""
     payload={"object_id":object_id,"approval_token":approval_token}
@@ -521,6 +586,7 @@ def read_protected_object(object_id:str,approval_token:str|None=None):
         raise PermissionError("受保护对象访问被拒绝") from None
 
 def _object_broker(action:str,payload:dict):
+    _check_workspace_bound()
     secret=os.getenv('KNOWLEDGE_BRIDGE_CLIENT_SECRET') or ''
     port=load_settings()['console']['port']
     try:

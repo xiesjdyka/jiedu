@@ -235,5 +235,53 @@ class IndexGenerationTests(unittest.TestCase):
             with patch.object(watcher,'VAULT',context.root):
                 self.assertEqual('03_知识/a.md',watcher._relative(extended).as_posix())
 
+    def test_rebuild_and_sync_do_not_build_unused_fts_and_quality_has_no_eval_boosts(self):
+        import knowledge_bridge.core as core
+
+        self.assertFalse(hasattr(core, "_fts"))
+        # Early eval hardcoded expansion & boost words must be removed
+        terms = core._lexical_terms("不满 跨聊天 主要解决")
+        for removed in ("停止重试", "协作档案", "带走", "幻觉", "聊天窗口"):
+            self.assertNotIn(removed, terms)
+        long_text = "这是一段足够长的普通技术记录正文，包含真实需求、不满和主要解决等普通词汇，用于验证不再触发早期评测专用硬编码加权。"
+        self.assertEqual(1.0, core._quality({"source_type": "vault_document", "content": long_text, "knowledge_layer": "00_系统"}, "我为什么不满主要解决什么跨聊天"))
+        # Reasonable demotions remain intact
+        self.assertAlmostEqual(0.18, core._quality({"source_type": "raw_chat_metadata", "content": long_text}, "测试"))
+        self.assertAlmostEqual(0.18, core._quality({"source_type": "vault_document", "content": "[[索引页]]"}, "测试"))
+        self.assertAlmostEqual(0.68, core._quality({"source_type": "vault_document", "content": "短文本"}, "测试"))
+
+        # Verify rebuild_index and incremental sync never invoke create_fts_index
+        with tempfile.TemporaryDirectory() as temporary:
+            context = initialize_workspace(Path(temporary) / "workspace")
+            (context.knowledge / "a.md").write_text("# A\n\nalpha unique body", encoding="utf-8")
+            formal = context.index_root("formal")
+            replacements = {
+                "VAULT": context.root, "_WORKSPACE": context, "DB_PATH": formal / "lancedb",
+                "STATE_PATH": formal / "state.json", "ACTIVE_INDEX_PATH": formal / "active.json",
+                "GENERATION_ROOT": formal / "generations",
+            }
+            def fake_embed(texts, **_):
+                return np.asarray([[float(i + 1), 0.0, 0.0, 1.0] for i, _ in enumerate(texts)], dtype="float32")
+            real_db = core.db
+            class _NoFTSTable:
+                def __init__(self, inner): self._inner = inner
+                def create_fts_index(self, *args, **kwargs):
+                    raise AssertionError("unused LanceDB FTS index must not be created")
+                def __getattr__(self, name): return getattr(self._inner, name)
+            class _NoFTSDB:
+                def __init__(self, inner): self._inner = inner
+                def create_table(self, *args, **kwargs): return _NoFTSTable(self._inner.create_table(*args, **kwargs))
+                def open_table(self, *args, **kwargs): return _NoFTSTable(self._inner.open_table(*args, **kwargs))
+                def __getattr__(self, name): return getattr(self._inner, name)
+            with patch.multiple(core, **replacements), \
+                 patch.object(core, "active_workspace", return_value=context), \
+                 patch.object(core, "embed", side_effect=fake_embed), \
+                 patch.object(core, "db", side_effect=lambda: _NoFTSDB(real_db())):
+                rebuilt = core.rebuild_index(operation="no_fts_rebuild")
+                self.assertEqual("rebuilt", rebuilt["status"])
+                (context.knowledge / "b.md").write_text("# B\n\nbeta unique body", encoding="utf-8")
+                synced = core.sync(paths=["03_知识/b.md"], operation="no_fts_sync")
+                self.assertEqual("incremental_synced", synced["status"])
+
 
 if __name__=="__main__":unittest.main()

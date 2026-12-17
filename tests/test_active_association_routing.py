@@ -610,6 +610,191 @@ class ActiveAssociationRoutingTests(unittest.TestCase):
         self.assertFalse(prod["results"][0]["canonical_redirect"])
         self.assertEqual([], prod["ontology_routing"]["superseded_redirects"])
 
+    def test_hybrid_rrf_preserves_trigger_guaranteed_slots_and_temporal_weights(self):
+        # 8 same-topic regular notes + 3 active trigger cards + 1 excluded trigger card
+        vector_hits = []
+        for i in range(8):
+            rel = f"02_项目/蓝绿演示/笔记_{i:02d}.md"
+            body = f"蓝绿发布回滚演练记录 {i}，包含完整流量切换检查项与回滚步骤。"
+            self._write_md(rel, f"# 演练记录 {i}\n\n{body}\n")
+            vector_hits.append({"source_path": rel, "content": body})
+
+        for idx in range(1, 4):
+            self._write_md(
+                f"03_知识/触发卡_{idx}.md",
+                "---\n"
+                "triggers: [蓝绿发布]\n"
+                "---\n"
+                f"# 触发经验卡 {idx}\n\n上线前务必冻结数据库结构变更（卡片 {idx}）。\n",
+            )
+
+        files = sorted(self.context.root.rglob("*.md"))
+        # limit=4 -> trigger_quota = min(2, 4-1) = 2: rank #1 stays regular note, #2/#3 are 2 trigger cards, #4 is regular note
+        res4 = passage_search.search(
+            "蓝绿发布回滚演练记录",
+            "formal",
+            self.context,
+            files,
+            limit=4,
+            vector_hits=vector_hits,
+            requested_mode="hybrid",
+        )
+        paths4 = [r["source_path"] for r in res4["results"]]
+        self.assertEqual(4, len(paths4))
+        self.assertTrue(paths4[0].startswith("02_项目/蓝绿演示/笔记_"))
+        self.assertTrue(paths4[1].startswith("03_知识/触发卡_"))
+        self.assertTrue(paths4[2].startswith("03_知识/触发卡_"))
+        self.assertNotEqual(paths4[1], paths4[2])
+        self.assertTrue(paths4[3].startswith("02_项目/蓝绿演示/笔记_"))
+
+        # limit=2 -> trigger_quota = min(2, 2-1) = 1: rank #1 regular, rank #2 trigger card
+        res2 = passage_search.search(
+            "蓝绿发布回滚演练记录",
+            "formal",
+            self.context,
+            files,
+            limit=2,
+            vector_hits=vector_hits,
+            requested_mode="hybrid",
+        )
+        paths2 = [r["source_path"] for r in res2["results"]]
+        self.assertTrue(paths2[0].startswith("02_项目/蓝绿演示/笔记_"))
+        self.assertTrue(paths2[1].startswith("03_知识/触发卡_"))
+
+        # limit=1 -> trigger_quota = 0: never displaces rank #1
+        res1 = passage_search.search(
+            "蓝绿发布回滚演练记录",
+            "formal",
+            self.context,
+            files,
+            limit=1,
+            vector_hits=vector_hits,
+            requested_mode="hybrid",
+        )
+        self.assertTrue(res1["results"][0]["source_path"].startswith("02_项目/蓝绿演示/笔记_"))
+
+        # not_when excluded card must NOT take a guaranteed slot and keeps 0.25x score
+        self._write_md(
+            "03_知识/排除触发卡.md",
+            "---\n"
+            "triggers: [蓝绿发布]\n"
+            "not_when: [离线模式]\n"
+            "---\n"
+            "# 在线专用卡\n\n仅在线联调时执行的蓝绿发布检查。\n",
+        )
+        only_excluded_files = [
+            *(self.context.root / f"02_项目/蓝绿演示/笔记_{i:02d}.md" for i in range(4)),
+            self.context.root / "03_知识/排除触发卡.md",
+        ]
+        res_excl = passage_search.search(
+            "离线模式 蓝绿发布",
+            "formal",
+            self.context,
+            only_excluded_files,
+            limit=5,
+            vector_hits=vector_hits[:4] + [{"source_path": "03_知识/排除触发卡.md", "content": "仅在线联调时执行的蓝绿发布检查。"}],
+            requested_mode="hybrid",
+        )
+        excl_paths = [r["source_path"] for r in res_excl["results"]]
+        self.assertEqual("03_知识/排除触发卡.md", excl_paths[-1])
+        self.assertTrue(res_excl["results"][-1]["condition_match"]["excluded_by_not_when"])
+        self.assertLess(res_excl["results"][-1]["score"], res_excl["results"][0]["score"])
+
+        # Temporal weighting under hybrid RRF: current_authoritative vs historical_explicit
+        cur_rel = "02_项目/时序演示/现行方案.md"
+        old_rel = "02_项目/时序演示/历史方案.md"
+        cur_body = "星云总线采用双通道流式同步协议。"
+        old_body = "星云总线采用单通道轮询同步协议。"
+        self._write_md(cur_rel, "---\ndocument_role: current_snapshot\n---\n# 现行\n\n" + cur_body + "\n")
+        self._write_md(old_rel, "---\ndocument_role: historical_record\n---\n# 历史\n\n" + old_body + "\n")
+        temporal_files = [self.context.root / old_rel, self.context.root / cur_rel]
+        temporal_hits = [
+            {"source_path": old_rel, "content": old_body},
+            {"source_path": cur_rel, "content": cur_body},
+        ]
+        normal_res = passage_search.search(
+            "星云总线同步协议",
+            "formal",
+            self.context,
+            temporal_files,
+            limit=2,
+            vector_hits=temporal_hits,
+            requested_mode="hybrid",
+        )
+        self.assertEqual([cur_rel, old_rel], [r["source_path"] for r in normal_res["results"]])
+        self.assertGreater(normal_res["results"][0]["score"], normal_res["results"][1]["score"])
+
+        hist_res = passage_search.search(
+            "以前的星云总线同步协议",
+            "formal",
+            self.context,
+            temporal_files,
+            limit=2,
+            vector_hits=temporal_hits,
+            requested_mode="hybrid",
+        )
+        self.assertEqual([old_rel, cur_rel], [r["source_path"] for r in hist_res["results"]])
+        self.assertGreater(hist_res["results"][0]["score"], hist_res["results"][1]["score"])
+
+    def test_parse_frontmatter_supports_yaml_block_scalars(self):
+        md = (
+            "---\n"
+            "title: \"502, Gateway\"\n"
+            "literal_clip: | # inline comment\n"
+            "  第一行\n"
+            "  # 块内井号保留为正文\n"
+            "  第三行\n"
+            "literal_strip: |-\n"
+            "  行A\n"
+            "  行B\n"
+            "literal_keep: |+\n"
+            "  保留尾部空行\n"
+            "\n"
+            "folded_strip: >-\n"
+            "  第一句\n"
+            "  第二句\n"
+            "\n"
+            "  第二段第一句\n"
+            "  第二段第二句\n"
+            "    缩进代码行\n"
+            "  尾句\n"
+            "explicit_indent: |2-\n"
+            "    保留两格缩进\n"
+            "  普通行\n"
+            "triggers:\n"
+            "  - port:8080\n"
+            "  - >-\n"
+            "    网关超时\n"
+            "    排障\n"
+            "custom_notes:\n"
+            "  - |-\n"
+            "    第一行备注\n"
+            "    第二行备注\n"
+            "  - >-\n"
+            "    折叠首句\n"
+            "    折叠尾句\n"
+            "applies_when: >-\n"
+            "  排查生产环境\n"
+            "  反向代理错误\n"
+            "---\n"
+            "# 正文\n"
+        )
+        meta, body = ke.parse_frontmatter(md)
+        self.assertEqual("# 正文\n", body)
+        self.assertIsInstance(meta["title"], ke._QuotedStr)
+        self.assertEqual("502, Gateway", str(meta["title"]))
+        self.assertEqual("第一行\n# 块内井号保留为正文\n第三行\n", meta["literal_clip"])
+        self.assertEqual("行A\n行B", meta["literal_strip"])
+        self.assertEqual("保留尾部空行\n\n", meta["literal_keep"])
+        self.assertEqual(
+            "第一句 第二句\n第二段第一句 第二段第二句\n  缩进代码行\n尾句",
+            meta["folded_strip"],
+        )
+        self.assertEqual("  保留两格缩进\n普通行", meta["explicit_indent"])
+        self.assertEqual(["port:8080", "网关超时 排障"], meta["triggers"])
+        self.assertEqual(["第一行备注\n第二行备注", "折叠首句 折叠尾句"], meta["custom_notes"])
+        self.assertEqual("排查生产环境 反向代理错误", meta["applies_when"])
+
 
 if __name__ == "__main__":
     unittest.main()

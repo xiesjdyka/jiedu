@@ -318,3 +318,411 @@ class MCPAuditTests(unittest.TestCase):
                 self.assertEqual(200, ok_resp.status_code, ok_resp.text)
                 self.assertEqual(ws.workspace_id, ok_resp.json()["workspace_id"])
                 self.assertEqual(1, ok_resp.json()["cooling_down_count"])
+
+    def test_external_mcp_search_redacts_secrets_precisely_while_web_and_butler_stay_raw(self):
+        import json
+        from fastapi.testclient import TestClient
+        from knowledge_bridge import mcp_server, web
+        from knowledge_bridge.client_access import (
+            ClientAccessGate, ClientIdentityRegistry, ClientPermissionService,
+            ClientOperation, KnowledgeScope, PolicyDecision,
+        )
+        from knowledge_bridge.retrieval import RetrievalService
+        from knowledge_bridge.workspace import initialize_workspace, runtime_workspace_override
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ws = initialize_workspace(base / "vault")
+            doc_path = ws.knowledge / "运维凭据与规范.md"
+            doc_text = (
+                "# 运维凭据与规范\n\n"
+                "检索锚点词：蓝鲸运维手册。\n"
+                "真实密码 password: MyRealSecretPass99 与密钥 api_key = sk-proj-abcdefghijklmnopqrstuvwxyz123456。\n"
+                "请求头 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload.sig123 不可泄露。\n"
+                "客户端凭据 jiedu-client-v1.client001.secret999 也必须脱敏。\n"
+                "正常路径 D:\\Project\\token_guide.md 与 /etc/nginx/conf.d/app.conf 保持完整。\n"
+                "普通英文说明 Bearer authentication uses JWT 以及代码签名 def verify(token: str | None = None): 和 secret = os.getenv(\"API_KEY\") 保持原文。\n"
+            )
+            doc_path.write_text(doc_text, encoding="utf-8")
+
+            registry = ClientIdentityRegistry(ws, base / "machine")
+            permissions = ClientPermissionService(registry)
+            created = registry.create("mcp_redact_ai", "Redact AI", "codex", "stdio")
+            identity = registry.authenticate(created["claimed_id"], created["secret"])
+            permissions.set_policy(identity.internal_id, KnowledgeScope.FORMAL, ClientOperation.SEARCH, PolicyDecision.ALLOW)
+            gate = ClientAccessGate(permissions, identity)
+
+            # 1. Local RetrievalService & Web /api/search MUST remain raw/unredacted
+            raw_local = RetrievalService(ws, vector_backend=False).search("蓝鲸运维手册", mode="keyword", scope="formal")
+            self.assertIn("MyRealSecretPass99", raw_local["results"][0]["content"])
+            self.assertIn("sk-proj-abcdefghijklmnopqrstuvwxyz123456", raw_local["results"][0]["content"])
+
+            with runtime_workspace_override(ws), \
+                 patch.object(web, "active_workspace", return_value=ws), \
+                 patch.object(web.app.state, "client_registry", registry, create=True), \
+                 patch.object(web.app.state, "client_permissions", permissions, create=True), \
+                 patch.object(web.app.state, "knowledge_objects", object(), create=True), \
+                 patch.object(web.app.state, "update_coordinator", None, create=True):
+                client = TestClient(web.app, client=("127.0.0.1", 51099))
+                web_resp = client.get("/api/search", params={"q": "蓝鲸运维手册", "mode": "keyword", "scope": "formal"})
+                self.assertEqual(200, web_resp.status_code, web_resp.text)
+                web_content = web_resp.json()["results"][0]["content"]
+                self.assertIn("MyRealSecretPass99", web_content)
+                self.assertIn("sk-proj-abcdefghijklmnopqrstuvwxyz123456", web_content)
+
+                # 2. Internal MCP relay (/api/internal/mcp-search) MUST redact secrets & preserve paths/code/metadata
+                mcp_relay_resp = client.post(
+                    "/api/internal/mcp-search",
+                    headers={
+                        "authorization": f"JieduClient {created['claimed_id']}:{created['secret']}",
+                        "x-jiedu-workspace-id": ws.workspace_id,
+                    },
+                    json={"query": "蓝鲸运维手册", "scope": "formal", "mode": "hybrid", "limit": 5},
+                )
+                self.assertEqual(200, mcp_relay_resp.status_code, mcp_relay_resp.text)
+                relay_row = mcp_relay_resp.json()["results"][0]
+                self.assertNotIn("MyRealSecretPass99", json.dumps(relay_row, ensure_ascii=False))
+                self.assertNotIn("sk-proj-abcdefghijklmnopqrstuvwxyz123456", json.dumps(relay_row, ensure_ascii=False))
+                self.assertNotIn("secretpayload", json.dumps(relay_row, ensure_ascii=False))
+                self.assertNotIn("jiedu-client-v1.client001.secret999", json.dumps(relay_row, ensure_ascii=False))
+                self.assertIn("D:\\Project\\token_guide.md", relay_row["content"])
+                self.assertIn("/etc/nginx/conf.d/app.conf", relay_row["content"])
+                self.assertIn("Bearer authentication uses JWT", relay_row["content"])
+                self.assertIn("def verify(token: str | None = None):", relay_row["content"])
+                self.assertIn('secret = os.getenv("API_KEY")', relay_row["content"])
+                self.assertNotIn("[REDACTED]]", relay_row["content"])
+                self.assertEqual("03_知识/运维凭据与规范.md", relay_row["source_path"])
+                self.assertTrue(str(relay_row["chunk_id"]).startswith("p1-"))
+                self.assertEqual(raw_local["results"][0]["version"], relay_row["version"])
+                self.assertEqual(raw_local["results"][0]["sha256"], relay_row["sha256"])
+
+            # 3. Direct mcp_server tools (knowledge_search / keyword_search / search_memory neighbor_context) MUST redact
+            fake_neighbor = {"messages": [{"message_id": "m1", "role": "USER", "content": "邻居 password: NeighborSecret77 路径 /var/log/app.log"}]}
+            with runtime_workspace_override(ws), \
+                 patch.multiple(
+                     mcp_server,
+                     _REGISTRY=registry,
+                     _PERMISSIONS=permissions,
+                     _IDENTITY=identity,
+                     _GATE=gate,
+                     _ACCESS_READY=True,
+                     CLIENT_ID=created["claimed_id"],
+                 ), \
+                 patch.object(mcp_server, "direct_knowledge_search", return_value=raw_local), \
+                 patch.object(mcp_server, "retrieve", return_value=raw_local), \
+                 patch.object(mcp_server, "message_context", return_value=fake_neighbor), \
+                 patch.object(mcp_server, "record_call"):
+                ks = mcp_server.knowledge_search("蓝鲸运维手册", mode="keyword")
+                self.assertNotIn("MyRealSecretPass99", ks["results"][0]["content"])
+                self.assertNotIn("[REDACTED]]", ks["results"][0]["content"])
+                self.assertIn("D:\\Project\\token_guide.md", ks["results"][0]["content"])
+                kw = mcp_server.keyword_search("蓝鲸运维手册")
+                self.assertNotIn("MyRealSecretPass99", kw[0]["content"])
+                self.assertNotIn("[REDACTED]]", kw[0]["content"])
+                self.assertIn("def verify(token: str | None = None):", kw[0]["content"])
+
+                with_msg = {**raw_local, "results": [{**raw_local["results"][0], "message_id": "m1"}]}
+                with patch.object(mcp_server, "direct_knowledge_search", return_value=with_msg):
+                    sm = mcp_server.search_memory("蓝鲸运维手册", include_context=True)
+                self.assertNotIn("NeighborSecret77", sm["results"][0]["neighbor_context"][0]["content"])
+                self.assertNotIn("[REDACTED]]", sm["results"][0]["neighbor_context"][0]["content"])
+                self.assertIn("/var/log/app.log", sm["results"][0]["neighbor_context"][0]["content"])
+
+    def test_redact_search_text_strict_idempotency_and_code_prose_precision(self):
+        from knowledge_bridge.redaction import redact_search_result, redact_search_text
+
+        samples = [
+            "api_key = sk-proj-abcdefghijklmnopqrstuvwxyz123456。",
+            "password: MyRealSecretPass99，token: ghp_1234567890abcdefghijklmnop",
+            "password: list-secret-123 与 secret: abc[123]",
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig123",
+            "Cookie: session_id=abc123def456; csrf=xyz789",
+            "X-Jiedu-CSRF: csrf_live_token_987654",
+            "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+            "items = [dict(token=\"MyRealSecret99\")]",
+        ]
+        for text in samples:
+            once = redact_search_text(text)
+            twice = redact_search_text(once)
+            self.assertEqual(once, twice, f"non-idempotent on {text!r}: {once!r} -> {twice!r}")
+            self.assertNotIn("[REDACTED]]", once, f"double bracket artifact on {text!r}: {once!r}")
+            self.assertIn("[REDACTED]", once, f"expected redaction on {text!r}: {once!r}")
+
+        # Verify double-pass through redact_search_result (simulating /api/internal/mcp-search -> mcp_server)
+        payload = {"results": [{"content": "api_key = sk-proj-abcdefghijklmnopqrstuvwxyz123456。password: Secret123", "excerpt": "token: MyTok999"}]}
+        once_res = redact_search_result(payload)
+        twice_res = redact_search_result(once_res)
+        self.assertEqual(once_res, twice_res)
+        self.assertNotIn("[REDACTED]]", once_res["results"][0]["content"])
+        self.assertNotIn("[REDACTED]]", once_res["results"][0]["excerpt"])
+
+        # Real secrets masked cleanly even inside == when high-confidence token
+        eq_real = redact_search_text('if token == "sk-proj-abcdefghijklmnopqrstuvwxyz123456":')
+        self.assertEqual('if token == "[REDACTED]":', eq_real)
+        self.assertEqual(eq_real, redact_search_text(eq_real))
+
+        # Zero false positives on == / != / === / :=, generic type annotations, placeholders, and Chinese prose lines
+        untouched_cases = [
+            'if token == "abc":',
+            'if token != "abc" and secret === "ok":',
+            'if (token := get_token()):',
+            'def foo(token: list[str], secret: dict[str, Any]):',
+            'def bar(token: dict[str, list[int]], secret: Optional[tuple[str, ...]]):',
+            'def baz(token: typing.Sequence[bytes], api_key: Annotated[str, Field(default="")]):',
+            'Authorization: Bearer <your-token>',
+            'Cookie: 仅用于本机 Owner 会话验证',
+            'X-Jiedu-CSRF: 用于防跨站请求伪造的请求头说明',
+            'OPENAI_API_KEY=$MY_KEY',
+            'secret = os.environ["API_KEY"]',
+            'Bearer authentication uses JWT',
+            'D:\\Project\\token_guide.md 与 /etc/nginx/conf.d/app.conf',
+        ]
+        for line in untouched_cases:
+            self.assertEqual(line, redact_search_text(line), f"unexpectedly modified non-secret: {line!r}")
+
+        # Real Cookie header MUST still be redacted while Chinese Cookie explanation stays untouched
+        self.assertEqual("Cookie: [REDACTED]", redact_search_text("Cookie: session_id=abc123; csrf=xyz789"))
+
+    def test_get_current_state_queries_lancedb_without_all_rows_no_10_row_truncation_and_redacts(self):
+        import lancedb
+        from knowledge_bridge import core, mcp_server
+        from knowledge_bridge.client_access import (
+            ClientIdentityRegistry, ClientPermissionService,
+            ClientOperation, KnowledgeScope, PolicyDecision,
+        )
+        from knowledge_bridge.workspace import initialize_workspace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ws = initialize_workspace(base / "vault")
+            registry = ClientIdentityRegistry(ws, base / "machine")
+            permissions = ClientPermissionService(registry)
+            created = registry.create("mcp_state_ai", "State AI", "codex", "stdio")
+            identity = registry.authenticate(created["claimed_id"], created["secret"])
+            permissions.set_policy(identity.internal_id, KnowledgeScope.FORMAL, ClientOperation.CONTEXT, PolicyDecision.ALLOW)
+
+            db = lancedb.connect(base / "lancedb")
+            rows = []
+            # Insert 18 current-state rows in deliberately reversed order to verify deterministic sort and >10 no truncation
+            for idx in range(17, -1, -1):
+                body = f"状态条目 {idx:02d} 路径 /opt/jiedu/state.md"
+                if idx == 0:
+                    body += " password: StateSecretPassword42"
+                rows.append({
+                    "chunk_id": f"chunk-{idx:03d}",
+                    "source_path": f"01_当前状态/状态_{idx:02d}.md",
+                    "document_title": f"状态_{idx:02d}",
+                    "section_title": "概览",
+                    "content": body,
+                    "knowledge_layer": "01_当前状态",
+                    "project": "",
+                    "source_type": "vault_document",
+                    "vector": [float(idx), 1.0, 0.0, 0.5],
+                })
+            rows.append({
+                "chunk_id": "proj-001",
+                "source_path": "02_项目/demo/现状.md",
+                "document_title": "现状",
+                "section_title": "概览",
+                "content": "非当前状态层",
+                "knowledge_layer": "02_项目",
+                "project": "demo",
+                "source_type": "vault_document",
+                "vector": [0.1, 0.2, 0.3, 0.4],
+            })
+            tbl = db.create_table("chunks_test", data=rows)
+
+            with patch.multiple(
+                mcp_server,
+                _REGISTRY=registry,
+                _PERMISSIONS=permissions,
+                _IDENTITY=identity,
+                _ACCESS_READY=True,
+                CLIENT_ID=created["claimed_id"],
+            ), patch.object(mcp_server, "core_table", return_value=tbl), \
+               patch.object(core, "all_rows", side_effect=AssertionError("get_current_state must not call core.all_rows()")), \
+               patch.object(mcp_server, "record_call"):
+                out_all = mcp_server.get_current_state(limit=20)
+                self.assertEqual(18, len(out_all))
+                self.assertEqual([f"01_当前状态/状态_{i:02d}.md" for i in range(18)], [r["source_path"] for r in out_all])
+                self.assertTrue(all("vector" not in r for r in out_all))
+                self.assertNotIn("StateSecretPassword42", out_all[0]["content"])
+                self.assertIn("[REDACTED]", out_all[0]["content"])
+                self.assertIn("/opt/jiedu/state.md", out_all[0]["content"])
+
+                out_15 = mcp_server.get_current_state(limit=15)
+                self.assertEqual(15, len(out_15))
+                self.assertEqual([f"01_当前状态/状态_{i:02d}.md" for i in range(15)], [r["source_path"] for r in out_15])
+
+    def test_access_ready_retries_after_uninitialized_and_rejects_after_workspace_switch(self):
+        from knowledge_bridge import mcp_server
+        from knowledge_bridge.client_access import (
+            ClientIdentityRegistry, ClientPermissionService,
+            ClientOperation, KnowledgeScope, PolicyDecision,
+        )
+        from knowledge_bridge.workspace import (
+            WorkspaceContext, initialize_workspace, local_data_override, runtime_workspace_override,
+        )
+
+        saved = (
+            mcp_server._REGISTRY, mcp_server._PERMISSIONS, mcp_server._IDENTITY, mcp_server._GATE,
+            mcp_server._ACCESS_READY, mcp_server._ACCESS_WORKSPACE_ID, mcp_server._ACCESS_WORKSPACE_ROOT,
+            mcp_server._ACCESS_BOUND_REGISTRY, mcp_server.CLIENT_ID,
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                local_data = base / "local_data"
+                local_data.mkdir()
+                uninit_ws = WorkspaceContext(base / "uninit", None, None, None)
+
+                mcp_server._REGISTRY = mcp_server._PERMISSIONS = mcp_server._IDENTITY = mcp_server._GATE = None
+                mcp_server._ACCESS_READY = False
+                mcp_server._ACCESS_WORKSPACE_ID = None
+                mcp_server._ACCESS_WORKSPACE_ROOT = None
+                mcp_server._ACCESS_BOUND_REGISTRY = None
+
+                # 1. Uninitialized workspace must NOT seal _ACCESS_READY = True
+                with local_data_override(local_data), runtime_workspace_override(uninit_ws):
+                    mcp_server._ensure_access_ready()
+                    self.assertFalse(mcp_server._ACCESS_READY)
+                    self.assertIsNone(mcp_server._ACCESS_WORKSPACE_ID)
+
+                # 2. Once workspace A is initialized, _ensure_access_ready binds to A and allows reading A
+                ws_a = initialize_workspace(base / "vault_a")
+                ws_b = initialize_workspace(base / "vault_b")
+                (ws_a.knowledge / "doc_a.md").write_text("# Vault A\n\n来自工作区 A 的正文。\n", encoding="utf-8")
+                (ws_b.knowledge / "doc_b.md").write_text("# Vault B\n\n来自工作区 B 的正文。\n", encoding="utf-8")
+
+                with local_data_override(local_data):
+                    reg_a = ClientIdentityRegistry(ws_a)
+                    perm_a = ClientPermissionService(reg_a)
+                    created = reg_a.create("switch_ai", "Switch AI", "codex", "stdio")
+                    ident_a = reg_a.authenticate(created["claimed_id"], created["secret"])
+                    perm_a.set_policy(ident_a.internal_id, KnowledgeScope.FORMAL, ClientOperation.READ, PolicyDecision.ALLOW)
+
+                    mcp_server.CLIENT_ID = created["claimed_id"]
+                    with patch.dict(os.environ, {"KNOWLEDGE_BRIDGE_CLIENT_SECRET": created["secret"]}, clear=False):
+                        with runtime_workspace_override(ws_a), patch.object(mcp_server, "record_call"):
+                            mcp_server.prepare_tool_call("get_document")
+                            self.assertTrue(mcp_server._ACCESS_READY)
+                            self.assertEqual(ws_a.workspace_id, mcp_server._ACCESS_WORKSPACE_ID)
+                            doc_res = mcp_server.get_document("03_知识/doc_a.md")
+                            self.assertIn("来自工作区 A 的正文", doc_res["content"])
+
+                        # 3. After switching to workspace B, prepare_tool_call & direct get_document MUST reject!
+                        with runtime_workspace_override(ws_b), patch.object(mcp_server, "record_call"):
+                            with self.assertRaisesRegex(PermissionError, "知识库已切换"):
+                                mcp_server.prepare_tool_call("get_document")
+                            with self.assertRaisesRegex(PermissionError, "知识库已切换"):
+                                mcp_server.get_document("03_知识/doc_a.md")
+                            # client_identity diagnostic call stays permitted
+                            mcp_server.prepare_tool_call("client_identity")
+        finally:
+            (
+                mcp_server._REGISTRY, mcp_server._PERMISSIONS, mcp_server._IDENTITY, mcp_server._GATE,
+                mcp_server._ACCESS_READY, mcp_server._ACCESS_WORKSPACE_ID, mcp_server._ACCESS_WORKSPACE_ROOT,
+                mcp_server._ACCESS_BOUND_REGISTRY, mcp_server.CLIENT_ID,
+            ) = saved
+
+    def test_production_env_vault_switch_via_knowledge_base_connect_blocks_old_vault_and_preserves_portable_and_override(self):
+        import json
+        from knowledge_bridge import knowledge_base, mcp_server, workspace as ws_mod
+        from knowledge_bridge.client_access import (
+            ClientIdentityRegistry, ClientPermissionService,
+            ClientOperation, KnowledgeScope, PolicyDecision,
+        )
+        from knowledge_bridge.workspace import (
+            initialize_workspace, local_data_override, runtime_workspace_override,
+        )
+
+        saved = (
+            mcp_server._REGISTRY, mcp_server._PERMISSIONS, mcp_server._IDENTITY, mcp_server._GATE,
+            mcp_server._ACCESS_READY, mcp_server._ACCESS_WORKSPACE_ID, mcp_server._ACCESS_WORKSPACE_ROOT,
+            mcp_server._ACCESS_BOUND_REGISTRY, mcp_server.CLIENT_ID,
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                local_data = base / "local_data"
+                local_data.mkdir()
+                ws_a = initialize_workspace(base / "vault_a")
+                ws_b = initialize_workspace(base / "vault_b")
+                (ws_a.knowledge / "doc_a.md").write_text("# Vault A\n\n仅属旧库 A 的私密正文。\n", encoding="utf-8")
+                (ws_b.knowledge / "doc_b.md").write_text("# Vault B\n\n新库 B 正文。\n", encoding="utf-8")
+
+                with local_data_override(local_data):
+                    reg_a = ClientIdentityRegistry(ws_a)
+                    perm_a = ClientPermissionService(reg_a)
+                    created = reg_a.create("prod_switch_ai", "Prod Switch AI", "codex", "stdio")
+                    ident_a = reg_a.authenticate(created["claimed_id"], created["secret"])
+                    perm_a.set_policy(ident_a.internal_id, KnowledgeScope.FORMAL, ClientOperation.READ, PolicyDecision.ALLOW)
+                    perm_a.set_policy(ident_a.internal_id, KnowledgeScope.FORMAL, ClientOperation.CONTEXT, PolicyDecision.ALLOW)
+
+                    # 1. Production non-portable MCP: env KNOWLEDGE_BRIDGE_VAULT stays pinned to ws_a
+                    #    while Console runs knowledge_base.connect(ws_b) updating knowledge-base.json!
+                    mcp_server._REGISTRY = mcp_server._PERMISSIONS = mcp_server._IDENTITY = mcp_server._GATE = None
+                    mcp_server._ACCESS_READY = False
+                    mcp_server._ACCESS_WORKSPACE_ID = None
+                    mcp_server._ACCESS_WORKSPACE_ROOT = None
+                    mcp_server._ACCESS_BOUND_REGISTRY = None
+                    mcp_server.CLIENT_ID = created["claimed_id"]
+
+                    with patch.dict(
+                        os.environ,
+                        {
+                            "KNOWLEDGE_BRIDGE_VAULT": str(ws_a.root),
+                            "KNOWLEDGE_BRIDGE_CLIENT_SECRET": created["secret"],
+                        },
+                        clear=False,
+                    ), patch.object(mcp_server, "record_call"), \
+                       patch.object(mcp_server, "core_table", return_value=None):
+                        # Initial connection to ws_a (knowledge-base.json points to ws_a)
+                        knowledge_base.connect(str(ws_a.root))
+                        mcp_server.prepare_tool_call("get_document")
+                        self.assertTrue(mcp_server._ACCESS_READY)
+                        doc_a = mcp_server.get_document("03_知识/doc_a.md")
+                        self.assertIn("仅属旧库 A 的私密正文", doc_a["content"])
+                        self.assertEqual([], mcp_server.get_current_state(limit=5))
+
+                        # User switches vault via knowledge_base.connect(ws_b); env var STILL points to ws_a!
+                        knowledge_base.connect(str(ws_b.root))
+                        self.assertEqual(ws_a.workspace_id, ws_mod.active_workspace().workspace_id)
+                        with self.assertRaisesRegex(PermissionError, "知识库已切换"):
+                            mcp_server.prepare_tool_call("get_document")
+                        with self.assertRaisesRegex(PermissionError, "知识库已切换"):
+                            mcp_server.get_document("03_知识/doc_a.md")
+                        with self.assertRaisesRegex(PermissionError, "知识库已切换"):
+                            mcp_server.get_current_state(limit=5)
+                        # client_identity remains allowed for diagnostics
+                        mcp_server.prepare_tool_call("client_identity")
+
+                        # 2. Explicit runtime_workspace_override(ws_a) in tests MUST NOT be falsely rejected
+                        #    even though knowledge-base.json points to ws_b
+                        with runtime_workspace_override(ws_a):
+                            mcp_server.prepare_tool_call("get_document")
+                            self.assertIn("仅属旧库 A 的私密正文", mcp_server.get_document("03_知识/doc_a.md")["content"])
+
+                    # 3. Portable mode (@package-workspace resolved to ws_a) MUST NOT be falsely rejected
+                    mcp_server._REGISTRY = mcp_server._PERMISSIONS = mcp_server._IDENTITY = mcp_server._GATE = None
+                    mcp_server._ACCESS_READY = False
+                    mcp_server._ACCESS_WORKSPACE_ID = None
+                    mcp_server._ACCESS_WORKSPACE_ROOT = None
+                    mcp_server._ACCESS_BOUND_REGISTRY = None
+                    (local_data / "knowledge-base.json").write_text(
+                        json.dumps({"vault_path": "@package-workspace", "workspace_id": ws_a.workspace_id}, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    env_no_vault = {k: v for k, v in os.environ.items() if k != "KNOWLEDGE_BRIDGE_VAULT"}
+                    env_no_vault["KNOWLEDGE_BRIDGE_CLIENT_SECRET"] = created["secret"]
+                    with patch.dict(os.environ, env_no_vault, clear=True), \
+                         patch.object(ws_mod, "component", side_effect=lambda name, _root=None: ws_a.root if name == "workspace" else None), \
+                         patch.object(mcp_server, "record_call"):
+                        mcp_server.prepare_tool_call("get_document")
+                        self.assertIn("仅属旧库 A 的私密正文", mcp_server.get_document("03_知识/doc_a.md")["content"])
+        finally:
+            (
+                mcp_server._REGISTRY, mcp_server._PERMISSIONS, mcp_server._IDENTITY, mcp_server._GATE,
+                mcp_server._ACCESS_READY, mcp_server._ACCESS_WORKSPACE_ID, mcp_server._ACCESS_WORKSPACE_ROOT,
+                mcp_server._ACCESS_BOUND_REGISTRY, mcp_server.CLIENT_ID,
+            ) = saved

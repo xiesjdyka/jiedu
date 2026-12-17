@@ -2,18 +2,92 @@
 import codecs,hashlib,math,re,time
 from collections import Counter
 from pathlib import Path
+from .redaction import redact_secrets
 
 STOP={'什么','怎么','如何','是否','哪些','多少','为何','为什么','现在','时候','一个','这个','那个','可以','需要','之后','之前','了吗','的是','的旧','哪天','一天','哪一','是谁','采用','还是'}
 MAX_SCAN_BYTES=16*1024*1024
 MAX_FILE_BYTES=2*1024*1024
 MAX_FILES=256
 
+
+def _spread_order(items):
+    """Order tokens so short prefixes always cover tail, head, and interior clauses."""
+    count=len(items)
+    if count<=2:
+        return list(items)
+    picked=[];seen=set()
+    def _take(idx):
+        if 0<=idx<count and idx not in seen:
+            seen.add(idx);picked.append(idx)
+    _take(count-1);_take(0)
+    queue=[(0,count-1)]
+    while queue and len(picked)<count:
+        next_queue=[]
+        for lo,hi in queue:
+            if hi-lo<=1:continue
+            mid=(lo+hi)//2
+            _take(mid)
+            next_queue.append((mid,hi))
+            next_queue.append((lo,mid))
+        queue=next_queue
+    return [items[i] for i in picked]
+
+
+def _split_terms(query):
+    """Extract Latin/numeric tokens and CJK n-grams with whole-token stop-word downgrade."""
+    latin=list(dict.fromkeys(re.findall(r'[a-z0-9]+(?:[._+-][a-z0-9]+)*',query.casefold())))
+    strong_by_n={4:[],3:[],2:[]};soft=[]
+    runs=re.findall(r'[\u3400-\u9fff]+',query)
+    for run in runs:
+        if run in STOP:
+            soft.append(run)
+            continue
+        for n in (4,3,2):
+            for i in range(len(run)-n+1):
+                gram=run[i:i+n]
+                if gram in STOP:
+                    soft.append(gram)
+                else:
+                    strong_by_n[n].append(gram)
+    buckets=[
+        _spread_order(latin),
+        _spread_order(list(dict.fromkeys(strong_by_n[4]))),
+        _spread_order(list(dict.fromkeys(strong_by_n[3]))),
+        _spread_order(list(dict.fromkeys(strong_by_n[2]))),
+    ]
+    strong=[]
+    max_len=max((len(b) for b in buckets),default=0)
+    for i in range(max_len):
+        for b in buckets:
+            if i<len(b):
+                strong.append(b[i])
+    strong=list(dict.fromkeys(strong))
+    soft=list(dict.fromkeys(soft))
+    if not strong and not soft:
+        soft=list(dict.fromkeys(run for run in runs if run))
+    return strong,soft
+
+
 def terms(query):
-    query=re.sub('|'.join(sorted(STOP,key=len,reverse=True)),' ',query)
-    result=re.findall(r'[a-z0-9]+(?:[._+-][a-z0-9]+)*',query.casefold())
-    for run in re.findall(r'[\u3400-\u9fff]+',query):
-        result.extend(run[i:i+n] for n in (2,3,4) for i in range(len(run)-n+1) if not any(s in run[i:i+n] for s in STOP))
-    return list(dict.fromkeys(result))[:160]
+    strong,soft=_split_terms(query)
+    return (strong or soft)[:160]
+
+
+def _norm_for_vector(text):
+    return re.sub(r'\s+','',redact_secrets(text)).casefold()
+
+
+def _vector_matches(match_texts,v_norm):
+    if not v_norm:
+        return False
+    for part in match_texts:
+        if not part:
+            continue
+        if part in v_norm:
+            return True
+        if len(v_norm)>=24 and v_norm in part:
+            return True
+    return False
 
 def file_version(stat):
     return hashlib.sha256(str((stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)).encode()).hexdigest()
@@ -174,6 +248,12 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
     def _in_one_hop(rel_path:str)->bool:
         return bool(one_hop_paths and any(rel_path==p or rel_path.startswith(p.rstrip('/')+'/') for p in one_hop_paths))
     resolved_root=context.root.resolve()
+    vector_by_path={}
+    for idx,v in enumerate(vector_hits,1):
+        sp=v.get('source_path')
+        if not sp:continue
+        v_norm=_norm_for_vector(v.get('content','') or '')
+        if v_norm:vector_by_path.setdefault(sp,[]).append((idx,v_norm))
     scan_files=list(files)
     if scope=='formal' and (triggered_by_path or one_hop_paths):
         def _priority_key(item_path):
@@ -237,10 +317,17 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
                 body=p['text'];folded=body.casefold();section=p['section_title'];searchable=folded+' '+section.casefold()
                 present=[t for t in qt if t in searchable]
                 normalized=re.sub(r'\s+','',body).casefold()
-                # Existing vectors may contain only one old blank-line fragment.
-                # Match those current-source parts, but return/read the whole unit.
-                match_texts=[re.sub(r'\s+','',part).casefold() for part in p.get('_match_texts',[body])]
-                vector_rank=next((i+1 for i,v in enumerate(vector_hits) if v.get('source_path')==relative and any(part and part in re.sub(r'\s+','',v.get('content','')).casefold() for part in match_texts)),None)
+                # Existing vectors may be redacted or split across long paragraphs/messages.
+                # Normalize both sides with identical secret redaction and whitespace removal,
+                # then relocate bidirectionally (requiring >=24 chars for reverse containment).
+                path_vectors=vector_by_path.get(relative)
+                if path_vectors:
+                    raw_parts=list(p.get('_match_texts',(body,)))
+                    if len(raw_parts)>1:raw_parts.append(body)
+                    match_texts=list(dict.fromkeys(m for m in (_norm_for_vector(part) for part in raw_parts) if m))
+                    vector_rank=next((rank for rank,v_norm in path_vectors if _vector_matches(match_texts,v_norm)),None)
+                else:
+                    vector_rank=None
                 if not present and not vector_rank:
                     if (is_one_hop or trigger_active) and not excluded_by_not_when and not (vector_hits and requested_mode=='vector') and normalized not in fallback_seen and len(fallback_candidates)<2:
                         fallback_seen.add(normalized)
@@ -267,7 +354,11 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
         if mname and mname in project_names and mname not in named:
             named.append(mname)
     named_tokens=list(dict.fromkeys([*named,*expanded_aliases]))
-    project_only=bool(named) and not any(not any(term in name for name in named_tokens) for term in base_qt)
+    stripped_named=query
+    for token in sorted(named_tokens,key=len,reverse=True):
+        stripped_named=stripped_named.replace(token,' ')
+    residual_strong,_=_split_terms(stripped_named)
+    project_only=bool(named) and (not any(not any(term in name for name in named_tokens) for term in base_qt) or not residual_strong)
     historic=bool(re.search(r'以前|当时|旧方案|历史方案|历史决定|最初|早期|20\d{2}-\d{2}-\d{2}',query))
     current_intent=bool(re.search('现在|目前|最新|当前',query)) and not historic
     alias_set=set(alias_qt)
@@ -302,15 +393,39 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
         r['score']=round(score,6);r['match_count']=r['score'];r['matched_terms']=matched[:20]
     if requested_mode=='hybrid' and any(r['_vector_rank'] for r in rows):
         # Fuse ranks, not incomparable raw lexical scores and semantic ranks.
-        # Otherwise numerous overlapping Chinese n-grams swamp semantic hits.
+        # Preserve temporal weighting and not_when exclusion under RRF.
         lexical=sorted((r for r in rows if r['_lexical_score']>0),key=lambda r:-r['_lexical_score'])
         for rank,r in enumerate(lexical,1):r['_lexical_rank']=rank
         for r in rows:
             fused=sum(1/(60+rank) for rank in (r.get('_lexical_rank'),r['_vector_rank']) if rank)
+            if r['temporal_status']=='current_authoritative':fused*=.6 if historic else 1.15
+            elif r['temporal_status']=='historical_explicit':fused*=1.15 if historic else .6
             if r.get('_excluded_by_not_when'):fused*=.25
             r['score']=round(fused,8)
             r['match_count']=r['score']
     rows.sort(key=lambda r:(bool(current_intent and r['temporal_status']=='historical_explicit'),bool(r.get('_excluded_by_not_when')),-r['score'],r['source_path'],r['start']))
+    # Reserve guaranteed slots (at most min(2, limit - 1), lowest rank #2) for active
+    # non-excluded trigger cards so RRF or many same-topic notes never drown them out,
+    # while never displacing rank #1 or letting many trigger cards fill all results.
+    trigger_quota=min(2,max(0,limit-1))
+    if trigger_quota>0 and len(rows)>1:
+        top_row=rows[0]
+        top_identity=_passage_identity(top_row['text'])
+        guaranteed_paths=set()
+        if top_row.get('_trigger_active') and not top_row.get('_excluded_by_not_when'):
+            guaranteed_paths.add(top_row['source_path'])
+        promoted=[];promoted_ids=set();promoted_identities={top_identity}
+        for r in rows[1:]:
+            if len(guaranteed_paths)>=trigger_quota:break
+            if (r.get('_trigger_active') and not r.get('_excluded_by_not_when')
+                    and not (current_intent and r['temporal_status']=='historical_explicit')
+                    and r['source_path'] not in guaranteed_paths):
+                ident=_passage_identity(r['text'])
+                if ident in promoted_identities:continue
+                guaranteed_paths.add(r['source_path']);promoted_identities.add(ident)
+                promoted.append(r);promoted_ids.add(id(r))
+        if promoted:
+            rows=[top_row,*promoted,*(r for r in rows[1:] if id(r) not in promoted_ids)]
     # Candidate computation and returned body are separately bounded.
     candidates=rows[:max(limit,min(200,candidate_budget))];selected=[];selected_rows=[];seen={};per_file=Counter();used=0
     for r in candidates:

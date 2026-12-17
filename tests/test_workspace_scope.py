@@ -238,5 +238,53 @@ class WorkspaceScopeTests(unittest.TestCase):
                 self.assertFalse(empty['knowledge_base']['indexed'])
                 self.assertEqual('not_built',empty['knowledge_base']['index_state'])
 
+    def test_evidence_selection_o1_ancestry_matches_naive_oracle(self):
+        import json
+        from knowledge_bridge.search_scopes import _canonical_evidence_selection
+
+        with tempfile.TemporaryDirectory() as temporary:
+            context = initialize_workspace(Path(temporary) / 'vault')
+            raw = context.raw_archive
+            registered_roots = []
+            for idx in range(5):
+                arch = raw / 'ChatGPT' / f'sess-{idx:02d}'
+                (arch / '01_对话').mkdir(parents=True)
+                (arch / '02_附件').mkdir(parents=True)
+                (arch / '03_元数据').mkdir(parents=True)
+                (arch / 'notes' / 'deep').mkdir(parents=True)
+                (arch / '03_元数据' / 'manifest.json').write_text(
+                    json.dumps({'session_key': f'chatgpt:s-{idx}', 'message_count': 1}), encoding='utf-8'
+                )
+                (arch / '01_对话' / 'conversation.md').write_text(f'# S{idx}\n\n## MESSAGE 1｜USER\n\n正文 {idx}\n', encoding='utf-8')
+                (arch / 'loose.md').write_text(f'# Loose {idx}\n\n归档根下散落文件 {idx}\n', encoding='utf-8')
+                (arch / 'notes' / 'deep' / 'nested.md').write_text(f'# Deep {idx}\n\n深层散落文件 {idx}\n', encoding='utf-8')
+                (arch / '02_附件' / 'unreg.md').write_text(f'# Unreg {idx}\n\n未登记附件 {idx}\n', encoding='utf-8')
+                registered_roots.append(arch.resolve())
+
+            indep_a = raw / 'independent_note.md'
+            indep_a.write_text('# Independent A\n\n独立笔记 A。\n', encoding='utf-8')
+            indep_b = raw / 'ChatGPT' / 'outside_archive.md'
+            indep_b.write_text('# Independent B\n\n同级但不在归档根内的笔记 B。\n', encoding='utf-8')
+
+            selected, report = _canonical_evidence_selection(context)
+            selected_rel = [context.relative(p) for p in selected]
+
+            expected_canonical = [f'90_原始档案/ChatGPT/sess-{idx:02d}/01_对话/conversation.md' for idx in range(5)]
+            expected_independent = ['90_原始档案/ChatGPT/outside_archive.md', '90_原始档案/independent_note.md']
+            self.assertEqual(sorted(expected_canonical + expected_independent), selected_rel)
+            self.assertEqual(5, report['registered_archives'])
+            self.assertEqual(5, report['reasons'].get('selected_canonical'))
+            self.assertEqual(2, report['reasons'].get('selected_independent'))
+            self.assertEqual(5, report['reasons'].get('unregistered_attachment'))
+
+            # Compare directly against naive is_relative_to oracle for every .md outside excluded/unregistered dirs
+            naive_under = sum(
+                1
+                for p in raw.rglob('*.md')
+                if '02_附件' not in p.relative_to(context.root).parts
+                and any(p.resolve() == r or p.resolve().is_relative_to(r) for r in registered_roots)
+            )
+            self.assertEqual(naive_under, report['reasons'].get('loose_under_registered_archive'))
+
 
 if __name__=='__main__':unittest.main()

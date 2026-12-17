@@ -115,6 +115,99 @@ class AIAccessTests(unittest.TestCase):
             self.assertEqual(1, len(rows))
             self.assertEqual("原文\n不改写", rows[0]["original_text"])
 
+    def test_mcp_console_connect_timeout_and_per_port_backoff_rules(self):
+        import httpx
+        from knowledge_bridge import mcp_console
+
+        mcp_console.reset_backoff()
+        self.addCleanup(mcp_console.reset_backoff)
+        self.assertEqual(0.4, mcp_console.CONNECT_TIMEOUT_MAX)
+
+        # 1. Verify AsyncClient connect timeout is capped at 0.4s (and min(timeout, 0.4) when smaller)
+        seen_timeouts = []
+
+        class _FakeResp:
+            status_code = 200
+            is_error = False
+            is_redirect = False
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def aiter_bytes(self):
+                yield b'{"ok":true}'
+
+        class _FakeClient:
+            def __init__(self, *, timeout, **kwargs):
+                seen_timeouts.append(timeout)
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            def stream(self, *args, **kwargs): return _FakeResp()
+
+        with patch.object(mcp_console.httpx, "AsyncClient", _FakeClient):
+            self.assertEqual({"ok": True}, mcp_console.post_console(18765, "/ping", {}, authorization="JieduClient a:b", timeout=20.0))
+            self.assertEqual({"ok": True}, mcp_console.post_console(18765, "/ping", {}, authorization="JieduClient a:b", timeout=0.2))
+        self.assertEqual(0.4, seen_timeouts[0].connect)
+        self.assertEqual(0.2, seen_timeouts[1].connect)
+
+        # 2. Connect failure triggers per-port exponential backoff (5 -> 10 -> 20 -> 40 -> 60 -> 60s),
+        #    never blocks other ports, and clears on success.
+        now = [100.0]
+        calls = []
+
+        async def _fake_post(url, payload, headers, timeout, max_bytes):
+            calls.append(url)
+            if ":18765/" in url:
+                raise httpx.ConnectError("refused")
+            return {"port": "other"}
+
+        with patch.object(mcp_console.time, "monotonic", side_effect=lambda: now[0]), \
+             patch.object(mcp_console, "_post", side_effect=_fake_post):
+            # Initial connect failure -> 5s backoff
+            with self.assertRaises(ConnectionError):
+                mcp_console.post_console(18765, "/x", {}, authorization="JieduClient a:b")
+            self.assertEqual(1, len(calls))
+
+            # Immediate retry during backoff MUST fail fast without invoking _post
+            with self.assertRaises(ConnectionError):
+                mcp_console.post_console(18765, "/x", {}, authorization="JieduClient a:b")
+            self.assertEqual(1, len(calls))
+
+            # Another port is NOT affected by port 18765 backoff
+            self.assertEqual({"port": "other"}, mcp_console.post_console(18766, "/x", {}, authorization="JieduClient a:b"))
+            self.assertEqual(2, len(calls))
+
+            # Advance clock through exponential schedule: 5 -> 10 -> 20 -> 40 -> 60 -> 60
+            for expected_delay in (5.0, 10.0, 20.0, 40.0, 60.0):
+                now[0] += expected_delay + 0.01
+                before = len(calls)
+                with self.assertRaises(ConnectionError):
+                    mcp_console.post_console(18765, "/x", {}, authorization="JieduClient a:b")
+                self.assertEqual(before + 1, len(calls))
+                # Verify remaining delay matches next doubled/capped step
+                next_expected = min(60.0, expected_delay * 2.0)
+                self.assertAlmostEqual(next_expected, mcp_console._check_backoff(18765), places=3)
+
+        # 3. ReadTimeout and HTTP 4xx/5xx MUST NOT trigger connect backoff
+        mcp_console.reset_backoff()
+        rt_calls = []
+
+        async def _fake_non_connect(url, payload, headers, timeout, max_bytes):
+            rt_calls.append(url)
+            if len(rt_calls) == 1:
+                raise httpx.ReadTimeout("slow model")
+            if len(rt_calls) == 2:
+                raise mcp_console.ConsoleHTTPError(503, "busy")
+            return {"recovered": True}
+
+        with patch.object(mcp_console, "_post", side_effect=_fake_non_connect):
+            with self.assertRaises(TimeoutError):
+                mcp_console.post_console(18767, "/x", {}, authorization="JieduClient a:b")
+            self.assertEqual(0.0, mcp_console._check_backoff(18767))
+            with self.assertRaises(mcp_console.ConsoleHTTPError):
+                mcp_console.post_console(18767, "/x", {}, authorization="JieduClient a:b")
+            self.assertEqual(0.0, mcp_console._check_backoff(18767))
+            self.assertEqual({"recovered": True}, mcp_console.post_console(18767, "/x", {}, authorization="JieduClient a:b"))
+        self.assertEqual(3, len(rt_calls))
+
 
 if __name__ == "__main__":
     unittest.main()

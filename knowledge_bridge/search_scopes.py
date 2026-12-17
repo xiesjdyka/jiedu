@@ -191,13 +191,14 @@ def _canonical_evidence_selection(context: WorkspaceContext) -> tuple[list[Path]
     candidates=[]
     for _,path in sorted(chosen.values(),key=lambda item:str(item[1])):candidates.append(('canonical',path))
     for path in sorted(set(attachments.values())):candidates.append(('attachment',path))
+    registered_root_set=set(registered_roots)
     for path in sorted(root.rglob('*.md')):
         relative=path.relative_to(context.root)
         if any(part in EXCLUDED_PARTS for part in relative.parts):audit['loose_hidden']+=1;continue
         if any(part in UNREGISTERED_ATTACHMENT_PARTS for part in relative.parts):
             audit['unregistered_attachment']+=1;continue
         resolved=path.resolve()
-        if any(resolved==archive or resolved.is_relative_to(archive) for archive in registered_roots):
+        if resolved in registered_root_set or any(parent in registered_root_set for parent in resolved.parents):
             audit['loose_under_registered_archive']+=1;continue
         if _declared_document_role(path) in EVIDENCE_EXCLUDED_ROLES:
             audit['loose_explicitly_excluded']+=1;continue
@@ -304,7 +305,10 @@ def workspace_candidates(context: WorkspaceContext, query: str, limit: int = 256
     if not manifest.get('generation') or not database_path.is_file():
         return []
     from .passage_search import terms
-    words = [word for word in terms(query) if len(word) >= 2][:12]
+    raw_terms = terms(query)
+    words = [word for word in raw_terms if len(word) >= 2][:12]
+    if not words and raw_terms:
+        words = raw_terms[:12]
     if not words:
         return []
     database=None

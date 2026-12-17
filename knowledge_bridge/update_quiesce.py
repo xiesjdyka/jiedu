@@ -16,13 +16,71 @@ MAINTENANCE_MESSAGE = '界渡正在维护更新，本次请求未开始，请稍
 _IDENTITY_FIELDS = ('pid', 'created', 'executable')
 
 
+if os.name == 'nt':
+    import ctypes as _ctypes
+    from ctypes import wintypes as _wintypes
+
+    class _GUID(_ctypes.Structure):
+        _fields_ = [
+            ('Data1', _wintypes.DWORD),
+            ('Data2', _wintypes.WORD),
+            ('Data3', _wintypes.WORD),
+            ('Data4', _ctypes.c_ubyte * 8),
+        ]
+
+    _FOLDERID_LOCAL_APPDATA = _GUID(
+        0xF1B32785, 0x6FBA, 0x4FCF,
+        (_ctypes.c_ubyte * 8)(0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91),
+    )
+    _SHELL32 = _ctypes.WinDLL('shell32')
+    _OLE32 = _ctypes.WinDLL('ole32')
+    _SHELL32.SHGetKnownFolderPath.argtypes = [
+        _ctypes.POINTER(_GUID), _wintypes.DWORD, _wintypes.HANDLE, _ctypes.POINTER(_ctypes.c_void_p),
+    ]
+    _SHELL32.SHGetKnownFolderPath.restype = _ctypes.c_long
+    _OLE32.CoTaskMemFree.argtypes = [_ctypes.c_void_p]
+    _OLE32.CoTaskMemFree.restype = None
+
+
+def _known_folder_local_appdata() -> Path | None:
+    if os.name != 'nt':
+        return None
+    try:
+        ptr = _ctypes.c_void_p()
+        hr = _SHELL32.SHGetKnownFolderPath(_ctypes.byref(_FOLDERID_LOCAL_APPDATA), 0, None, _ctypes.byref(ptr))
+        try:
+            if hr == 0 and ptr.value:
+                return Path(_ctypes.wstring_at(ptr.value))
+        finally:
+            if ptr.value:
+                _OLE32.CoTaskMemFree(ptr)
+    except Exception:
+        return None
+    return None
+
+
+def _windows_local_appdata() -> Path | None:
+    if os.name != 'nt':
+        return None
+    base = (os.environ.get('LOCALAPPDATA') or '').strip()
+    if base:
+        return Path(base)
+    known = _known_folder_local_appdata()
+    if known is not None:
+        return known
+    try:
+        return Path.home() / 'AppData' / 'Local'
+    except RuntimeError:
+        return None
+
+
 def maintenance_path(program):
     program = Path(program).resolve()
-    base = os.environ.get('LOCALAPPDATA')
-    if os.name != 'nt' or not base:
+    base = _windows_local_appdata()
+    if base is None:
         return None
     name = sha256(os.path.normcase(str(program)).encode('utf-8')).hexdigest()
-    return Path(base).resolve() / 'Jiedu' / 'update-maintenance' / (name + '.json')
+    return base.resolve() / 'Jiedu' / 'update-maintenance' / (name + '.json')
 
 
 def maintenance_identity(pid):

@@ -101,4 +101,101 @@ class ContextIntegrityTests(unittest.TestCase):
         self.assertNotIn('我猜',hit['content'])
         prior=hit['context']['messages'][0];self.assertEqual('ASSISTANT',prior['role']);self.assertEqual('a1',prior['message_id'])
 
+    def test_terms_soft_stop_words_and_long_query_tail_keywords(self):
+        from knowledge_bridge.passage_search import terms
+        from knowledge_bridge.search_scopes import rebuild_scope_stable, workspace_candidates
+
+        # 1. Stop word "现在" inside "实现在线" must NOT shred the phrase
+        t_online = terms('实现在线')
+        self.assertIn('实现在线', t_online)
+        self.assertNotIn('现在', t_online)
+        src = self.source('# 同步方案\n\n新版本已经实现在线同步，支持断点续传。', '03_知识/在线同步.md')
+        res = self.search('实现在线', limit=3)
+        self.assertEqual([src], [r['source_path'] for r in res['results']])
+
+        # 2. Pure stop-word queries must degrade softly and never produce empty terms
+        for stop_q in ('采用', '还是', '采用 还是', '为什么'):
+            q_terms = terms(stop_q)
+            self.assertTrue(q_terms, f'expected non-empty terms for {stop_q!r}')
+        self.source('# 选型记录\n\n决定采用新格式还是旧格式需要评审。', '03_知识/选型.md')
+        self.assertTrue(self.search('采用', limit=3)['results'])
+        self.assertTrue(self.search('还是', limit=3)['results'])
+
+        # 3. Long Chinese query tail keywords must survive workspace_candidates[:12]
+        note = self.context.root / 'Notes' / 'matrix.md'
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text('# 尾词验证\n\n核心网关最终落地星辰矩阵协议。\n', encoding='utf-8')
+        self.assertTrue(rebuild_scope_stable('workspace', self.context)['stable_snapshot'])
+        long_q = '前面讨论过很多旧版桌面端兼容性和历史遗留数据迁移背景说明之后最终确认启用星辰矩阵'
+        top12 = [w for w in terms(long_q) if len(w) >= 2][:12]
+        self.assertTrue(any('星辰矩阵' in w or '矩阵' in w for w in top12), f'tail keyword missing from top12: {top12}')
+        cands = workspace_candidates(self.context, long_q)
+        self.assertIn(note.resolve(), [p.resolve() for p in cands])
+
+    def test_vector_hit_relocation_handles_redaction_and_long_formal_and_evidence_chunks(self):
+        from knowledge_bridge.redaction import redact_secrets
+
+        # 1. Redaction mismatch between raw file on disk and redacted LanceDB vector chunk
+        raw_secret = '部署节点配置说明：password: SuperSecret98765 用于验证单向脱敏重定位。'
+        secret_src = self.source('# 凭据配置\n\n' + raw_secret, '03_知识/凭据说明.md')
+        redacted_vec = redact_secrets(raw_secret)
+        self.assertNotEqual(raw_secret, redacted_vec)
+        res_redacted = self.search(
+            '无关语义词',
+            vector_hits=[{'source_path': secret_src, 'content': redacted_vec}],
+            requested_mode='vector',
+        )
+        self.assertEqual(1, res_redacted['vector_matched_passages'])
+        self.assertEqual([secret_src], [r['source_path'] for r in res_redacted['results']])
+
+        # 2. Long formal paragraph (>1800 chars) split into a smaller vector chunk
+        prefix = '正式长段前半部分背景说明。' * 80
+        mid_chunk = '关键架构裁决锚点：采用不可变快照与版本号校验，彻底消除跨线程读写撕裂问题。' * 8
+        suffix = '正式长段后半部分补充条款。' * 80
+        long_para = prefix + mid_chunk + suffix
+        self.assertGreater(len(long_para), 1800)
+        long_src = self.source('# 长段文档\n\n' + long_para, '03_知识/长段规范.md')
+        res_long_formal = self.search(
+            '无关语义词',
+            vector_hits=[{'source_path': long_src, 'content': mid_chunk}],
+            requested_mode='vector',
+        )
+        self.assertEqual(1, res_long_formal['vector_matched_passages'])
+        self.assertEqual([long_src], [r['source_path'] for r in res_long_formal['results']])
+
+        # 3. Long evidence message (>=1400 chars) split into smaller evidence vector slice
+        ev_prefix = '长证据消息开篇上下文铺垫内容。\n' * 60
+        ev_slice = '证据中段核心结论：经过压测确认证据选集改为集合查祖先从五秒降至毫秒级。' * 6
+        ev_suffix = '\n长证据消息收尾补充记录。' * 40
+        ev_body = ev_prefix + ev_slice + ev_suffix
+        self.assertGreater(len(ev_body), 1400)
+        ev_src = self.source(
+            '# 压测对话\n\n## MESSAGE m1｜USER\n\n' + ev_body,
+            '90_原始档案/Codex/压测/01_对话/conversation.md',
+        )
+        res_ev = search_scope(
+            '无关语义词',
+            'evidence',
+            context=self.context,
+            vector_hits=[{'source_path': ev_src, 'content': ev_slice}],
+            requested_mode='vector',
+        )
+        self.assertEqual(1, res_ev['vector_matched_passages'])
+        self.assertEqual([ev_src], [r['source_path'] for r in res_ev['results']])
+
+        # 4. Short vector snippet (<24 chars) must NOT falsely reverse-match unrelated huge paragraph
+        res_short = self.search(
+            '无关语义词',
+            vector_hits=[{'source_path': long_src, 'content': '关键架构裁决锚点'}],
+            requested_mode='vector',
+        )
+        self.assertEqual(0, res_short['vector_matched_passages'])
+        self.assertEqual([], res_short['results'])
+
+        # 5. Pure keyword search (no vector hits) must skip _norm_for_vector completely
+        from knowledge_bridge import passage_search
+        with patch.object(passage_search, '_norm_for_vector', side_effect=AssertionError('must skip _norm_for_vector when no vector hits')):
+            res_kw = self.search('关键架构裁决锚点', requested_mode='keyword')
+        self.assertEqual([long_src], [r['source_path'] for r in res_kw['results']])
+
 if __name__=='__main__':unittest.main()
