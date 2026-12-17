@@ -21,6 +21,11 @@ from pathlib import Path
 from filelock import FileLock
 
 from .archive_store import ArchiveStore, NormalizedAttachment, NormalizedMessage
+from .attachment_policy import (
+    ATTACHMENT_STATUS_SKIPPED_POLICY,
+    SKIPPED_ATTACHMENT_STATUSES,
+    is_unc_or_device_path,
+)
 from .redaction import redact_text
 from .workspace import WorkspaceContext, local_path, require_active_workspace
 from .durable_state import read_object, write_object, StateCorruptError
@@ -438,7 +443,7 @@ class CodexSourceAdapter:
         retryable: list[dict] = []
         terminal: list[dict] = []
         for row in attachment_rows:
-            if not row.get("missing"):
+            if not row.get("missing") or str(row.get("status") or "").casefold() in SKIPPED_ATTACHMENT_STATUSES:
                 continue
             message_id = row.get("source_message_id")
             reference = str(row.get("source_reference") or "")
@@ -1118,9 +1123,34 @@ class CodexSourceAdapter:
                    '.svg','.html','.json','.txt','.md','.tex'}
         result=[]; seen=set()
         for match in re.finditer(r'!?\[([^\]\n]*)\]\(\s*(?:<([^>\n]+)>|([^\s()]+))\s*\)', text):
-            locator = urllib.parse.unquote(match.group(2) or match.group(3))
-            if locator.startswith('file:') and urllib.parse.urlparse(locator).netloc not in {'','localhost'}:continue
-            if not (Path(locator).is_absolute() or locator.startswith('file:')):continue
+            raw_locator = match.group(2) or match.group(3)
+            locator = urllib.parse.unquote(raw_locator)
+            if is_unc_or_device_path(raw_locator) or is_unc_or_device_path(locator):
+                raw_tail = locator.replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]
+                suffix = Path(raw_tail).suffix.casefold()
+                if suffix not in allowed or locator in seen:
+                    continue
+                seen.add(locator)
+                result.append(NormalizedAttachment(
+                    reference='delivery:' + hashlib.sha256(locator.encode('utf-8')).hexdigest(),
+                    original_name=raw_tail or '未命名附件',
+                    local_path=None,
+                    mime_type=mimetypes.guess_type(raw_tail)[0] or 'application/octet-stream',
+                    media_type=self._media_type(mimetypes.guess_type(raw_tail)[0], 'file', raw_tail),
+                    raw_locator=locator,
+                    policy_status=ATTACHMENT_STATUS_SKIPPED_POLICY,
+                    policy_reason='unc_network_path_blocked',
+                ))
+                continue
+            is_file_uri = locator.casefold().startswith('file:')
+            if is_file_uri:
+                try:
+                    parsed_uri = urllib.parse.urlparse(locator)
+                except ValueError:
+                    continue
+                if parsed_uri.netloc.casefold() not in {'', 'localhost'}:
+                    continue
+            if not (is_file_uri or Path(locator).is_absolute()):continue
             path = self._resolve_attachment(locator)
             if path is None or path.suffix.casefold() not in allowed or str(path) in seen:continue
             seen.add(str(path))
@@ -1214,7 +1244,7 @@ class CodexSourceAdapter:
                         if isinstance(item.get(key), str) and item.get(key)), "")
         kind = str(item.get("type") or "attachment").casefold()
         inline_data = None; data_mime = None
-        if locator.startswith("data:"):
+        if locator.casefold().startswith("data:"):
             try:
                 header, encoded = locator.split(",", 1)
                 declaration = header[5:]
@@ -1226,8 +1256,29 @@ class CodexSourceAdapter:
                 raise ValueError("无效的内嵌附件")
             if not inline_data:
                 raise ValueError("空的内嵌附件")
-        path = None if inline_data is not None else self._resolve_attachment(locator)
-        parsed_name = Path(urllib.parse.urlparse(locator).path).name if locator and not locator.startswith("data:") else ""
+        policy_status = None; policy_reason = None; raw_locator = None
+        if inline_data is None and locator and is_unc_or_device_path(locator):
+            path = None
+            raw_locator = locator
+            policy_status = ATTACHMENT_STATUS_SKIPPED_POLICY
+            policy_reason = "unc_network_path_blocked"
+        else:
+            path = None if inline_data is not None else self._resolve_attachment(locator)
+            if path is not None and is_unc_or_device_path(path):
+                path = None
+                raw_locator = locator
+                policy_status = ATTACHMENT_STATUS_SKIPPED_POLICY
+                policy_reason = "unc_network_path_blocked"
+        if locator and not locator.casefold().startswith("data:"):
+            if policy_status is not None:
+                parsed_name = locator.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            else:
+                try:
+                    parsed_name = Path(urllib.parse.urlparse(locator).path).name
+                except ValueError:
+                    parsed_name = locator.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        else:
+            parsed_name = ""
         mime = str(item.get("mime_type") or item.get("mime") or data_mime or
                    mimetypes.guess_type(str(item.get("name") or item.get("filename") or parsed_name))[0] or
                    "application/octet-stream")
@@ -1246,19 +1297,48 @@ class CodexSourceAdapter:
         media = self._media_type(mime, kind, name)
         return NormalizedAttachment(reference=reference, original_name=name, local_path=path,
                                     mime_type=mime, media_type=media, inline_data=inline_data,
-                                    original_name_source="source" if supplied_name else "generated_from_content")
+                                    original_name_source="source" if supplied_name else "generated_from_content",
+                                    raw_locator=raw_locator, policy_status=policy_status,
+                                    policy_reason=policy_reason)
 
     def _resolve_attachment(self, locator: str) -> Path | None:
         if not locator:
             return None
-        if locator.startswith("data:"):
+        if locator.casefold().startswith("data:"):
             return None
-        if locator.startswith("file:"):
-            locator = urllib.parse.unquote(urllib.parse.urlparse(locator).path).lstrip("/") if os.name == "nt" else urllib.parse.unquote(urllib.parse.urlparse(locator).path)
+        if is_unc_or_device_path(locator):
+            return None
+        if locator.casefold().startswith("file:"):
+            try:
+                parsed = urllib.parse.urlparse(locator)
+            except ValueError:
+                return None
+            if urllib.parse.unquote(parsed.netloc or "").strip().casefold() not in {"", "localhost"}:
+                return None
+            decoded = urllib.parse.unquote(parsed.path or "")
+            if is_unc_or_device_path(decoded):
+                return None
+            if len(decoded) >= 3 and decoded[0] == "/" and decoded[2] == ":" and (len(decoded) == 3 or decoded[3] in "\\/"):
+                decoded = decoded[1:]
+            locator = decoded
+            if is_unc_or_device_path(locator):
+                return None
         path = Path(locator).expanduser()
         if path.is_absolute():
-            return path.resolve()
-        root = (self.codex_home / "attachments").resolve(); candidate = (root / path).resolve()
+            # Preserve un-dereferenced absolute path so ArchiveStore's os.lstat guardrail catches symlinks/reparse points.
+            text = os.fspath(path)
+            if is_unc_or_device_path(text):
+                return None
+            if text.startswith("\\\\?\\"):
+                return path
+            normalized = os.path.normpath(text)
+            if is_unc_or_device_path(normalized):
+                return None
+            return Path(normalized)
+        root = (self.codex_home / "attachments").resolve()
+        candidate = Path(os.path.normpath(os.path.join(str(root), os.fspath(path))))
+        if is_unc_or_device_path(candidate):
+            return None
         try:
             candidate.relative_to(root)
         except ValueError:
@@ -1267,8 +1347,11 @@ class CodexSourceAdapter:
 
     def _remember_attachment_locators(self, session_id: str, message: NormalizedMessage) -> None:
         locators = _read_json(self.locator_path, {})
+        mutated = False
         for attachment in message.attachments:
             if attachment.inline_data is not None:
+                continue
+            if attachment.policy_status is not None or is_unc_or_device_path(attachment.local_path):
                 continue
             key = f"{session_id}\0{message.message_id}\0{attachment.reference}"
             locators[key] = {
@@ -1277,7 +1360,8 @@ class CodexSourceAdapter:
                 "media_type": attachment.media_type,
                 "original_name_source": attachment.original_name_source,
             }
-        if any(attachment.inline_data is None for attachment in message.attachments):
+            mutated = True
+        if mutated:
             _atomic_json(self.locator_path, locators)
 
     def _retry_attachments(self, session_id: str, session_key: str) -> list[dict]:
@@ -1288,7 +1372,7 @@ class CodexSourceAdapter:
         skip_keys = set()
         for row in current:
             pair = (row.get('source_message_id'), row.get('source_reference'))
-            if not row.get('missing'):
+            if not row.get('missing') or str(row.get('status') or '').casefold() in SKIPPED_ATTACHMENT_STATUSES:
                 skip_keys.add(pair)
                 continue
             ref = str(row.get('source_reference') or '')

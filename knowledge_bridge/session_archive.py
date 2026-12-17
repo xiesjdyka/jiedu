@@ -366,12 +366,14 @@ def _archive_summary_stats(metadata_folder):
    resolved=candidate.resolve()
    if resolved.is_file() and (resolved==workspace_root or workspace_root in resolved.parents):entity_paths.add(str(resolved))
   except OSError:pass
+ from .attachment_policy import SKIPPED_ATTACHMENT_STATUSES
  available=sum(str(row.get("status") or "").casefold() in {"available","mapped"} for row in latest.values())
- missing=sum(str(row.get("status") or "").casefold() not in {"available","mapped"} for row in latest.values())
+ skipped_atts=sum(str(row.get("status") or "").casefold() in SKIPPED_ATTACHMENT_STATUSES for row in latest.values())
+ missing=sum(str(row.get("status") or "").casefold() not in {"available","mapped",*SKIPPED_ATTACHMENT_STATUSES} for row in latest.values())
  counts={"messages_state":"absent" if signatures["messages"] is None else ("partial" if message_errors else "ok"),"attachments_state":"absent" if signatures["attachments"] is None and not inline_latest else ("partial" if attachment_errors else "ok"),
          "message_count":message_count,"user_count":roles.get("user",0),"assistant_count":roles.get("assistant",0),"system_count":roles.get("system",0),
          "turn_count":min(roles.get("user",0),roles.get("assistant",0)),"attachment_count":len(latest),
-         "available_attachment_count":available,"missing_attachment_count":missing,"attachment_entity_count":len(entity_paths),
+         "available_attachment_count":available,"missing_attachment_count":missing,"skipped_attachment_count":skipped_atts,"attachment_entity_count":len(entity_paths),
          "message_parse_error_count":message_errors,"attachment_parse_error_count":attachment_errors}
  from .attachment_reference_stats import summarize
  counts['attachment_references']=summarize(list(latest.values()))

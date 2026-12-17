@@ -486,6 +486,43 @@ class CodexSourceAdapterTests(unittest.TestCase):
         self.assertEqual({"review-one", "review-two"}, {row["source_session_id"] for row in rows})
         self.assertEqual(2, adapter.status()["needs_review_event_count"])
 
+    def test_unc_paths_blocked_before_resolve_and_skipped_statuses_do_not_retry(self):
+        from unittest.mock import patch
+        from knowledge_bridge import attachment_policy
+
+        adapter = self._adapter()
+        with patch.object(Path, "resolve", side_effect=AssertionError("UNC must not call Path.resolve")):
+            self.assertIsNone(adapter._resolve_attachment(r"\\evil-host\share\a.pdf"))
+            self.assertIsNone(adapter._resolve_attachment("//evil-host/share/a.pdf"))
+            self.assertIsNone(adapter._resolve_attachment(r"\\?\UNC\evil-host\share\a.pdf"))
+            self.assertIsNone(adapter._resolve_attachment("file://evil-host/share/a.pdf"))
+            delivs = adapter._delivery_attachments(
+                r"请看 [远程包](\\evil-host\share\demo.mp4) 和 [远程2](file://evil-host/share/a.zip)",
+                "assistant",
+                "final",
+            )
+        self.assertEqual(2, len(delivs))
+        self.assertTrue(all(d.policy_status == "skipped_policy" for d in delivs))
+
+        # Oversize file -> skipped_oversize, 0 missing_attachment_count, queued for cold-blob confirmation
+        big = self.codex / "attachments" / "huge.zip"
+        big.write_bytes(b"Z" * 2048)
+        self._source("unc-big", [
+            _message("m01", "user", "检查大文件与UNC", attachments=[
+                {"type": "input_file", "path": r"\\evil-host\share\x.pdf", "name": "x.pdf"},
+                {"type": "input_file", "path": "huge.zip", "name": "huge.zip"},
+            ])
+        ])
+        self._index([("unc-big", "安全护栏")])
+        self._authorize(adapter, "unc-big")
+        with patch.object(attachment_policy, "DEFAULT_MAX_AUTO_ARCHIVE_BYTES", 512):
+            adapter.sync(manual=True)
+        sess = next(s for s in adapter.store._registry()["sessions"].values() if s["source_session_id"] == "unc-big")
+        by_name = {r["original_name"]: r for r in adapter.store.attachment_status(sess["session_key"])}
+        self.assertEqual("skipped_policy", by_name["x.pdf"]["status"])
+        self.assertEqual("skipped_oversize", by_name["huge.zip"]["status"])
+        self.assertEqual(0, adapter.status()["missing_attachment_count"])
+
 
 if __name__ == "__main__":
     unittest.main()

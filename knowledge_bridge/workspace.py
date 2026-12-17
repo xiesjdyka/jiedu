@@ -144,6 +144,16 @@ class WorkspaceContext:
         return self.control / "cache"
 
     @property
+    def blobs(self) -> Path:
+        """Workspace-level content-addressed blob pool for archived attachments."""
+        return self.control / "blobs"
+
+    @property
+    def cold_blobs(self) -> Path:
+        """Workspace-level cold-blob tier for owner-confirmed large attachments."""
+        return self.control / "cold-blobs"
+
+    @property
     def protected_root(self) -> Path:
         """Reserved future provider location; merely resolving it never creates it."""
         return self.control / "protected"

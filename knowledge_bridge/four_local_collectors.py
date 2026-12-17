@@ -700,9 +700,10 @@ class LocalCompletedCollector:
                         ref = att_row.get("source_reference")
                         if not mid or not ref:
                             continue
+                        status_low = str(att_row.get("status") or "").casefold()
                         is_miss = (
                             bool(att_row.get("missing"))
-                            or str(att_row.get("status") or "").casefold() == "missing"
+                            or status_low in {"missing", "source_missing"}
                         )
                         if not is_miss:
                             existing_ok_att_refs.add((mid, ref))

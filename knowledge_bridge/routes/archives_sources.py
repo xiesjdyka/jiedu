@@ -222,6 +222,71 @@ def api_original_archives_refresh(request:Request):
     w._same_origin(request);w._owner(request,refresh=True);return w.scan_original_archives()
 
 
+def api_large_attachments_list(request: Request, status: str | None = None, limit: int = 100):
+    from .. import web as w
+    from ..attachment_policy import list_large_attachments
+
+    w._owner_read(request)
+    try:
+        context = w.active_workspace(required=True)
+        return list_large_attachments(context, status=status, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+async def api_large_attachment_confirm(item_id: str, request: Request):
+    from .. import web as w
+    from ..attachment_policy import (
+        LargeAttachmentConflictError,
+        LargeAttachmentNotFoundError,
+        LargeAttachmentPolicyError,
+        confirm_large_attachment,
+    )
+
+    w._same_origin(request)
+    w._owner(request, refresh=True)
+    try:
+        context = w.active_workspace(required=True)
+        result = await asyncio.to_thread(confirm_large_attachment, context, item_id)
+        w._STATUS_CACHE.invalidate(prefix='session_archives')
+        w._STATUS_CACHE.invalidate(prefix='knowledge_base')
+        w._STATUS_CACHE.invalidate(prefix='local_sources')
+        return result
+    except LargeAttachmentNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except LargeAttachmentConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except LargeAttachmentPolicyError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+def api_large_attachment_ignore(item_id: str, request: Request):
+    from .. import web as w
+    from ..attachment_policy import (
+        LargeAttachmentConflictError,
+        LargeAttachmentNotFoundError,
+        ignore_large_attachment,
+    )
+
+    w._same_origin(request)
+    w._owner(request, refresh=True)
+    try:
+        context = w.active_workspace(required=True)
+        result = ignore_large_attachment(context, item_id)
+        w._STATUS_CACHE.invalidate(prefix='session_archives')
+        w._STATUS_CACHE.invalidate(prefix='knowledge_base')
+        w._STATUS_CACHE.invalidate(prefix='local_sources')
+        return result
+    except LargeAttachmentNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except LargeAttachmentConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 def api_original_archive_state(session_id:str,payload:OriginalArchiveStateRequest,request:Request):
     from .. import web as w
     w._same_origin(request);w._owner(request,refresh=True)
@@ -569,9 +634,37 @@ def api_session_attachment(session_id:str,filename:str,request:Request):
     root=archive_root/"02_附件"
     if not root.is_dir():root=archive_root/"attachments"
     if not root.is_dir():root=archive_root/"01_图片附件"
-    root=root.resolve();path=(root/Path(filename).name).resolve()
-    if path.parent!=root or not path.is_file():raise HTTPException(404,"附件不存在")
-    return FileResponse(path,filename=path.name)
+    safe_name=Path(filename).name
+    if root.is_dir():
+        resolved_root=root.resolve();path=(resolved_root/safe_name).resolve()
+        if path.parent==resolved_root and path.is_file():
+            return FileResponse(path,filename=path.name)
+    # Fallback for cross-volume cold-blob attachments stored exclusively in .jiedu/cold-blobs/<2-hex>/<file>.
+    ledger=archive_root/"03_元数据"/"attachments.jsonl"
+    if ledger.is_file():
+        from ..attachment_policy import normalize_attachment_row
+        from ..durable_state import read_jsonl
+        ws=w.active_workspace()
+        cold_root=ws.cold_blobs.resolve()
+        latest={}
+        for row in read_jsonl(ledger):
+            key=(str(row.get("source_message_id") or ""),str(row.get("source_reference") or ""))
+            latest[key]=normalize_attachment_row(row)
+        for row in latest.values():
+            st=str(row.get("status") or "").strip().casefold()
+            if st not in {"available","mapped"} or row.get("missing"):
+                continue
+            stored=row.get("stored_path")
+            if not isinstance(stored,str) or Path(stored).name!=safe_name:
+                continue
+            candidate=(ws.root/stored).resolve()
+            try:
+                rel=candidate.relative_to(cold_root)
+            except ValueError:
+                continue
+            if len(rel.parts)==2 and re.fullmatch(r"[0-9a-f]{2}",rel.parts[0]) and rel.parts[1]==safe_name and candidate.is_file():
+                return FileResponse(candidate,filename=candidate.name)
+    raise HTTPException(404,"附件不存在")
 
 
 def api_session_start(request:SessionStartRequest):
@@ -616,6 +709,9 @@ def register(w):
     w.app.post('/api/original-archives/refresh')(api_original_archives_refresh)
     w.app.post('/api/original-archives/official-export/preview')(api_original_archive_official_export_preview)
     w.app.post('/api/original-archives/official-export/import')(api_original_archive_official_export_import)
+    w.app.get('/api/original-archives/large-attachments')(api_large_attachments_list)
+    w.app.post('/api/original-archives/large-attachments/{item_id}/confirm')(api_large_attachment_confirm)
+    w.app.post('/api/original-archives/large-attachments/{item_id}/ignore')(api_large_attachment_ignore)
     w.app.post('/api/original-archives/{session_id}/state')(api_original_archive_state)
     w.app.get('/api/local-sources/status')(api_local_sources_status)
     w.app.post('/api/local-sources/{source_id}/retry')(api_local_sources_retry)
@@ -651,6 +747,9 @@ def register(w):
         ("api_original_archives_refresh", api_original_archives_refresh),
         ("api_original_archive_official_export_preview", api_original_archive_official_export_preview),
         ("api_original_archive_official_export_import", api_original_archive_official_export_import),
+        ("api_large_attachments_list", api_large_attachments_list),
+        ("api_large_attachment_confirm", api_large_attachment_confirm),
+        ("api_large_attachment_ignore", api_large_attachment_ignore),
         ("api_original_archive_state", api_original_archive_state),
         ("_build_local_sources_status_snapshot", _build_local_sources_status_snapshot),
         ("api_local_sources_status", api_local_sources_status),

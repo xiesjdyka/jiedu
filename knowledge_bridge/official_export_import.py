@@ -26,6 +26,13 @@ from .archive_store import (
     _safe_title,
     _session_key,
 )
+from . import attachment_policy as _attachment_policy
+from .attachment_policy import (
+    ATTACHMENT_STATUS_SKIPPED_OVERSIZE,
+    ATTACHMENT_STATUS_SKIPPED_SENSITIVE,
+    attachment_counts_metadata,
+    is_sensitive_path,
+)
 from .document_converter import DocumentConverter
 from .durable_state import read_jsonl, read_object, replace_bytes
 from .workspace import WorkspaceContext, require_active_workspace
@@ -110,6 +117,8 @@ class _ParsedAttachmentRef:
     zip_entry: _SafeZipEntry | None = None
     inline_text: str | None = None
     original_name_source: str = "source"
+    explicit_id: str | None = None
+    candidate_ids: tuple[str, ...] = ()
 
     @property
     def matched(self) -> bool:
@@ -825,15 +834,22 @@ def _parse_claude_conversations(
             attachment_refs: list[_ParsedAttachmentRef] = []
             seen_att_keys: set[str] = set()
 
-            for source_field in ("attachments", "files"):
+            for source_field in ("attachments", "files", "files_v2"):
                 items = msg.get(source_field)
                 if not isinstance(items, list):
                     continue
                 for att_idx, att in enumerate(items):
                     if not isinstance(att, dict):
                         continue
-                    att_id = str(att.get("uuid") or att.get("file_uuid") or att.get("id") or "").strip()
-                    file_name = str(att.get("file_name") or att.get("name") or "").strip()
+                    candidate_ids = tuple(
+                        dict.fromkeys(
+                            v
+                            for key in ("id", "uuid", "file_uuid", "attachment_id")
+                            if isinstance(att.get(key), str) and (v := att.get(key).strip())
+                        )
+                    )
+                    att_id = candidate_ids[0] if candidate_ids else ""
+                    file_name = str(att.get("file_name") or att.get("filename") or att.get("name") or "").strip()
                     rel_hint = str(att.get("path") or att.get("file_path") or "").strip() or None
                     mime = att.get("file_type") or att.get("mime_type") or att.get("mimeType")
                     extracted = att.get("extracted_content")
@@ -843,12 +859,23 @@ def _parse_claude_conversations(
                         continue
                     seen_att_keys.add(dedup_key)
 
-                    matched = assets.match(
-                        asset_id=att_id or None,
-                        file_name=file_name or None,
-                        rel_path=rel_hint,
-                        conversation_id=conv_id,
-                    )
+                    matched = None
+                    for cid in candidate_ids:
+                        matched = assets.match(
+                            asset_id=cid,
+                            file_name=file_name or None,
+                            rel_path=rel_hint,
+                            conversation_id=conv_id,
+                        )
+                        if matched is not None:
+                            break
+                    if matched is None:
+                        matched = assets.match(
+                            asset_id=None,
+                            file_name=file_name or None,
+                            rel_path=rel_hint,
+                            conversation_id=conv_id,
+                        )
                     raw_resolved = (
                         file_name
                         or (Path(matched.relative_path).name if matched else "")
@@ -868,6 +895,8 @@ def _parse_claude_conversations(
                                 mime_type=mime or mimetypes.guess_type(resolved_name)[0],
                                 zip_entry=matched,
                                 original_name_source="source",
+                                explicit_id=att_id or None,
+                                candidate_ids=candidate_ids,
                             )
                         )
                     elif inline_text is not None:
@@ -879,6 +908,8 @@ def _parse_claude_conversations(
                                 zip_entry=None,
                                 inline_text=inline_text,
                                 original_name_source="claude_export_inline",
+                                explicit_id=att_id or None,
+                                candidate_ids=candidate_ids,
                             )
                         )
                     else:
@@ -889,6 +920,8 @@ def _parse_claude_conversations(
                                 mime_type=mime or mimetypes.guess_type(resolved_name)[0],
                                 zip_entry=None,
                                 inline_text=None,
+                                explicit_id=att_id or None,
+                                candidate_ids=candidate_ids,
                             )
                         )
 
@@ -1036,6 +1069,91 @@ def _resolve_descriptor_readonly(context: WorkspaceContext, source_key: str):
     return SourceDescriptor(key, family, source, kind)
 
 
+def _find_local_claude_session(
+    sessions_map: dict[str, dict],
+    source_session_id: str,
+) -> tuple[str, dict] | None:
+    """Locate an existing local Claude session sharing the same official conversation UUID."""
+    candidates: list[tuple[str, dict]] = []
+    for skey, item in sessions_map.items():
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("source_key") or "").casefold() != "claude":
+            continue
+        if str(item.get("source_session_id") or "") == source_session_id:
+            candidates.append((skey, item))
+    if not candidates:
+        return None
+    candidates.sort(
+        key=lambda pair: (
+            pair[1].get("acquisition_method") == "claude_local_cache_readonly",
+            int(pair[1].get("message_count") or 0),
+            str(pair[1].get("updated_at") or ""),
+            pair[0],
+        ),
+        reverse=True,
+    )
+    return candidates[0]
+
+
+def _is_zip_attachment_sensitive(att: _ParsedAttachmentRef, ws_root: Path) -> bool:
+    if is_sensitive_path(att.original_name, workspace_root=ws_root):
+        return True
+    if att.zip_entry is not None:
+        if is_sensitive_path(att.zip_entry.relative_path, workspace_root=ws_root):
+            return True
+        if is_sensitive_path(att.zip_entry.normalized_path, workspace_root=ws_root):
+            return True
+    return False
+
+
+def _zip_attachment_declared_size(att: _ParsedAttachmentRef) -> int | None:
+    if att.zip_entry is not None:
+        return int(att.zip_entry.info.file_size)
+    if att.inline_text is not None:
+        return len(att.inline_text.encode("utf-8"))
+    return None
+
+
+def _resolve_claude_patch_reference(
+    msg_id: str,
+    att: _ParsedAttachmentRef,
+    existing_att_by_key: dict[tuple[str, str], dict],
+) -> tuple[str, dict | None]:
+    """Match an official export attachment against an existing local Claude ledger key."""
+    raw_ids: list[str] = []
+    for cid in (*att.candidate_ids, att.explicit_id or "", att.reference or ""):
+        cleaned = str(cid or "").strip()
+        if cleaned and cleaned not in raw_ids:
+            raw_ids.append(cleaned)
+    candidates: list[str] = []
+    for raw_id in raw_ids:
+        bare_id = raw_id[7:] if raw_id.startswith("claude:") else raw_id
+        for candidate in (f"claude:{bare_id}", bare_id) if bare_id else (raw_id,):
+            if candidate not in candidates:
+                candidates.append(candidate)
+    for ref in candidates:
+        existing = existing_att_by_key.get((msg_id, ref))
+        if existing is not None:
+            return ref, existing
+    primary = (att.explicit_id or "").strip()
+    if primary:
+        primary_bare = primary[7:] if primary.startswith("claude:") else primary
+        return (f"claude:{primary_bare}" if primary_bare else att.reference), None
+    return att.reference, None
+
+
+def _existing_attachment_rows_readonly(ws: WorkspaceContext, session_item: dict) -> dict[tuple[str, str], dict]:
+    ledger = ws.root / session_item["relative_path"] / "03_元数据" / "attachments.jsonl"
+    if not ledger.is_file():
+        return {}
+    latest: dict[tuple[str, str], dict] = {}
+    for row in read_jsonl(ledger):
+        key = (str(row.get("source_message_id") or ""), str(row.get("source_reference") or ""))
+        latest[key] = row
+    return latest
+
+
 def preview_official_export(
     zip_path: str | Path,
     context: WorkspaceContext | None = None,
@@ -1062,6 +1180,8 @@ def preview_official_export(
         seen_zip_titles: set[str] = set()
         new_sessions = 0
         existing_sessions = 0
+        patchable_sessions = 0
+        patchable_attachments = 0
         duplicate_titles = 0
         total_messages = 0
         new_messages = 0
@@ -1072,8 +1192,21 @@ def preview_official_export(
         session_rows: list[dict[str, Any]] = []
 
         for conv in conversations:
-            skey = _session_key(descriptor, SOURCE_INSTANCE, conv.source_session_id)
-            already_imported = skey in existing_sessions_map
+            local_claude_hit = (
+                _find_local_claude_session(existing_sessions_map, conv.source_session_id)
+                if detected_platform == "claude"
+                else None
+            )
+            if local_claude_hit is not None:
+                skey, target_item = local_claude_hit
+                already_imported = True
+                in_place_target = True
+            else:
+                skey = _session_key(descriptor, SOURCE_INSTANCE, conv.source_session_id)
+                target_item = existing_sessions_map.get(skey)
+                already_imported = target_item is not None
+                in_place_target = False
+
             if already_imported:
                 existing_sessions += 1
             else:
@@ -1087,6 +1220,7 @@ def preview_official_export(
                 duplicate_titles += 1
 
             existing_msg_ids: set[str] = set()
+            existing_att_rows: dict[tuple[str, str], dict] = {}
             if already_imported:
                 raw_path = ws.raw_message_store / f"{skey}.jsonl"
                 if raw_path.is_file():
@@ -1095,27 +1229,48 @@ def preview_official_export(
                         for row in read_jsonl(raw_path)
                         if row.get("message_id") is not None
                     }
+                if in_place_target and target_item is not None:
+                    existing_att_rows = _existing_attachment_rows_readonly(ws, target_item)
 
             conv_msg_count = len(conv.messages)
             conv_existing_msgs = sum(1 for msg in conv.messages if msg.message_id in existing_msg_ids)
-            conv_new_msgs = conv_msg_count - conv_existing_msgs
+            conv_new_msgs = 0 if in_place_target else (conv_msg_count - conv_existing_msgs)
             total_messages += conv_msg_count
             existing_messages += conv_existing_msgs
             new_messages += conv_new_msgs
 
+            eff_att_limit = int(_attachment_policy.DEFAULT_MAX_AUTO_ARCHIVE_BYTES)
             conv_att_total = 0
             conv_att_matched = 0
             conv_att_missing = 0
+            conv_patchable_atts = 0
             for msg in conv.messages:
                 for att in msg.attachments:
                     conv_att_total += 1
                     if att.matched:
                         conv_att_matched += 1
+                        if in_place_target and msg.message_id in existing_msg_ids:
+                            _, existing_row = _resolve_claude_patch_reference(msg.message_id, att, existing_att_rows)
+                            already_avail = bool(
+                                existing_row
+                                and not existing_row.get("missing")
+                                and existing_row.get("sha256")
+                                and existing_row.get("stored_path")
+                            )
+                            decl_size = _zip_attachment_declared_size(att)
+                            blocked_by_policy = _is_zip_attachment_sensitive(att, ws.root) or (
+                                decl_size is not None and decl_size > eff_att_limit
+                            )
+                            if not already_avail and not blocked_by_policy:
+                                conv_patchable_atts += 1
                     else:
                         conv_att_missing += 1
             total_attachments += conv_att_total
             matched_attachments += conv_att_matched
             missing_attachments += conv_att_missing
+            if in_place_target and conv_patchable_atts > 0:
+                patchable_sessions += 1
+                patchable_attachments += conv_patchable_atts
 
             if len(session_rows) < PREVIEW_SESSION_LIMIT:
                 session_rows.append({
@@ -1128,6 +1283,8 @@ def preview_official_export(
                     "matched_attachments": conv_att_matched,
                     "missing_attachments": conv_att_missing,
                     "already_imported": already_imported,
+                    "in_place_patch_target": in_place_target,
+                    "patchable_attachments": conv_patchable_atts,
                     "duplicate_title": dup_title,
                     "created_at": conv.created_at,
                     "updated_at": conv.updated_at,
@@ -1142,6 +1299,8 @@ def preview_official_export(
             "session_count": len(conversations),
             "new_sessions": new_sessions,
             "existing_sessions": existing_sessions,
+            "patchable_sessions": patchable_sessions,
+            "patchable_attachments": patchable_attachments,
             "duplicate_titles": duplicate_titles,
             "message_count": total_messages,
             "new_messages": new_messages,
@@ -1245,16 +1404,21 @@ def import_official_export(
     try:
         store = ArchiveStore(ws)
         descriptor = store.sources.resolve(source_key)
-        pre_existing_keys = set(store._registry().get("sessions", {}).keys())
+        registry_sessions = dict(store._registry().get("sessions", {}))
+        pre_existing_keys = set(registry_sessions.keys())
         converter = DocumentConverter() if convert_attachments else None
 
         sessions_imported = 0
         sessions_deduplicated = 0
+        patched_sessions = 0
+        patched_attachments = 0
         messages_saved = 0
         messages_deduplicated = 0
         attachments_saved = 0
         attachments_deduplicated = 0
         attachments_missing = 0
+        attachments_skipped = 0
+        eff_att_limit = int(_attachment_policy.DEFAULT_MAX_AUTO_ARCHIVE_BYTES)
         conversion_summary = {
             "enabled": bool(convert_attachments),
             "attempted": 0,
@@ -1268,6 +1432,210 @@ def import_official_export(
         session_results: list[dict[str, Any]] = []
 
         for conv in conversations:
+            local_claude_hit = (
+                _find_local_claude_session(registry_sessions, conv.source_session_id)
+                if detected_platform == "claude"
+                else None
+            )
+            if local_claude_hit is not None:
+                target_skey, _ = local_claude_hit
+                try:
+                    session = store.session(target_skey)
+                except (OSError, ValueError) as exc:
+                    errors.append({
+                        "source_session_id": conv.source_session_id,
+                        "title": conv.title,
+                        "stage": "resolve_existing_session",
+                        "error": str(exc),
+                    })
+                    continue
+
+                sessions_deduplicated += 1
+                session_folder = Path(session["archive_path"])
+                raw_path = ws.raw_message_store / f"{target_skey}.jsonl"
+                existing_msg_ids = {
+                    str(row.get("message_id"))
+                    for row in (read_jsonl(raw_path) if raw_path.is_file() else [])
+                    if row.get("message_id") is not None
+                }
+                existing_att_by_key = {
+                    (str(row.get("source_message_id") or ""), str(row.get("source_reference") or "")): row
+                    for row in store.attachment_status(target_skey)
+                }
+                converted_shas: set[str] = set()
+                if converter is not None:
+                    conv_ledger = session_folder / "03_元数据" / "attachment-conversions.jsonl"
+                    if conv_ledger.is_file():
+                        converted_shas = {
+                            str(row.get("sha256"))
+                            for row in read_jsonl(conv_ledger)
+                            if row.get("sha256")
+                        }
+
+                conv_dup_msgs = 0
+                conv_saved_atts = 0
+                conv_dup_atts = 0
+                conv_missing_atts = 0
+                conv_skipped_atts = 0
+                conv_patched_atts = 0
+                ledger_changed = False
+
+                for msg in conv.messages:
+                    if msg.message_id not in existing_msg_ids:
+                        continue
+                    messages_deduplicated += 1
+                    conv_dup_msgs += 1
+                    patch_specs: list[NormalizedAttachment] = []
+                    prior_status_by_ref: dict[str, str | None] = {}
+                    for att in msg.attachments:
+                        target_ref, existing_row = _resolve_claude_patch_reference(
+                            msg.message_id, att, existing_att_by_key
+                        )
+                        if (
+                            existing_row is not None
+                            and not existing_row.get("missing")
+                            and existing_row.get("sha256")
+                            and existing_row.get("stored_path")
+                        ):
+                            attachments_deduplicated += 1
+                            conv_dup_atts += 1
+                            continue
+                        if not att.matched:
+                            # Never append redundant missing rows for attachments still absent in the zip.
+                            attachments_missing += 1
+                            conv_missing_atts += 1
+                            continue
+                        prior_status_by_ref[target_ref] = (
+                            str(existing_row.get("status") or "").casefold() if existing_row is not None else None
+                        )
+                        if _is_zip_attachment_sensitive(att, ws.root):
+                            patch_specs.append(
+                                NormalizedAttachment(
+                                    reference=target_ref,
+                                    original_name=att.original_name,
+                                    mime_type=att.mime_type,
+                                    inline_data=None,
+                                    original_name_source=att.original_name_source,
+                                    raw_locator=att.zip_entry.relative_path if att.zip_entry is not None else att.original_name,
+                                    policy_status=ATTACHMENT_STATUS_SKIPPED_SENSITIVE,
+                                    policy_reason="sensitive_path_blocked",
+                                )
+                            )
+                            continue
+                        decl_size = _zip_attachment_declared_size(att)
+                        if decl_size is not None and decl_size > eff_att_limit:
+                            patch_specs.append(
+                                NormalizedAttachment(
+                                    reference=target_ref,
+                                    original_name=att.original_name,
+                                    mime_type=att.mime_type,
+                                    inline_data=None,
+                                    original_name_source=att.original_name_source,
+                                    policy_status=ATTACHMENT_STATUS_SKIPPED_OVERSIZE,
+                                    policy_reason="exceeds_auto_archive_limit",
+                                )
+                            )
+                            continue
+                        if att.zip_entry is not None:
+                            att_bytes = _read_zip_entry_bounded(
+                                zf, att.zip_entry, active_limits, total_read_state
+                            )
+                        else:
+                            att_bytes = (att.inline_text or "").encode("utf-8")
+                        patch_specs.append(
+                            NormalizedAttachment(
+                                reference=target_ref,
+                                original_name=att.original_name,
+                                mime_type=att.mime_type,
+                                inline_data=att_bytes,
+                                original_name_source=att.original_name_source,
+                                raw_locator=att.zip_entry.relative_path if att.zip_entry is not None else None,
+                            )
+                        )
+                    if not patch_specs:
+                        continue
+                    try:
+                        att_rows = store.reconcile_attachments(
+                            target_skey,
+                            msg.message_id,
+                            patch_specs,
+                            materialize=False,
+                        )
+                    except (OSError, ValueError) as exc:
+                        errors.append({
+                            "source_session_id": conv.source_session_id,
+                            "message_id": msg.message_id,
+                            "stage": "patch_attachments",
+                            "error": str(exc),
+                        })
+                        continue
+                    for att_row in att_rows:
+                        ref_str = str(att_row.get("source_reference") or "")
+                        ref_key = (msg.message_id, ref_str)
+                        new_status = str(att_row.get("status") or "").casefold()
+                        if prior_status_by_ref.get(ref_str) != new_status:
+                            ledger_changed = True
+                        if att_row.get("missing"):
+                            attachments_missing += 1
+                            conv_missing_atts += 1
+                        elif att_row.get("skipped"):
+                            existing_att_by_key[ref_key] = att_row
+                            attachments_skipped += 1
+                            conv_skipped_atts += 1
+                        elif new_status in {"available", "mapped"} and att_row.get("sha256"):
+                            existing_att_by_key[ref_key] = att_row
+                            patched_attachments += 1
+                            conv_patched_atts += 1
+                            attachments_saved += 1
+                            conv_saved_atts += 1
+                            if converter is not None:
+                                try:
+                                    _convert_session_attachment(
+                                        ws,
+                                        session_folder,
+                                        att_row,
+                                        converter,
+                                        converted_shas,
+                                        conversion_summary,
+                                    )
+                                except Exception as exc:
+                                    conversion_summary["failed"] += 1
+                                    errors.append({
+                                        "source_session_id": conv.source_session_id,
+                                        "message_id": msg.message_id,
+                                        "attachment": att_row.get("original_name"),
+                                        "stage": "convert_attachment",
+                                        "error": str(exc),
+                                    })
+
+                if conv_patched_atts > 0:
+                    patched_sessions += 1
+                if conv_patched_atts > 0 or ledger_changed:
+                    fresh_atts = store.attachment_status(target_skey)
+                    store.update_session(
+                        target_skey,
+                        metadata=attachment_counts_metadata(fresh_atts),
+                    )
+                    store.materialize_session(target_skey)
+
+                if len(session_results) < PREVIEW_SESSION_LIMIT:
+                    session_results.append({
+                        "session_key": session["session_key"],
+                        "source_session_id": conv.source_session_id,
+                        "title": session.get("title") or conv.title,
+                        "relative_path": session["relative_path"],
+                        "deduplicated": True,
+                        "in_place_patched": conv_patched_atts > 0,
+                        "patched_attachments": conv_patched_atts,
+                        "messages_saved": 0,
+                        "messages_deduplicated": conv_dup_msgs,
+                        "attachments_saved": conv_saved_atts,
+                        "attachments_deduplicated": conv_dup_atts,
+                        "attachments_missing": conv_missing_atts,
+                        "attachments_skipped": conv_skipped_atts,
+                    })
+                continue
+
             skey = _session_key(descriptor, SOURCE_INSTANCE, conv.source_session_id)
             existed_before = skey in pre_existing_keys
             try:
@@ -1319,9 +1687,18 @@ def import_official_export(
                 normalized_atts: list[NormalizedAttachment] = []
                 for att in msg.attachments:
                     att_bytes: bytes | None = None
+                    policy_status: str | None = None
+                    policy_reason: str | None = None
+                    raw_locator = att.zip_entry.relative_path if att.zip_entry is not None else None
                     ref_key = (msg.message_id, att.reference)
                     if ref_key not in known_available_atts:
-                        if att.zip_entry is not None:
+                        if att.matched and _is_zip_attachment_sensitive(att, ws.root):
+                            policy_status = ATTACHMENT_STATUS_SKIPPED_SENSITIVE
+                            policy_reason = "sensitive_path_blocked"
+                        elif att.matched and (decl_size := _zip_attachment_declared_size(att)) is not None and decl_size > eff_att_limit:
+                            policy_status = ATTACHMENT_STATUS_SKIPPED_OVERSIZE
+                            policy_reason = "exceeds_auto_archive_limit"
+                        elif att.zip_entry is not None:
                             att_bytes = _read_zip_entry_bounded(
                                 zf, att.zip_entry, active_limits, total_read_state
                             )
@@ -1334,6 +1711,9 @@ def import_official_export(
                             mime_type=att.mime_type,
                             inline_data=att_bytes,
                             original_name_source=att.original_name_source,
+                            raw_locator=raw_locator,
+                            policy_status=policy_status,
+                            policy_reason=policy_reason,
                         )
                     )
 
@@ -1374,6 +1754,9 @@ def import_official_export(
                     if att_row.get("missing"):
                         attachments_missing += 1
                         conv_missing_atts += 1
+                    elif att_row.get("skipped"):
+                        attachments_skipped += 1
+                        continue
                     elif ref_key in known_available_atts:
                         attachments_deduplicated += 1
                         conv_dup_atts += 1
@@ -1387,7 +1770,7 @@ def import_official_export(
                             attachments_saved += 1
                             conv_saved_atts += 1
 
-                    if converter is not None and not att_row.get("missing"):
+                    if converter is not None and not att_row.get("missing") and not att_row.get("skipped"):
                         try:
                             _convert_session_attachment(
                                 ws,
@@ -1416,6 +1799,8 @@ def import_official_export(
                     "title": conv.title,
                     "relative_path": session["relative_path"],
                     "deduplicated": existed_before,
+                    "in_place_patched": False,
+                    "patched_attachments": 0,
                     "messages_saved": conv_saved_msgs,
                     "messages_deduplicated": conv_dup_msgs,
                     "attachments_saved": conv_saved_atts,
@@ -1432,11 +1817,14 @@ def import_official_export(
             "entry_count": entry_count,
             "sessions_imported": sessions_imported,
             "sessions_deduplicated": sessions_deduplicated,
+            "patched_sessions": patched_sessions,
+            "patched_attachments": patched_attachments,
             "messages_saved": messages_saved,
             "messages_deduplicated": messages_deduplicated,
             "attachments_saved": attachments_saved,
             "attachments_deduplicated": attachments_deduplicated,
             "attachments_missing": attachments_missing,
+            "attachments_skipped": attachments_skipped,
             "converted_attachments": conversion_summary,
             "warnings": warnings,
             "errors": errors,

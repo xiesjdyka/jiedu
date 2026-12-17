@@ -1024,6 +1024,50 @@ class OfficialExportImportTests(unittest.TestCase):
                 asyncio.run(archives_sources._resolve_official_export_request(_CancelledRequest()))
             self.assertEqual(before_temps, set(temp_dir.glob("jiedu-official-export-*.zip")))
 
+    def test_claude_zip_patches_existing_local_claude_session_without_duplication(self):
+        from knowledge_bridge.archive_store import NormalizedAttachment
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ws = initialize_workspace(base / "claude-patch-vault")
+            store = ArchiveStore(ws)
+            local = store.ensure_session(
+                source_key="claude",
+                source_session_id="claude-conv-001",
+                title="本机 Claude 会话",
+                source_instance="claude:abc1234567890def",
+                acquisition_method="claude_local_cache_readonly",
+            )
+            store.append_normalized_message(
+                local["session_key"],
+                NormalizedMessage(
+                    message_id="c-msg-1",
+                    role="user",
+                    content="请根据附件排查部署超时问题。",
+                    attachments=(
+                        NormalizedAttachment(reference="claude:file-cl-img01", original_name="topology.png"),
+                        NormalizedAttachment(reference="claude:att-inline-01", original_name="deploy-notes.txt"),
+                    ),
+                ),
+            )
+            png_bytes = b"\x89PNG\r\n\x1a\nPATCH_TOPOLOGY"
+            zp = _build_claude_zip(base / "claude-export.zip", png_bytes=png_bytes)
+
+            prev = oei.preview_official_export(zp, ws)
+            self.assertEqual(0, prev["new_sessions"])
+            self.assertEqual(1, prev["patchable_sessions"])
+            self.assertEqual(2, prev["patchable_attachments"])
+
+            res = oei.import_official_export(zp, ws)
+            self.assertEqual(0, res["sessions_imported"])
+            self.assertEqual(1, res["patched_sessions"])
+            self.assertEqual(2, res["patched_attachments"])
+            self.assertEqual(1, len(store._registry()["sessions"]))
+            atts = {r["source_reference"]: r for r in store.attachment_status(local["session_key"])}
+            self.assertEqual("available", atts["claude:file-cl-img01"]["status"])
+            self.assertEqual("available", atts["claude:att-inline-01"]["status"])
+            self.assertEqual(png_bytes, (ws.root / atts["claude:file-cl-img01"]["stored_path"]).read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

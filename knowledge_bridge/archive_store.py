@@ -18,7 +18,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .workspace import WorkspaceContext, require_active_workspace
-from .attachment_integrity import session_attachment
+from .attachment_integrity import (
+    AttachmentSizeLimitExceeded,
+    project_blob_to_session,
+    session_attachment,
+    store_blob_verified,
+)
+from . import attachment_policy as _attachment_policy
+from .attachment_policy import (
+    ATTACHMENT_STATUS_AVAILABLE,
+    ATTACHMENT_STATUS_SKIPPED_OVERSIZE,
+    ATTACHMENT_STATUS_SKIPPED_SENSITIVE,
+    ATTACHMENT_STATUS_SOURCE_MISSING,
+    SKIPPED_ATTACHMENT_STATUSES,
+    SKIPPED_STATUS_LABELS,
+    enqueue_large_attachment,
+    inspect_local_attachment_source,
+    is_sensitive_path,
+    normalize_attachment_row,
+)
 from .durable_state import read_jsonl, read_object, write_object, StateCorruptError
 
 
@@ -51,6 +69,9 @@ class NormalizedAttachment:
     original_name_source: str = "source"
     expected_sha256: str | None = None
     expected_size: int | None = None
+    raw_locator: str | None = None
+    policy_status: str | None = None
+    policy_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -461,112 +482,419 @@ class ArchiveStore:
             self._materialize(item, raw_path)
         return {"saved": True, "duplicate": False, "record": row, "session": self.session(session_key)}
 
-    @serialized_archive
     def append_normalized_message(self, session_key: str, message: NormalizedMessage, *,
                                   materialize: bool = True) -> dict:
         specs = list(message.attachments)
         result = self.append_message(
             session_key, message_id=message.message_id, role=message.role, content=message.content,
             timestamp=message.timestamp, provenance=message.provenance,
-            sync_position=message.sync_position, materialize=materialize,
+            sync_position=message.sync_position, materialize=(materialize and not specs),
         )
-        attachment_rows = self.reconcile_attachments(session_key, message.message_id, specs,
-                                                     materialize=materialize)
+        if not specs:
+            result["record"] = dict(result["record"], attachments=[])
+            return result
+        try:
+            attachment_rows = self.reconcile_attachments(
+                session_key, message.message_id, specs,
+                materialize=(materialize and not result.get("saved")),
+            )
+        finally:
+            if materialize and result.get("saved"):
+                self.materialize_session(session_key)
         result["record"] = dict(result["record"], attachments=attachment_rows)
         return result
 
-    @serialized_archive
-    def reconcile_attachments(self, session_key: str, message_id: str,
-                              attachments: list[NormalizedAttachment], *, materialize: bool = True) -> list[dict]:
-        """Append attachment state transitions without rewriting immutable message evidence."""
-        registry = self._registry(); item = registry.get("sessions", {}).get(session_key)
-        if not item:
-            raise ValueError("会话不存在")
-        raw_path = self.context.raw_message_store / f"{session_key}.jsonl"
-        if not any(row.get("message_id") == message_id for row in self._message_rows(raw_path)):
-            raise ValueError("附件引用的消息不存在")
-        ledger = self.context.root / item["relative_path"] / "03_元数据" / "attachments.jsonl"
-        existing = self._message_rows(ledger)
-        latest = {(row.get("source_message_id"), row.get("source_reference")): row for row in existing}
-        first = {}
-        for historical in existing:
-            first.setdefault((historical.get("source_message_id"), historical.get("source_reference")), historical)
-        changed = False
-        from .attachment_reference_review import read_reviews, review_key
-        reviews = read_reviews(self.context)
-        for spec in attachments:
-            previous = latest.get((message_id, spec.reference))
-            row = None
-            if previous and not previous.get('missing') and previous.get('sha256') and previous.get('stored_path'):
-                # A captured historical entity cannot be replaced by a later file at the same path.
-                previous = session_attachment(self.context.root, ledger.parent.parent, previous)
-                if previous.get('missing'):
-                    raise OSError('改名后的归档附件不存在或 SHA256 校验失败；保留原件等待核查')
-                archived = (self.context.root / previous['stored_path']).resolve()
-                if self.context.raw_archive.resolve() not in archived.parents:
-                    raise ValueError('附件归档路径越界')
-                digest = hashlib.sha256()
-                with archived.open('rb') as handle:
-                    for chunk in iter(lambda: handle.read(1024 * 1024), b''):
-                        digest.update(chunk)
-                if digest.hexdigest() != previous['sha256']:
-                    raise OSError('已归档附件SHA256校验失败；保留原件等待核查')
-                row = dict(previous, status=previous.get('status') or 'available',
-                           missing=False, size_bytes=previous.get('size_bytes') or archived.stat().st_size)
-            review = reviews.get(review_key(session_key, message_id, spec.reference), {})
-            if row is None and previous and spec.inline_data is None:
-                if review.get('decision') == 'unresolved' or (spec.reference or '').startswith('delivery:'):
-                    # A reviewed historical gap or previously missing delivery link needs explicit
-                    # review evidence via attachment_reference_review.apply_review, not path reappearance.
-                    continue
-            if row is None:
-                row = self._archive_normalized_attachment(item, spec, message_id)
-            original = first.get((message_id, spec.reference))
-            if original and original.get("sha256") == row.get("sha256"):
-                row["duplicate"] = bool(original.get("duplicate"))
-            signature = lambda value: ((value or {}).get("status"), (value or {}).get("sha256"),
-                                       (value or {}).get("stored_path"), (value or {}).get("size_bytes"),
-                                       (value or {}).get("mime_type"),
-                                       (value or {}).get("original_name_source"),
-                                       bool((value or {}).get("duplicate")))
-            if signature(previous) != signature(row):
-                ledger.parent.mkdir(parents=True, exist_ok=True)
-                with ledger.open("a", encoding="utf-8", newline="\n") as handle:
-                    handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
-                    handle.flush(); os.fsync(handle.fileno())
-                changed = True
-            latest[(message_id, spec.reference)] = row
-        if changed and materialize:
-            self._render_conversation(item)
-        return [latest[(message_id, spec.reference)] for spec in attachments]
+    def _allowed_archived_roots(self) -> tuple[Path, ...]:
+        return (self.context.raw_archive.resolve(), self.context.cold_blobs.resolve())
 
-    def _archive_normalized_attachment(self, item: dict, spec: NormalizedAttachment,
-                                       message_id: str) -> dict:
+    def _verify_existing_archived(self, ledger: Path, previous: dict) -> dict:
+        checked = session_attachment(self.context.root, ledger.parent.parent, previous)
+        if checked.get('missing'):
+            raise OSError('改名后的归档附件不存在或 SHA256 校验失败；保留原件等待核查')
+        archived = (self.context.root / checked['stored_path']).resolve()
+        allowed_roots = self._allowed_archived_roots()
+        if not any(root in archived.parents for root in allowed_roots):
+            raise ValueError('附件归档路径越界')
+        digest = hashlib.sha256()
+        with archived.open('rb') as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+                digest.update(chunk)
+        if digest.hexdigest() != checked['sha256']:
+            raise OSError('已归档附件SHA256校验失败；保留原件等待核查')
+        return dict(
+            checked,
+            status=ATTACHMENT_STATUS_AVAILABLE,
+            missing=False,
+            size_bytes=checked.get('size_bytes') or archived.stat().st_size,
+        )
+
+    def reconcile_attachments(
+        self,
+        session_key: str,
+        message_id: str,
+        attachments: list[NormalizedAttachment],
+        *,
+        materialize: bool = True,
+        allow_oversize: bool = False,
+        cold_blob: bool = False,
+        max_bytes: int | None = None,
+        expected_mtime_ns: int | None = None,
+    ) -> list[dict]:
+        """Append attachment state transitions without rewriting immutable message evidence.
+
+        Streaming reads, safety checks, and SHA-256 hashing into the workspace CAS pool
+        execute strictly OUTSIDE archive-store.lock so large files never block other sessions.
+        """
+        specs = list(attachments)
+        if not specs:
+            return []
+
+        from .attachment_reference_review import read_reviews, review_key
+
+        # Phase 1 (short lock): validate session/message and read current ledger state.
+        with archive_transaction(self.context):
+            registry = self._registry()
+            item = registry.get("sessions", {}).get(session_key)
+            if not item:
+                raise ValueError("会话不存在")
+            raw_path = self.context.raw_message_store / f"{session_key}.jsonl"
+            if not any(row.get("message_id") == message_id for row in self._message_rows(raw_path)):
+                raise ValueError("附件引用的消息不存在")
+            item_snapshot = dict(item)
+            ledger = self.context.root / item_snapshot["relative_path"] / "03_元数据" / "attachments.jsonl"
+            existing = self._message_rows(ledger)
+            latest_pre = {
+                (row.get("source_message_id"), row.get("source_reference")): normalize_attachment_row(row)
+                for row in existing
+            }
+            reviews = read_reviews(self.context)
+
+        plan: list[tuple[str, NormalizedAttachment, dict | None]] = []
+        for spec in specs:
+            previous = latest_pre.get((message_id, spec.reference))
+            if previous and not previous.get('missing') and previous.get('sha256') and previous.get('stored_path'):
+                try:
+                    verified = self._verify_existing_archived(ledger, previous)
+                except OSError:
+                    # A concurrent rename after Phase 1 may move the session directory;
+                    # defer verification to Phase 3 against the live ledger & relative_path.
+                    verified = None
+                plan.append(("reuse", spec, verified))
+                continue
+            review = reviews.get(review_key(session_key, message_id, spec.reference), {})
+            if previous and spec.inline_data is None and not allow_oversize:
+                if review.get('decision') == 'unresolved' or (spec.reference or '').startswith('delivery:'):
+                    plan.append(("skip", spec, previous))
+                    continue
+            plan.append(("stage", spec, previous))
+
+        # Phase 2 (LOCK-FREE): run 4 safety guardrails & stream-verify into CAS blob pool.
+        staged_rows: list[tuple[str, NormalizedAttachment, dict | None]] = []
+        oversize_by_ref: dict[str, dict] = {}
+        default_stage_options = (not allow_oversize and not cold_blob and max_bytes is None and expected_mtime_ns is None)
+        for action, spec, row in plan:
+            if action != "stage":
+                staged_rows.append((action, spec, row))
+                continue
+            if default_stage_options:
+                staged = self._archive_normalized_attachment(item_snapshot, spec, message_id)
+            else:
+                staged = self._archive_normalized_attachment(
+                    item_snapshot,
+                    spec,
+                    message_id,
+                    allow_oversize=allow_oversize,
+                    cold_blob=cold_blob,
+                    max_bytes=max_bytes,
+                    expected_mtime_ns=expected_mtime_ns,
+                )
+            enqueue_meta = staged.pop("_oversize_enqueue", None)
+            if isinstance(enqueue_meta, dict):
+                oversize_by_ref[spec.reference] = enqueue_meta
+            staged_rows.append(("staged", spec, staged))
+
+        # Phase 3 (short lock): re-verify live path/reviews, project CAS blobs into 02_附件/, append ledger.
+        confirmed_oversize_enqueues: list[dict] = []
+        initial_rel_path = item_snapshot["relative_path"]
+        with archive_transaction(self.context):
+            registry = self._registry()
+            item = registry.get("sessions", {}).get(session_key)
+            if not item:
+                raise ValueError("会话不存在")
+            renamed_during_staging = (item["relative_path"] != initial_rel_path)
+            live_item_meta = {
+                "source_key": item.get("source_key"),
+                "source_session_id": item.get("source_session_id"),
+                "title": item.get("title"),
+            }
+            ledger = self.context.root / item["relative_path"] / "03_元数据" / "attachments.jsonl"
+            existing = self._message_rows(ledger)
+            latest = {
+                (row.get("source_message_id"), row.get("source_reference")): normalize_attachment_row(row)
+                for row in existing
+            }
+            first = {}
+            for historical in existing:
+                first.setdefault((historical.get("source_message_id"), historical.get("source_reference")), historical)
+            reviews_live = read_reviews(self.context)
+            changed = False
+            session_att_dir = self.context.root / item["relative_path"] / "02_附件"
+            for action, spec, candidate in staged_rows:
+                previous = latest.get((message_id, spec.reference))
+                if action == "skip":
+                    continue
+                if previous and not previous.get('missing') and previous.get('sha256') and previous.get('stored_path'):
+                    previous = session_attachment(self.context.root, ledger.parent.parent, previous)
+                    if (
+                        action == "reuse"
+                        and candidate is not None
+                        and not renamed_during_staging
+                        and candidate.get("stored_path") == previous.get("stored_path")
+                    ):
+                        row = candidate
+                    else:
+                        row = self._verify_existing_archived(ledger, previous)
+                else:
+                    review_live = reviews_live.get(review_key(session_key, message_id, spec.reference), {})
+                    if previous and spec.inline_data is None and not allow_oversize:
+                        if review_live.get('decision') == 'unresolved' or (spec.reference or '').startswith('delivery:'):
+                            continue
+                    row = dict(candidate) if candidate is not None else {}
+                    blob_abs = row.pop("_blob_abs", None)
+                    blob_filename = row.pop("_blob_filename", None)
+                    if blob_abs is not None and blob_filename and row.get("sha256"):
+                        stored_abs, session_dup, projected = project_blob_to_session(
+                            Path(blob_abs),
+                            session_att_dir,
+                            str(blob_filename),
+                            expected_sha256=str(row["sha256"]),
+                            expected_size=row.get("size_bytes"),
+                            allow_copy_fallback=not cold_blob,
+                            already_verified=True,
+                        )
+                        row["stored_path"] = self.context.relative(stored_abs)
+                        row["duplicate"] = bool(session_dup)
+                        row["projected_in_session"] = bool(projected)
+                row = normalize_attachment_row({k: v for k, v in row.items() if not str(k).startswith("_")})
+                original = first.get((message_id, spec.reference))
+                if original and original.get("sha256") and original.get("sha256") == row.get("sha256"):
+                    row["duplicate"] = bool(original.get("duplicate"))
+                signature = lambda value: (
+                    (value or {}).get("status"),
+                    bool((value or {}).get("missing")),
+                    (value or {}).get("skip_reason"),
+                    (value or {}).get("sha256"),
+                    (value or {}).get("stored_path"),
+                    (value or {}).get("blob_path"),
+                    (value or {}).get("storage_tier"),
+                    (value or {}).get("size_bytes"),
+                    (value or {}).get("mime_type"),
+                    (value or {}).get("original_name_source"),
+                    bool((value or {}).get("duplicate")),
+                )
+                if signature(previous) != signature(row):
+                    ledger.parent.mkdir(parents=True, exist_ok=True)
+                    with ledger.open("a", encoding="utf-8", newline="\n") as handle:
+                        handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    changed = True
+                latest[(message_id, spec.reference)] = row
+            if changed and materialize:
+                self._render_conversation(item)
+            result_rows = [latest[(message_id, spec.reference)] for spec in specs]
+            for spec in specs:
+                meta = oversize_by_ref.get(spec.reference)
+                final_row = latest.get((message_id, spec.reference))
+                if (
+                    meta is not None
+                    and isinstance(final_row, dict)
+                    and final_row.get("status") == ATTACHMENT_STATUS_SKIPPED_OVERSIZE
+                ):
+                    confirmed_oversize_enqueues.append(meta)
+
+        # Phase 4 (outside archive-store.lock): enqueue only entries whose final status is skipped_oversize.
+        for meta in confirmed_oversize_enqueues:
+            enqueue_large_attachment(
+                self.context,
+                session_key=session_key,
+                source_key=live_item_meta.get("source_key"),
+                source_session_id=live_item_meta.get("source_session_id"),
+                session_title=live_item_meta.get("title"),
+                message_id=message_id,
+                source_reference=meta["source_reference"],
+                original_name=meta["original_name"],
+                mime_type=meta.get("mime_type"),
+                media_type=meta.get("media_type"),
+                size_bytes=meta["size_bytes"],
+                limit_bytes=meta["limit_bytes"],
+                source_mtime_ns=meta.get("source_mtime_ns"),
+                local_path=meta.get("local_path"),
+            )
+        return result_rows
+
+    def _archive_normalized_attachment(
+        self,
+        item: dict,
+        spec: NormalizedAttachment,
+        message_id: str,
+        *,
+        allow_oversize: bool = False,
+        cold_blob: bool = False,
+        max_bytes: int | None = None,
+        expected_mtime_ns: int | None = None,
+    ) -> dict:
         source = spec.local_path
         name = spec.original_name or (source.name if source else "未命名附件")
         extension = Path(name).suffix.casefold()
+        reference = spec.reference or name
+        mime_type = spec.mime_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        media_type = spec.media_type or self._media_type(extension)
+        eff_limit = _attachment_policy.DEFAULT_MAX_AUTO_ARCHIVE_BYTES if max_bytes is None else int(max_bytes)
+
         row = {
             "original_name": name,
             "original_name_source": spec.original_name_source,
-            "media_type": spec.media_type or self._media_type(extension),
-            "mime_type": spec.mime_type or mimetypes.guess_type(name)[0] or "application/octet-stream",
+            "media_type": media_type,
+            "mime_type": mime_type,
             "source_message_id": message_id,
-            "source_reference": spec.reference or name,
-            "sha256": None, "stored_path": None,
+            "source_reference": reference,
+            "sha256": None,
+            "stored_path": None,
+            "blob_path": None,
+            "storage_tier": None,
             "size_bytes": None,
-            "status": "missing", "missing": True, "duplicate": False,
+            "status": ATTACHMENT_STATUS_SOURCE_MISSING,
+            "missing": True,
+            "skipped": False,
+            "skip_reason": None,
+            "duplicate": False,
+            "pool_deduplicated": False,
             "checked_at": _now(),
         }
-        if spec.inline_data is None and (source is None or not source.is_file()):
+
+        if spec.policy_status in SKIPPED_ATTACHMENT_STATUSES:
+            row.update({
+                "status": spec.policy_status,
+                "missing": False,
+                "skipped": True,
+                "skip_reason": spec.policy_reason or spec.policy_status,
+            })
             return row
-        from .attachment_integrity import store_verified
-        folder = self.context.root / item["relative_path"] / "02_附件"; folder.mkdir(parents=True, exist_ok=True)
-        destination, digest, size, duplicate = store_verified(
-            folder, lambda sha: f'{sha}{extension}', source=source, data=spec.inline_data,
-            expected_sha256=spec.expected_sha256, expected_size=spec.expected_size)
-        row.update({"sha256": digest, "stored_path": self.context.relative(destination),
-                    "size_bytes": size, "status": "available", "missing": False,
-                    "duplicate": duplicate})
+
+        blob_root = self.context.cold_blobs if cold_blob else self.context.blobs
+        tier = "cold_blob" if cold_blob else "blob_pool"
+
+        if spec.inline_data is None:
+            raw_source = spec.raw_locator if spec.raw_locator is not None else source
+            if raw_source is None:
+                return row
+            inspection = inspect_local_attachment_source(
+                raw_source,
+                workspace_root=self.context.root,
+                max_bytes=eff_limit,
+                allow_oversize=allow_oversize,
+            )
+            if not inspection.allowed:
+                is_skipped = inspection.status in SKIPPED_ATTACHMENT_STATUSES
+                row.update({
+                    "status": inspection.status,
+                    "missing": not is_skipped,
+                    "skipped": is_skipped,
+                    "skip_reason": inspection.reason,
+                    "size_bytes": inspection.size_bytes,
+                })
+                if inspection.status == ATTACHMENT_STATUS_SKIPPED_OVERSIZE and inspection.size_bytes is not None:
+                    row["_oversize_enqueue"] = {
+                        "source_reference": reference,
+                        "original_name": name,
+                        "mime_type": mime_type,
+                        "media_type": media_type,
+                        "size_bytes": inspection.size_bytes,
+                        "limit_bytes": eff_limit,
+                        "source_mtime_ns": inspection.mtime_ns,
+                        "local_path": str(inspection.resolved_path or raw_source),
+                    }
+                return row
+            try:
+                blob_dest, digest, size, pool_dup = store_blob_verified(
+                    blob_root,
+                    extension,
+                    source=inspection.resolved_path,
+                    expected_sha256=spec.expected_sha256,
+                    expected_size=spec.expected_size,
+                    expected_mtime_ns=expected_mtime_ns,
+                    max_bytes=None if allow_oversize else eff_limit,
+                )
+            except AttachmentSizeLimitExceeded as exc:
+                try:
+                    st_now = os.lstat(inspection.resolved_path)
+                    actual_size = int(st_now.st_size)
+                    actual_mtime = int(st_now.st_mtime_ns)
+                except OSError:
+                    actual_size = exc.read_bytes
+                    actual_mtime = inspection.mtime_ns
+                row.update({
+                    "status": ATTACHMENT_STATUS_SKIPPED_OVERSIZE,
+                    "missing": False,
+                    "skipped": True,
+                    "skip_reason": "exceeds_auto_archive_limit",
+                    "size_bytes": actual_size,
+                })
+                row["_oversize_enqueue"] = {
+                    "source_reference": reference,
+                    "original_name": name,
+                    "mime_type": mime_type,
+                    "media_type": media_type,
+                    "size_bytes": actual_size,
+                    "limit_bytes": eff_limit,
+                    "source_mtime_ns": actual_mtime,
+                    "local_path": str(inspection.resolved_path),
+                }
+                return row
+        else:
+            if is_sensitive_path(name, workspace_root=self.context.root) or (
+                spec.raw_locator is not None and is_sensitive_path(spec.raw_locator, workspace_root=self.context.root)
+            ):
+                row.update({
+                    "status": ATTACHMENT_STATUS_SKIPPED_SENSITIVE,
+                    "missing": False,
+                    "skipped": True,
+                    "skip_reason": "sensitive_path_blocked",
+                    "size_bytes": len(spec.inline_data),
+                })
+                return row
+            if not allow_oversize and len(spec.inline_data) > eff_limit:
+                row.update({
+                    "status": ATTACHMENT_STATUS_SKIPPED_OVERSIZE,
+                    "missing": False,
+                    "skipped": True,
+                    "skip_reason": "exceeds_auto_archive_limit",
+                    "size_bytes": len(spec.inline_data),
+                })
+                return row
+            blob_dest, digest, size, pool_dup = store_blob_verified(
+                blob_root,
+                extension,
+                data=spec.inline_data,
+                expected_sha256=spec.expected_sha256,
+                expected_size=spec.expected_size,
+                max_bytes=None if allow_oversize else eff_limit,
+            )
+
+        row.update({
+            "sha256": digest,
+            "blob_path": self.context.relative(blob_dest),
+            "storage_tier": tier,
+            "size_bytes": size,
+            "status": ATTACHMENT_STATUS_AVAILABLE,
+            "missing": False,
+            "skipped": False,
+            "skip_reason": None,
+            "pool_deduplicated": bool(pool_dup),
+            "_blob_abs": blob_dest,
+            "_blob_filename": f"{digest}{extension}",
+        })
         return row
 
     @serialized_archive
@@ -585,7 +913,7 @@ class ArchiveStore:
             latest={}
             for row in self._message_rows(ledger):
                 latest[(row.get('source_message_id'),row.get('source_reference'))]=row
-            result[session_key]=[session_attachment(self.context.root, ledger.parent.parent, row)
+            result[session_key]=[normalize_attachment_row(session_attachment(self.context.root, ledger.parent.parent, row))
                                  for row in latest.values()]
         return result
 
@@ -650,18 +978,56 @@ class ArchiveStore:
             "source_reference": name,
             "sha256": None,
             "stored_path": None,
+            "blob_path": None,
+            "storage_tier": None,
+            "status": ATTACHMENT_STATUS_SOURCE_MISSING,
             "missing": True,
+            "skipped": False,
+            "skip_reason": None,
             "duplicate": False,
         }
-        if not source.is_file():
+        inspection = inspect_local_attachment_source(source, workspace_root=self.context.root)
+        if not inspection.allowed:
+            is_skipped = inspection.status in SKIPPED_ATTACHMENT_STATUSES
+            base.update({
+                "status": inspection.status,
+                "missing": not is_skipped,
+                "skipped": is_skipped,
+                "skip_reason": inspection.reason,
+                "size_bytes": inspection.size_bytes,
+            })
             return base
-        from .attachment_integrity import store_verified
         folder = self.context.root / item["relative_path"] / "02_附件"
-        folder.mkdir(parents=True, exist_ok=True)
-        destination, digest, _, duplicate = store_verified(
-            folder, lambda sha: f"{sha[:16]}_{_safe_title(name, '附件', 120)}", source=source)
-        base.update({"sha256": digest, "stored_path": self.context.relative(destination),
-                     "missing": False, "duplicate": duplicate})
+        try:
+            blob_dest, digest, size, pool_dup = store_blob_verified(
+                self.context.blobs, extension, source=inspection.resolved_path,
+                max_bytes=_attachment_policy.DEFAULT_MAX_AUTO_ARCHIVE_BYTES,
+            )
+        except AttachmentSizeLimitExceeded as exc:
+            base.update({
+                "status": ATTACHMENT_STATUS_SKIPPED_OVERSIZE,
+                "missing": False,
+                "skipped": True,
+                "skip_reason": "exceeds_auto_archive_limit",
+                "size_bytes": exc.read_bytes,
+            })
+            return base
+        stored_abs, duplicate, _ = project_blob_to_session(
+            blob_dest, folder, f"{digest[:16]}_{_safe_title(name, '附件', 120)}",
+            expected_sha256=digest, expected_size=size, already_verified=True,
+        )
+        base.update({
+            "sha256": digest,
+            "stored_path": self.context.relative(stored_abs),
+            "blob_path": self.context.relative(blob_dest),
+            "storage_tier": "blob_pool",
+            "size_bytes": size,
+            "status": ATTACHMENT_STATUS_AVAILABLE,
+            "missing": False,
+            "skipped": False,
+            "duplicate": duplicate,
+            "pool_deduplicated": bool(pool_dup),
+        })
         return base
 
     @staticmethod
@@ -735,7 +1101,8 @@ class ArchiveStore:
                     'reference', attachment.get('source_reference'))
                 if key in shown:continue
                 shown.add(key)
-                body.append(f"- 附件：{attachment.get('original_name')}（{attachment.get('sha256') or '缺失'}）")
+                status_note = attachment.get('sha256') or SKIPPED_STATUS_LABELS.get(str(attachment.get('status') or '').casefold(), '缺失')
+                body.append(f"- 附件：{attachment.get('original_name')}（{status_note}）")
             if message_attachments:
                 body.append("")
         target = folder / "01_对话" / "conversation.md"

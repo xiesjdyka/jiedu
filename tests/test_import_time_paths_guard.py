@@ -818,7 +818,7 @@ class ImportTimePathsGuardTests(unittest.TestCase):
 
             # 1. web Facade __getattr__ / __dir__ + routes/knowledge_base.py w.MAP_PATH (unpatched & patched).
             self.assertIn("MAP_PATH", dir(web))
-            self.assertEqual(263, sum(1 for r in web.app.routes if isinstance(r, APIRoute)))
+            self.assertEqual(266, sum(1 for r in web.app.routes if isinstance(r, APIRoute)))
             with patch.object(web, "all_rows", return_value=[]):
                 with workspace.runtime_workspace_override(ws_a):
                     self.assertEqual(ws_a.cache / "vector_map.json", web.MAP_PATH)
