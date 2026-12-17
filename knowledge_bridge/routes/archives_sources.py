@@ -434,7 +434,10 @@ def api_local_sources_retry(source_id: str, request: Request, payload: dict | No
             if not cur.get("enabled"):
                 return {"ok": False, "supported": True, "source_id": sid, "reason": "not_enabled",
                         "message": f"{sid} 采集未启用或已暂停", "source": _fresh_source(sid)}
-            collector.sync()
+            if sid == "antigravity":
+                collector.sync(manual=True)
+            else:
+                collector.sync()
             source_view = _fresh_source(sid)
             err = (source_view or {}).get("last_error")
             return {"ok": not bool(err), "supported": True, "source_id": sid,
@@ -528,7 +531,8 @@ def api_local_chat_collector_sync(source: str, payload: OwnerConfirmRequest, req
     if not payload.owner_confirmed:
         raise HTTPException(403, "立即同步需要 Owner 确认")
     try:
-        return w._local_chat_collector(source).sync()
+        collector = w._local_chat_collector(source)
+        return collector.sync(manual=True) if source == "antigravity" else collector.sync()
     except (OSError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
 

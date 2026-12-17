@@ -18,6 +18,11 @@ from pathlib import Path
 from filelock import FileLock
 
 from .archive_store import ArchiveStore, NormalizedAttachment, NormalizedMessage
+from .attachment_policy import (
+    SKIPPED_ATTACHMENT_STATUSES,
+    is_attachment_missing,
+    normalize_attachment_row,
+)
 from .durable_state import StateCorruptError, read_object, write_object
 from .workspace import WorkspaceContext, require_active_workspace
 
@@ -29,8 +34,34 @@ MAX_TEXT = 512 * 1024
 MAX_LINE = 8 * 1024 * 1024
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
 ATTACHMENT_SCAN_VERSION = 1
+_ANTIGRAVITY_MAX_BRAIN_MISSING_RETRIES = 6
 _HEARTBEAT_REFRESH_SECONDS = 30.0
 _stop = threading.Event()
+
+
+def _att_state_token(message_id: str, reference: str) -> str:
+    """Opaque SHA-256 token for (message_id, source_reference); never persists raw paths/names."""
+    return hashlib.sha256(f"{message_id}\x00{reference}".encode("utf-8")).hexdigest()
+
+
+def _classify_attachment_row_bucket(att_row: dict) -> str:
+    norm = normalize_attachment_row(att_row)
+    if is_attachment_missing(norm):
+        return "missing"
+    status_low = str(norm.get("status") or "").strip().casefold()
+    if status_low in SKIPPED_ATTACHMENT_STATUSES or bool(norm.get("skipped")):
+        return "skipped"
+    return "available"
+
+
+def _is_antigravity_brain_path(local_path: Path | None, brain_prefix_norm: str) -> bool:
+    if local_path is None or not brain_prefix_norm:
+        return False
+    raw = os.fspath(local_path)
+    if raw.startswith("\\\\?\\") and len(raw) > 4:
+        raw = raw[4:]
+    norm = os.path.normcase(os.path.normpath(raw))
+    return norm.startswith(brain_prefix_norm)
 
 
 def _now():
@@ -530,6 +561,7 @@ class LocalCompletedCollector:
         rows = state["sessions"]
         attachment_available = sum(int(r.get("attachment_available") or 0) for r in rows.values())
         attachment_missing = sum(int(r.get("attachment_missing") or 0) for r in rows.values())
+        attachment_skipped = sum(int(r.get("attachment_skipped") or 0) for r in rows.values())
         return {"adapter": self.source, "display_name": SOURCES[self.source],
                 "enabled": state["policy"] != "paused", "ever_configured": self.state_path.exists(),
                 "policy": state["policy"], "resume_policy": state["resume_policy"],
@@ -544,6 +576,7 @@ class LocalCompletedCollector:
                             "unverified_turns": sum(int(r.get("unverified_turns") or 0) for r in rows.values()),
                             "total_is_dynamic": True},
                 "attachments": {"available": attachment_available, "missing": attachment_missing,
+                                "skipped": attachment_skipped,
                                 "sample_verified": self.source == "workbuddy" and attachment_available > 0},
                 "sessions": {k: {"saved_messages": v.get("saved_messages", 0),
                                   "checked_turns": v.get("checked_turns", 0),
@@ -551,10 +584,11 @@ class LocalCompletedCollector:
                                   "unverified_turns": v.get("unverified_turns", 0),
                                   "attachment_available": v.get("attachment_available", 0),
                                   "attachment_missing": v.get("attachment_missing", 0),
+                                  "attachment_skipped": v.get("attachment_skipped", 0),
                                   "last_error": v.get("last_error")} for k, v in rows.items()},
                 "last_sync_at": state["last_sync_at"], "last_error": source_error or state["last_error"],
                 **({"discovery_diagnostics": list(self._discovery_diagnostics)} if self.source == "antigravity" else {}),
-                "history_coverage": "本机当前分支可核实的用户与助手可见消息；正文代码保留，工具及思考排除，正在写入时等候重试。用户图片仅关联可读本地原件。" if self.source == "antigravity" else "仅本机可读且获准的已完成用户/最终答复；思考、工具和系统注入排除。"
+                "history_coverage": "本机当前分支可核实的用户与助手可见消息；正文代码保留，工具及思考排除，正在写入时等候重试。用户上传及显式 @[文件] 常规单文件受四道安全护栏与体积门禁保护归档至独立知识库。" if self.source == "antigravity" else "仅本机可读且获准的已完成用户/最终答复；思考、工具和系统注入排除。"
                                     + (f"范围内另有 {gaps['in_scope_count']} 个索引会话缺少可读转录，未入档。"
                                        if gaps["in_scope_count"] else "")
                                     + ("WorkBuddy 用户图片按源文件大小及 SHA-256 核验后关联；缺失原件保留引用。"
@@ -620,7 +654,7 @@ class LocalCompletedCollector:
                 continue
             write_object(target, value, backup=False)
 
-    def _sync_antigravity(self, state):
+    def _sync_antigravity(self, state, *, manual: bool = False):
         from .antigravity_source import (
             _journal_path, _stat_or_none, _validate_wal_header, _wal_path,
             file_snapshot_token, messages_with_progress,
@@ -658,11 +692,17 @@ class LocalCompletedCollector:
                     not row.get("last_error")
                     or row.get("last_error_kind") == "deterministic_conflict"
                 )
-                if (row.get("snapshot") == token
+                if "retryable_attachment_missing" in row:
+                    retryable_missing = int(row.get("retryable_attachment_missing") or 0)
+                else:
+                    retryable_missing = int(row.get("attachment_missing") or 0)
+                manual_recheck_needed = bool(manual and int(row.get("attachment_missing") or 0) > 0)
+                if (not manual_recheck_needed
+                        and row.get("snapshot") == token
                         and row.get("summary_status") == summary_status
                         and row.get("not_fully_idle") == not_fully_idle
                         and short_circuit_error_ok
-                        and not row.get("attachment_missing")):
+                        and retryable_missing == 0):
                     if _stat_or_none(_journal_path(path)) is not None:
                         raise ValueError("来源正在写入，等待稳定快照")
                     wal = _wal_path(path)
@@ -690,47 +730,94 @@ class LocalCompletedCollector:
                     session_key = store.ensure_session(source_key=self.source, source_session_id=sid,
                         source_instance=self.source + ":" + hashlib.sha256(str(self.root).encode()).hexdigest()[:16],
                         title=item["title"], acquisition_method="antigravity_local_readonly")["session_key"]
-                prev_attachment_missing = int(row.get("attachment_missing") or 0)
-                skip_archived_attachments = prev_attachment_missing == 0 and bool(session_key)
-                existing_ok_att_refs = None
-                if skip_archived_attachments and any(m.message_id in hashes and m.attachments for m in visible):
-                    existing_ok_att_refs = set()
+
+                terminal_missing_set = {
+                    str(tok) for tok in (row.get("terminal_missing_refs") or ()) if isinstance(tok, str) and tok
+                }
+                brain_retries = {
+                    str(k): int(v)
+                    for k, v in (row.get("brain_missing_retries") or {}).items()
+                    if isinstance(k, str) and k
+                }
+                if manual:
+                    terminal_missing_set.clear()
+                    brain_retries.clear()
+
+                brain_dir = (path.parent.parent / "brain" / sid).resolve()
+                brain_prefix_norm = os.path.normcase(os.path.normpath(str(brain_dir)))
+                if not brain_prefix_norm.endswith(os.sep):
+                    brain_prefix_norm += os.sep
+
+                existing_att_state: dict[tuple[str, str], str] | None = None
+                if session_key and any(m.message_id in hashes and m.attachments for m in visible):
+                    existing_att_state = {}
                     for att_row in store.attachment_status(session_key):
                         mid = att_row.get("source_message_id")
                         ref = att_row.get("source_reference")
                         if not mid or not ref:
                             continue
-                        status_low = str(att_row.get("status") or "").casefold()
-                        is_miss = (
-                            bool(att_row.get("missing"))
-                            or status_low in {"missing", "source_missing"}
-                        )
-                        if not is_miss:
-                            existing_ok_att_refs.add((mid, ref))
-                available = absent = 0
+                        bucket = _classify_attachment_row_bucket(att_row)
+                        if bucket in {"available", "skipped"}:
+                            existing_att_state[(mid, ref)] = bucket
+                        elif _att_state_token(mid, ref) in terminal_missing_set:
+                            existing_att_state[(mid, ref)] = "terminal_missing"
+
+                available = skipped = absent = retryable_absent = 0
+                new_terminal_missing: set[str] = set()
+                new_brain_retries: dict[str, int] = {}
                 for m in visible:
                     if m.message_id in edited:
                         continue
                     if m.message_id in hashes:
                         if not m.attachments:
                             continue
-                        if skip_archived_attachments and existing_ok_att_refs is not None:
-                            if all(
-                                bool(att.reference) and (m.message_id, att.reference) in existing_ok_att_refs
-                                for att in m.attachments
-                            ):
-                                available += len(m.attachments)
-                                continue
+                        if existing_att_state is not None and all(
+                            bool(att.reference) and (m.message_id, att.reference) in existing_att_state
+                            for att in m.attachments
+                        ):
+                            for att in m.attachments:
+                                st = existing_att_state[(m.message_id, att.reference)]
+                                if st == "available":
+                                    available += 1
+                                elif st == "skipped":
+                                    skipped += 1
+                                else:
+                                    absent += 1
+                                    new_terminal_missing.add(_att_state_token(m.message_id, att.reference))
+                            continue
                     result = store.append_normalized_message(session_key, m)
                     saved += int(result["saved"])
                     refs = result["record"].get("attachments", ())
-                    available += sum(not x.get("missing") for x in refs)
-                    absent += sum(bool(x.get("missing")) for x in refs)
+                    spec_by_ref = {att.reference: att for att in m.attachments if att.reference}
+                    for att_row in refs:
+                        bucket = _classify_attachment_row_bucket(att_row)
+                        ref_id = str(att_row.get("source_reference") or "")
+                        tok = _att_state_token(m.message_id, ref_id) if ref_id else None
+                        if bucket == "available":
+                            available += 1
+                        elif bucket == "skipped":
+                            skipped += 1
+                        else:
+                            absent += 1
+                            if tok is not None:
+                                spec = spec_by_ref.get(ref_id)
+                                if spec is not None and _is_antigravity_brain_path(spec.local_path, brain_prefix_norm):
+                                    tries = int(brain_retries.get(tok, 0)) + 1
+                                    if tries >= _ANTIGRAVITY_MAX_BRAIN_MISSING_RETRIES:
+                                        new_terminal_missing.add(tok)
+                                    else:
+                                        new_brain_retries[tok] = tries
+                                        retryable_absent += 1
+                                else:
+                                    new_terminal_missing.add(tok)
                 hashes.update((k, v) for k, v in digests.items() if k not in edited)
                 row.update(session_key=session_key, snapshot=token,
                            summary_status=summary_status, not_fully_idle=not_fully_idle,
                            message_hashes=hashes, saved_messages=len(hashes), pending_turns=pending,
-                           attachment_available=available, attachment_missing=absent,
+                           attachment_available=available, attachment_skipped=skipped,
+                           attachment_missing=absent, retryable_attachment_missing=retryable_absent,
+                           terminal_missing_refs=sorted(new_terminal_missing),
+                           brain_missing_retries=new_brain_retries,
                            last_error=None, last_error_kind=None)
                 if edited or removed:
                     conflict_present = True
@@ -755,7 +842,7 @@ class LocalCompletedCollector:
             write_object(self.state_path, state, backup=True)
         return {**self.status(), "saved_this_sync": saved}
 
-    def sync(self):
+    def sync(self, *, manual: bool = False):
         with self.lock:
             state = self._load()
             if state["policy"] == "paused":
@@ -767,7 +854,7 @@ class LocalCompletedCollector:
                     write_object(self.state_path, state, backup=True)
                 return {**self.status(), "saved_this_sync": 0}
             if self.source == "antigravity":
-                return self._sync_antigravity(state)
+                return self._sync_antigravity(state, manual=manual)
             found = self.discover()
             found_ids = {x["session_id"] for x in found}
             allowed = found_ids if state["policy"] == "all" else set(state["selected_session_ids"])

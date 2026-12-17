@@ -4,6 +4,9 @@ Field numbers follow the embedded trajectory.proto/cortex.proto used by the
 Windows SQLite format (steps.step_format=0). No client executable or RPC runs.
 """
 import hashlib
+import mimetypes
+import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -16,9 +19,70 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from .archive_store import NormalizedAttachment, NormalizedMessage
+from .attachment_policy import (
+    ATTACHMENT_STATUS_SKIPPED_DIRECTORY,
+    ATTACHMENT_STATUS_SKIPPED_POLICY,
+    is_unc_or_device_path,
+)
 
 _WAL_MAGICS = (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")
 _WAL_HEADER_BYTES = 32
+
+_IMAGE_EXTS = frozenset({
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg",
+    ".ico", ".heic", ".avif", ".tif", ".tiff",
+})
+_VIDEO_EXTS = frozenset({
+    ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".wmv", ".flv",
+})
+_AUDIO_EXTS = frozenset({
+    ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".opus", ".wma",
+})
+_DOCUMENT_EXTS = frozenset({
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    ".rtf", ".odt", ".ods", ".odp", ".epub",
+})
+_DOCUMENT_MIMES = frozenset({
+    "application/pdf",
+    "application/msword",
+    "application/vnd.ms-excel",
+    "application/vnd.ms-powerpoint",
+    "application/rtf",
+})
+_TEXT_EXTS = frozenset({
+    ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".yaml", ".yml",
+    ".xml", ".html", ".htm", ".log", ".ini", ".cfg", ".toml", ".py",
+    ".js", ".ts", ".tsx", ".jsx", ".css", ".sql", ".sh", ".bat", ".ps1", ".tex",
+})
+_TEXT_MIMES = frozenset({
+    "application/json",
+    "application/xml",
+    "application/javascript",
+    "application/x-yaml",
+    "application/yaml",
+})
+_MIME_DEFAULT_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "application/pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "text/plain": ".txt",
+    "text/markdown": ".md",
+    "application/json": ".json",
+}
+_LEADING_SLASH_DRIVE_RE = re.compile(r"^/[A-Za-z]:(?:[\\/]|$)")
+_EXTENDED_LOCAL_DRIVE_RE = re.compile(r"^\\\\\?\\[A-Za-z]:\\")
+_NON_DRIVE_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
+_WIN_EXPLICIT_PATH_RE = re.compile(r"^[A-Za-z]:[\\/][^<>\"|?*:\x00]+$")
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+_AT_BRACKET_RE = re.compile(
+    r"@\[((?:[^\[\]\r\n]|\[[^\[\]\r\n]*\]){3,512}|(?i:file:)[^\]\r\n]{2,510})\]"
+)
+_PLACEHOLDER_CHARS = frozenset('<>{}*?"|')
 
 
 def _stat(p):
@@ -316,18 +380,393 @@ def _one(d, k, default=b""):
     return vals[0] if vals else default
 
 
-def _media(raw, folder, index):
-    m = _fields(raw, {1:2, 2:2, 5:2, 9:2})
-    uri = _one(m, 5).decode()
-    u = urlsplit(uri)
-    p = Path(unquote(u.path).lstrip("/")) if u.scheme == "file" and not u.netloc else (Path(uri) if uri and not uri.startswith(("\\\\", "//")) and not u.netloc else None)
+def _unquote_fully(text: str, max_rounds: int = 4) -> str:
+    cur = text
+    for _ in range(max_rounds):
+        nxt = unquote(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
+def _classify_media_type(mime_type: str | None, name: str) -> str:
+    mime_low = str(mime_type or "").split(";", 1)[0].strip().casefold()
+    major = mime_low.split("/", 1)[0] if "/" in mime_low else ""
+    ext = Path(name).suffix.casefold() if name else ""
+    if major == "image" or ext in _IMAGE_EXTS:
+        return "image"
+    if major == "video" or ext in _VIDEO_EXTS:
+        return "video"
+    if major == "audio" or ext in _AUDIO_EXTS:
+        return "audio"
+    if (
+        mime_low in _DOCUMENT_MIMES
+        or mime_low.startswith("application/vnd.openxmlformats-officedocument.")
+        or ext in _DOCUMENT_EXTS
+    ):
+        return "document"
+    if major == "text" or mime_low in _TEXT_MIMES or ext in _TEXT_EXTS:
+        return "text"
+    return "file"
+
+
+def _default_name_for_mime(mime_type: str | None) -> str:
+    mime_low = str(mime_type or "").split(";", 1)[0].strip().casefold()
+    if not mime_low:
+        return "attachment"
+    ext = _MIME_DEFAULT_EXT.get(mime_low)
+    if not ext:
+        guessed = mimetypes.guess_extension(mime_low) or ""
+        ext = ".jpg" if guessed == ".jpe" else guessed
+    major = mime_low.split("/", 1)[0] if "/" in mime_low else ""
+    if major == "image":
+        return "image" + ext if ext else "image"
+    if major == "video":
+        return "video" + ext if ext else "video"
+    if major == "audio":
+        return "audio" + ext if ext else "audio"
+    if mime_low in _DOCUMENT_MIMES or mime_low.startswith("application/vnd.openxmlformats-officedocument."):
+        return "document" + ext if ext else "document"
+    if major == "text" or mime_low in _TEXT_MIMES:
+        return "text" + ext if ext else "text"
+    return "attachment" + ext if ext else "attachment"
+
+
+def _canonical_blocked_key(raw: str) -> str:
+    s = _unquote_fully(raw.strip())
+    if s.casefold().startswith("file:"):
+        body_norm = s[5:].replace("\\", "/")
+        if body_norm.startswith("//"):
+            return "blocked://" + body_norm.lstrip("/").casefold()
+        return "blocked:file:" + body_norm.casefold()
+    slash_norm = s.replace("\\", "/")
+    if slash_norm.startswith("//"):
+        return "blocked://" + slash_norm.lstrip("/").casefold()
+    return "blocked:" + slash_norm.casefold()
+
+
+def _basename_from_locator(raw_locator: str, local_path: Path | None) -> str:
+    if local_path is not None and local_path.name:
+        return local_path.name
+    s = (raw_locator or "").strip()
+    if not s:
+        return ""
+    if s.casefold().startswith("file:"):
+        s = _unquote_fully(s[5:])
+    tail = s.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    return tail if tail and tail not in {".", ".."} else ""
+
+
+def _parse_local_locator(raw_locator: str) -> tuple[Path | None, str | None, str | None, str | None]:
+    """Parse a local path or file:// URI without syscalls or symlink dereferencing.
+
+    Returns (local_path, canonical_key, policy_status, policy_reason).
+    """
+    text = (raw_locator or "").strip()
+    if not text:
+        return None, None, None, None
+    if is_unc_or_device_path(text):
+        return None, _canonical_blocked_key(text), ATTACHMENT_STATUS_SKIPPED_POLICY, "unc_network_path_blocked"
+    if text.casefold().startswith("file:"):
+        try:
+            parsed = urlsplit(text)
+        except ValueError:
+            return None, _canonical_blocked_key(text), ATTACHMENT_STATUS_SKIPPED_POLICY, "unc_network_path_blocked"
+        netloc = unquote(parsed.netloc or "").strip()
+        if netloc.casefold() not in {"", "localhost"}:
+            return None, _canonical_blocked_key(text), ATTACHMENT_STATUS_SKIPPED_POLICY, "unc_network_path_blocked"
+        decoded = unquote(parsed.path or "")
+        if is_unc_or_device_path(decoded):
+            return None, _canonical_blocked_key(text), ATTACHMENT_STATUS_SKIPPED_POLICY, "unc_network_path_blocked"
+        if _LEADING_SLASH_DRIVE_RE.match(decoded):
+            decoded = decoded[1:]
+        if is_unc_or_device_path(decoded):
+            return None, _canonical_blocked_key(text), ATTACHMENT_STATUS_SKIPPED_POLICY, "unc_network_path_blocked"
+        text = decoded
+    elif _NON_DRIVE_SCHEME_RE.match(text):
+        return None, None, None, None
+
+    if not text:
+        return None, None, None, None
+    if is_unc_or_device_path(text):
+        return None, _canonical_blocked_key(text), ATTACHMENT_STATUS_SKIPPED_POLICY, "unc_network_path_blocked"
+    if _EXTENDED_LOCAL_DRIVE_RE.match(text):
+        plain = text[4:]
+        canon = os.path.normcase(os.path.normpath(plain)).replace("\\", "/")
+        return Path(text), canon, None, None
+    p = Path(text)
+    if not p.is_absolute():
+        return None, None, None, None
+    normalized = os.path.normpath(text)
+    if is_unc_or_device_path(normalized):
+        return None, _canonical_blocked_key(text), ATTACHMENT_STATUS_SKIPPED_POLICY, "unc_network_path_blocked"
+    canon = os.path.normcase(normalized).replace("\\", "/")
+    return Path(normalized), canon, None, None
+
+
+def _media_with_key(raw, folder, index) -> tuple[NormalizedAttachment, str | None]:
+    # Never read field 6 (image thumbnail bytes) as inline_data; only field 2 carries inline_data.
+    m = _fields(raw, {1: 2, 2: 2, 4: 2, 5: 2, 9: 2})
+    uri = _one(m, 5).decode("utf-8", errors="replace").strip()
     inline = _one(m, 2)
-    local = p if p and p.is_absolute() and p.resolve().is_relative_to(folder) and p.is_file() else None
+    mime_raw = _one(m, 1).decode("utf-8", errors="replace").strip()
+    name_f9 = _one(m, 9).decode("utf-8", errors="replace").strip()
+    name_f4 = _one(m, 4).decode("utf-8", errors="replace").strip()
+
+    local_path, canon_key, policy_status, policy_reason = _parse_local_locator(uri)
+    raw_locator = uri if policy_status is not None else None
+
+    f9_base = Path(name_f9.replace("\\", "/")).name if name_f9 else ""
+    f4_base = Path(name_f4.replace("\\", "/")).name if name_f4 else ""
+    loc_base = _basename_from_locator(uri, local_path)
+    if f9_base:
+        name = f9_base
+    elif local_path is not None and local_path.name:
+        name = local_path.name
+    elif policy_status is not None and loc_base:
+        name = loc_base
+    elif f4_base:
+        name = f4_base
+    elif loc_base:
+        name = loc_base
+    else:
+        name = _default_name_for_mime(mime_raw)
+
+    mime_type = mime_raw or (mimetypes.guess_type(name)[0] if Path(name).suffix else None)
+    media_type = _classify_media_type(mime_type, name)
     ref = hashlib.sha256((str(index) + ":" + uri).encode() + inline).hexdigest()
-    name = Path(_one(m, 9).decode()).name or (p.name if p else "image")
-    return NormalizedAttachment(reference="antigravity-media:" + ref, original_name=name,
-                                mime_type=_one(m, 1).decode() or None, media_type="image",
-                                local_path=local, inline_data=inline or None)
+    att = NormalizedAttachment(
+        reference="antigravity-media:" + ref,
+        original_name=name,
+        local_path=None if inline else local_path,
+        mime_type=mime_type,
+        media_type=media_type,
+        inline_data=inline or None,
+        raw_locator=None if inline else raw_locator,
+        policy_status=None if inline else policy_status,
+        policy_reason=None if inline else policy_reason,
+    )
+    return att, canon_key
+
+
+def _media(raw, folder, index):
+    att, _canon = _media_with_key(raw, folder, index)
+    return att
+
+
+def _strip_inline_code_spans(line: str) -> str:
+    """Strip CommonMark equal-length backtick code spans without regex backtracking."""
+    if "`" not in line:
+        return line
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] != "`":
+            out.append(line[i])
+            i += 1
+            continue
+        j = i
+        while j < n and line[j] == "`":
+            j += 1
+        tick_len = j - i
+        k = j
+        found_end = -1
+        while k < n:
+            if line[k] != "`":
+                k += 1
+                continue
+            m = k
+            while m < n and line[m] == "`":
+                m += 1
+            if m - k == tick_len:
+                found_end = m
+                break
+            k = m
+        if found_end != -1:
+            out.append(" ")
+            i = found_end
+        else:
+            out.append(line[i:j])
+            i = j
+    return "".join(out)
+
+
+def _strip_markdown_code_and_quotes(text: str) -> str:
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    kept: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for line in normalized.split("\n"):
+        if fence_char is not None:
+            stripped = line.strip(" \t")
+            if len(stripped) >= fence_len and set(stripped) == {fence_char}:
+                fence_char = None
+                fence_len = 0
+            continue
+        if line.lstrip().startswith(">"):
+            continue
+        m = _FENCE_OPEN_RE.match(line)
+        if m is not None:
+            marker, info = m.group(1), m.group(2)
+            # CommonMark: backtick fence info string cannot contain backticks
+            # (otherwise line-start ```inline``` is an inline code span, not a fence).
+            if not (marker[0] == "`" and "`" in info):
+                fence_char = marker[0]
+                fence_len = len(marker)
+                continue
+        kept.append(_strip_inline_code_spans(line))
+    return "\n".join(kept)
+
+
+def _has_balanced_brackets(text: str) -> bool:
+    depth = 0
+    for ch in text:
+        if ch == "[":
+            depth += 1
+            if depth > 1:
+                return False
+        elif ch == "]":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def _is_explicit_text_at_locator(inner: str) -> bool:
+    s = (inner or "").strip()
+    if not s or len(s) > 512 or "\x00" in s or "..." in s:
+        return False
+    if is_unc_or_device_path(s):
+        return not any(ch in '<>{}*"|' for ch in s)
+    if not _has_balanced_brackets(s):
+        return False
+    if any(ch in _PLACEHOLDER_CHARS for ch in s):
+        if _EXTENDED_LOCAL_DRIVE_RE.match(s):
+            tail = s[4:]
+            return (
+                len(tail) > 3
+                and bool(tail[3:].strip("\\/"))
+                and ":" not in tail[2:]
+                and not any(ch in _PLACEHOLDER_CHARS for ch in tail)
+            )
+        return False
+    if s.casefold().startswith("file:"):
+        return True
+    if _WIN_EXPLICIT_PATH_RE.match(s) and len(s) > 3 and s[3:].strip("\\/"):
+        return True
+    if os.name != "nt" and s.startswith("/") and not s.startswith("//"):
+        segments = [seg for seg in s.split("/") if seg]
+        return len(segments) >= 2
+    return False
+
+
+def _attachment_from_locator(
+    raw_locator: str,
+    *,
+    is_directory: bool = False,
+) -> tuple[NormalizedAttachment | None, str | None]:
+    local_path, canon_key, policy_status, policy_reason = _parse_local_locator(raw_locator)
+    if canon_key is None:
+        return None, None
+    ref = "antigravity-ref:" + hashlib.sha256(canon_key.encode("utf-8")).hexdigest()
+    if policy_status is not None:
+        name = _basename_from_locator(raw_locator, None) or "attachment"
+        mime_type = mimetypes.guess_type(name)[0] if Path(name).suffix else None
+        return (
+            NormalizedAttachment(
+                reference=ref,
+                original_name=name,
+                local_path=None,
+                mime_type=mime_type,
+                media_type=_classify_media_type(mime_type, name),
+                raw_locator=raw_locator.strip(),
+                policy_status=policy_status,
+                policy_reason=policy_reason,
+            ),
+            canon_key,
+        )
+    if is_directory:
+        name = _basename_from_locator(raw_locator, local_path) or "folder"
+        return (
+            NormalizedAttachment(
+                reference=ref,
+                original_name=name,
+                local_path=None,
+                mime_type=None,
+                media_type="file",
+                policy_status=ATTACHMENT_STATUS_SKIPPED_DIRECTORY,
+                policy_reason="directory_not_archived",
+            ),
+            canon_key,
+        )
+    assert local_path is not None
+    name = local_path.name or _basename_from_locator(raw_locator, local_path) or "attachment"
+    mime_type = mimetypes.guess_type(name)[0] if Path(name).suffix else None
+    return (
+        NormalizedAttachment(
+            reference=ref,
+            original_name=name,
+            local_path=local_path,
+            mime_type=mime_type,
+            media_type=_classify_media_type(mime_type, name),
+        ),
+        canon_key,
+    )
+
+
+def _extract_user_attachments(
+    row: dict,
+    content_text: str,
+    resolved_media_root: Path,
+) -> tuple[NormalizedAttachment, ...]:
+    attachments: list[NormalizedAttachment] = []
+    seen_path_keys: set[str] = set()
+    for idx, media_raw in enumerate(row.get(9, [])):
+        att, canon = _media_with_key(media_raw, resolved_media_root, idx)
+        if canon is not None:
+            if canon in seen_path_keys:
+                continue
+            seen_path_keys.add(canon)
+        attachments.append(att)
+
+    for item_raw in row.get(3, []):
+        try:
+            tosi = _fields(item_raw, {2: 2})
+            scope_raw = _one(tosi, 2)
+            if not scope_raw:
+                continue
+            scope = _fields(scope_raw, {1: 2, 2: 2})
+        except ValueError:
+            continue
+        for field_no, is_dir in ((1, False), (2, True)):
+            for target_raw in scope.get(field_no, []):
+                try:
+                    uri_bytes = _one(_fields(target_raw, {5: 2}), 5)
+                except ValueError:
+                    continue
+                if not uri_bytes:
+                    continue
+                uri_str = uri_bytes.decode("utf-8", errors="replace").strip()
+                att, canon = _attachment_from_locator(uri_str, is_directory=is_dir)
+                if att is None or canon is None or canon in seen_path_keys:
+                    continue
+                seen_path_keys.add(canon)
+                attachments.append(att)
+
+    if content_text and "@[" in content_text:
+        cleaned = _strip_markdown_code_and_quotes(content_text)
+        for match in _AT_BRACKET_RE.finditer(cleaned):
+            inner = match.group(1).strip()
+            if not _is_explicit_text_at_locator(inner):
+                continue
+            att, canon = _attachment_from_locator(inner, is_directory=False)
+            if att is None or canon is None or canon in seen_path_keys:
+                continue
+            seen_path_keys.add(canon)
+            attachments.append(att)
+    return tuple(attachments)
 
 
 def messages_with_progress(item, *, cache_root=None):
@@ -378,9 +817,10 @@ def messages_with_progress(item, *, cache_root=None):
             current_turn["steps"].append(("non_visible", idx, kind, status, None, False))
             continue
         if is_user:
-            row = _fields(_one(s, 19), {2: 2, 9: 2, 19: 2})
+            row = _fields(_one(s, 19), {2: 2, 3: 2, 9: 2, 19: 2})
             role, id_field, content = "user", 19, _one(row, 2)
-            attachments = tuple(_media(m, resolved_media_root, n) for n, m in enumerate(row.get(9, [])))
+            content_text = content.decode("utf-8", errors="replace") if content else ""
+            attachments = _extract_user_attachments(row, content_text, resolved_media_root)
             has_tool_calls = False
         else:
             row = _fields(_one(s, 20), {1: 2, 8: 2, 6: 2, 7: 2})
