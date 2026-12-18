@@ -1,0 +1,648 @@
+{
+  "schema_version": 1,
+  "presets": [
+    {
+      "id": "openai",
+      "label": "OpenAI",
+      "base_url": "https://api.openai.com/v1",
+      "protocol": "openai_responses",
+      "dialect": "generic",
+      "hint": "默认使用 Responses 协议（固定 store=false）；兼容模型也可切换为 Chat Completions。"
+    },
+    {
+      "id": "anthropic",
+      "label": "Anthropic (Claude)",
+      "base_url": "https://api.anthropic.com",
+      "protocol": "anthropic_messages",
+      "dialect": "generic",
+      "hint": "使用 Messages 协议（x-api-key 请求头）；自动读取官方模型上下文与输出能力。"
+    },
+    {
+      "id": "gemini",
+      "label": "Google Gemini",
+      "base_url": "https://generativelanguage.googleapis.com",
+      "protocol": "gemini_generate_content",
+      "dialect": "generic",
+      "hint": "使用 generateContent 流式协议（x-goog-api-key 请求头）。",
+      "retention_notice": "你的请求可能被 Google 留存，请在 AI Studio 关闭日志",
+      "notice": "你的请求可能被 Google 留存，请在 AI Studio 关闭日志"
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "base_url": "https://api.deepseek.com",
+      "protocol": "openai_chat",
+      "dialect": "deepseek",
+      "hint": "官方端点自动识别思考分档与 Flash 看图能力；中档由官方按高档执行。"
+    },
+    {
+      "id": "dashscope",
+      "label": "阿里云百炼 (DashScope)",
+      "base_url": "",
+      "protocol": "openai_chat",
+      "dialect": "dashscope",
+      "hint": "请填写百炼控制台提供的业务空间专属地址或兼容模式地址；支持服务商自带搜索。"
+    },
+    {
+      "id": "qwen_template",
+      "label": "自部署千问 / vLLM",
+      "base_url": "",
+      "protocol": "openai_chat",
+      "dialect": "qwen_template",
+      "hint": "请填写自部署兼容端点地址；通过 chat_template_kwargs 控制思考开关。"
+    },
+    {
+      "id": "custom",
+      "label": "自定义兼容服务",
+      "base_url": "",
+      "protocol": "openai_chat",
+      "dialect": "generic",
+      "hint": "请填写 OpenAI 兼容端点地址；如服务支持 reasoning_effort 或看图，可在高级设置手动声明。"
+    }
+  ],
+  "models": [
+    {
+      "match": "exact",
+      "pattern": "deepseek-flash",
+      "protocols": ["openai_chat"],
+      "dialects": ["deepseek"],
+      "official_hosts": ["api.deepseek.com"],
+      "official_paths": ["", "/v1"],
+      "max_output_tokens": 393216,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://api-docs.deepseek.com/guides/vision/",
+      "effort_strategy": "deepseek",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      },
+      "medium_as_high": true
+    },
+    {
+      "match": "exact",
+      "pattern": "deepseek-v4-pro",
+      "protocols": ["openai_chat"],
+      "dialects": ["deepseek"],
+      "official_hosts": ["api.deepseek.com"],
+      "official_paths": ["", "/v1"],
+      "max_output_tokens": 393216,
+      "output_capacity_source": "official_docs",
+      "vision_supported": false,
+      "vision_source": "",
+      "effort_strategy": "deepseek",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      },
+      "medium_as_high": true
+    },
+    {
+      "match": "exact",
+      "pattern": "deepseek-reasoner",
+      "protocols": ["openai_chat"],
+      "dialects": ["deepseek"],
+      "official_hosts": ["api.deepseek.com"],
+      "official_paths": ["", "/v1"],
+      "vision_supported": false,
+      "vision_source": "",
+      "effort_strategy": "deepseek",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": false,
+        "default": "medium",
+        "source": "official_docs"
+      },
+      "medium_as_high": true
+    },
+    {
+      "match": "exact",
+      "pattern": "deepseek-chat",
+      "protocols": ["openai_chat"],
+      "dialects": ["deepseek"],
+      "official_hosts": ["api.deepseek.com"],
+      "official_paths": ["", "/v1"],
+      "vision_supported": false,
+      "vision_source": "",
+      "effort_strategy": "deepseek",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      },
+      "medium_as_high": true
+    },
+    {
+      "match": "prefix",
+      "pattern": "gpt-6",
+      "protocols": ["openai_responses", "openai_chat"],
+      "presets": ["openai"],
+      "official_hosts": ["api.openai.com"],
+      "max_output_tokens": 128000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://platform.openai.com/docs/models",
+      "uses_max_completion_tokens": true,
+      "effort_strategy": "openai",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "gpt-5",
+      "protocols": ["openai_responses", "openai_chat"],
+      "presets": ["openai"],
+      "official_hosts": ["api.openai.com"],
+      "max_output_tokens": 128000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://platform.openai.com/docs/models",
+      "uses_max_completion_tokens": true,
+      "effort_strategy": "openai",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "o4",
+      "protocols": ["openai_responses", "openai_chat"],
+      "presets": ["openai"],
+      "official_hosts": ["api.openai.com"],
+      "max_output_tokens": 100000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://platform.openai.com/docs/models",
+      "uses_max_completion_tokens": true,
+      "effort_strategy": "openai",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": false,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "o3",
+      "protocols": ["openai_responses", "openai_chat"],
+      "presets": ["openai"],
+      "official_hosts": ["api.openai.com"],
+      "max_output_tokens": 100000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://platform.openai.com/docs/models",
+      "uses_max_completion_tokens": true,
+      "effort_strategy": "openai",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": false,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "o1",
+      "protocols": ["openai_responses", "openai_chat"],
+      "presets": ["openai"],
+      "official_hosts": ["api.openai.com"],
+      "max_output_tokens": 100000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://platform.openai.com/docs/models",
+      "uses_max_completion_tokens": true,
+      "effort_strategy": "openai",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": false,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "gpt-4",
+      "protocols": ["openai_responses", "openai_chat"],
+      "presets": ["openai"],
+      "official_hosts": ["api.openai.com"],
+      "max_output_tokens": 16384,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://platform.openai.com/docs/models",
+      "uses_max_completion_tokens": true,
+      "effort_strategy": "none",
+      "effort": {
+        "control": "none",
+        "levels": [],
+        "can_disable": true,
+        "default": "off",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-opus-5",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 64000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "anthropic_adaptive",
+      "default_thinking": true,
+      "off_mode": "disabled",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": false,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-sonnet-5",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 64000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "anthropic_adaptive",
+      "default_thinking": true,
+      "off_mode": "between_tools",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-opus-4-6",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 64000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "anthropic_adaptive",
+      "default_thinking": true,
+      "off_mode": "disabled",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-sonnet-4-6",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 64000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "anthropic_adaptive",
+      "default_thinking": true,
+      "off_mode": "disabled",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-haiku-4-6",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 32000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "anthropic_adaptive",
+      "default_thinking": false,
+      "off_mode": "disabled",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-opus-4-5",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 64000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "anthropic_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-sonnet-4-5",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 64000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "anthropic_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-haiku-4-5",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 64000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "anthropic_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-3-7-sonnet",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 64000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "anthropic_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-sonnet-4",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 64000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "anthropic_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-opus-4",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 32000,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "anthropic_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "claude-3-5",
+      "protocols": ["anthropic_messages"],
+      "max_output_tokens": 8192,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://docs.anthropic.com/en/docs/about-claude/models",
+      "effort_strategy": "none",
+      "effort": {
+        "control": "none",
+        "levels": [],
+        "can_disable": true,
+        "default": "off",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "gemini-4",
+      "protocols": ["gemini_generate_content"],
+      "max_output_tokens": 65536,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://ai.google.dev/gemini-api/docs/models",
+      "effort_strategy": "gemini_level",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": false,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "gemini-3",
+      "protocols": ["gemini_generate_content"],
+      "max_output_tokens": 65536,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://ai.google.dev/gemini-api/docs/models",
+      "effort_strategy": "gemini_level",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": false,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "gemini-2.5-pro",
+      "protocols": ["gemini_generate_content"],
+      "max_output_tokens": 65536,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://ai.google.dev/gemini-api/docs/models",
+      "effort_strategy": "gemini_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": false,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "gemini-2.5",
+      "protocols": ["gemini_generate_content"],
+      "max_output_tokens": 65536,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://ai.google.dev/gemini-api/docs/models",
+      "effort_strategy": "gemini_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "gemini-2.0",
+      "protocols": ["gemini_generate_content"],
+      "max_output_tokens": 8192,
+      "output_capacity_source": "official_docs",
+      "vision_supported": true,
+      "vision_source": "https://ai.google.dev/gemini-api/docs/models",
+      "effort_strategy": "none",
+      "effort": {
+        "control": "none",
+        "levels": [],
+        "can_disable": true,
+        "default": "off",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "qwen3.7",
+      "protocols": ["openai_chat"],
+      "dialects": ["dashscope"],
+      "effort_strategy": "dashscope_effort",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "qwen3.6",
+      "protocols": ["openai_chat"],
+      "dialects": ["dashscope"],
+      "effort_strategy": "dashscope_effort",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "qwen3",
+      "protocols": ["openai_chat"],
+      "dialects": ["dashscope"],
+      "effort_strategy": "dashscope_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "qwen-plus",
+      "protocols": ["openai_chat"],
+      "dialects": ["dashscope"],
+      "effort_strategy": "dashscope_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "qwen-flash",
+      "protocols": ["openai_chat"],
+      "dialects": ["dashscope"],
+      "effort_strategy": "dashscope_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": true,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    },
+    {
+      "match": "prefix",
+      "pattern": "qwq",
+      "protocols": ["openai_chat"],
+      "dialects": ["dashscope"],
+      "effort_strategy": "dashscope_budget",
+      "effort": {
+        "control": "levels",
+        "levels": ["low", "medium", "high"],
+        "can_disable": false,
+        "default": "medium",
+        "source": "official_docs"
+      }
+    }
+  ]
+}

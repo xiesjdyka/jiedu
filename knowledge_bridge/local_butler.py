@@ -13,7 +13,13 @@ from contextlib import contextmanager
 import httpx
 from .butler_runtime import LocalButlerRuntime,thinking_mode as local_thinking_mode
 from .butler_generation import requested_settings,settings_for,input_limit,effective_settings
+from .butler_protocols import effort_capability,local_effort_capability,normalize_effort
 from .butler_provider import ButlerProviders,CompatibleTransport,RuntimeConnection,message_input_estimate,supports_images,model_output_capacity,MAX_REQUEST_BODY_BYTES
+
+DELTA_FLUSH_INTERVAL_SECONDS=0.08
+DELTA_FLUSH_CHARS=512
+STREAM_EVENT_RETENTION_SECONDS=600
+STREAM_EVENT_PRUNE_INTERVAL_SECONDS=60.0
 
 
 def now():return datetime.now(timezone.utc).isoformat()
@@ -113,6 +119,7 @@ class LocalButler:
         self.providers.on_change.append(self._provider_changed)
         if self.permissions:self.permissions.on_butler_change.append(self._permissions_changed)
         self.changed=threading.Condition(self.lock);self.previews={};self.last_used=time.monotonic()
+        self._delta_buffers={};self._delta_seen={};self._delta_last_len={};self._delta_last_flush={};self._stream_db=None;self._last_stream_prune=0.0
         with self.db() as db:
             db.executescript('''CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,title TEXT,created TEXT,updated TEXT);
             CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT,role TEXT,content TEXT,sources TEXT,created TEXT,job TEXT);
@@ -130,6 +137,7 @@ class LocalButler:
                 if name not in columns:db.execute('ALTER TABLE jobs ADD COLUMN '+name+' '+definition)
             db.execute('CREATE TABLE IF NOT EXISTS stream_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT,kind TEXT,payload TEXT,created TEXT)')
             db.execute("UPDATE jobs SET state='interrupted',stage='服务重启，上一请求已中断',updated=? WHERE state IN ('queued','running')",(now(),))
+            self._prune_stream_events(db,force=True)
         self.worker=threading.Thread(target=self._run,daemon=True,name='local-butler')
         if start_worker:self.worker.start()
 
@@ -148,9 +156,11 @@ class LocalButler:
         self.changed.notify_all()
 
     def initial_stream(self,sid):
-        with self.lock,self.db() as db:
-            payload={'sessions':self.sessions(),'trash_count':len(self.sessions(True)),'runtime':self.runtime.status(),'conversation':self.conversation(sid) if sid else None}
-            return db.execute('SELECT coalesce(max(seq),0) FROM stream_events').fetchone()[0],payload
+        with self.lock:
+            self._flush_delta(allow_terminal=True,close_conn=(self.active is None))
+            with self.db() as db:
+                payload={'sessions':self.sessions(),'trash_count':len(self.sessions(True)),'runtime':self.runtime.status(),'conversation':self.conversation(sid) if sid else None}
+                return db.execute('SELECT coalesce(max(seq),0) FROM stream_events').fetchone()[0],payload
 
     def stream_events(self,sid,after,timeout=10):
         with self.changed:
@@ -185,7 +195,9 @@ class LocalButler:
             for jid in active:self.cancel(jid)
             if self.permissions:self.permissions.purge_butler_session(sid)
             self.attachments.delete_session(sid)
-            for jid in jobs:self.previews.pop(jid,None)
+            for jid in jobs:
+                self.previews.pop(jid,None)
+                self._clear_delta_state(jid)
             with self.db() as db:
                 db.execute('DELETE FROM messages WHERE session=?',(sid,))
                 db.execute('DELETE FROM jobs WHERE session=?',(sid,))
@@ -208,7 +220,8 @@ class LocalButler:
         return {'id':sid}
 
     def conversation(self,sid):
-        with self.db() as db:
+        with self.lock,self.db() as db:
+            self._flush_delta(db=db,allow_terminal=True)
             session=db.execute('SELECT * FROM sessions WHERE id=?',(sid,)).fetchone()
             if not session or session['archived_at']:raise ValueError('对话不存在或已归档')
             messages=[]
@@ -228,7 +241,7 @@ class LocalButler:
                 job['preview']=self.previews.get(job['id'],job['preview'])
         return {'session':dict(session),'messages':messages,'jobs':jobs}
 
-    def submit(self,sid,question,scope='formal',username='',thinking=False,output_limit='auto',tools_enabled=False,attachments=()):
+    def submit(self,sid,question,scope='formal',username='',thinking=False,output_limit='auto',tools_enabled=False,attachments=(),thinking_effort=None):
         provider=self.providers.snapshot()
         if not isinstance(attachments,(list,tuple)):raise ValueError('附件必须是本轮选定的图片标识列表')
         selected_images=[]
@@ -236,16 +249,25 @@ class LocalButler:
             if provider['selected']!='external' or not supports_images(provider['external']):raise ValueError('当前接入未支持图片，请选择支持图片的外部模型；不会自动改用OCR')
             selected_images=self.attachments.select(sid,attachments)
         if provider['selected']=='hermes':
-            thinking=False
+            thinking=False;thinking_effort='off'
         capacity=(provider['external']['context_tokens'] if provider['selected']=='external' else int(self.runtime.config().get('context_tokens',8192)))
         model_config=provider['external'] if provider['selected']=='external' else self.runtime.config()
         mode=model_config.get('thinking_mode','switchable' if model_config.get('thinking') else 'unverified') if provider['selected']=='external' else local_thinking_mode(model_config)
-        if mode=='required':thinking=True
-        elif mode=='unsupported' and thinking:raise ValueError('该模型不支持思考模式')
+        eff_cap=(model_config.get('effort') or effort_capability(model_config)) if provider['selected']=='external' else local_effort_capability(model_config)
+        norm_thinking,norm_effort=normalize_effort(thinking,thinking_effort)
+        requested_off_unavailable=False
+        if mode=='required' or not eff_cap.get('can_disable',True):
+            if norm_effort=='off':
+                requested_off_unavailable=True
+                norm_effort='low' if eff_cap.get('control')=='levels' else 'auto'
+            norm_thinking=True
+        elif mode=='unsupported' and norm_thinking:raise ValueError('该模型不支持思考模式')
         output_capacity=model_output_capacity(model_config) if provider['selected']=='external' else model_config.get('output_capacity')
-        requested=requested_settings(thinking,context_tokens=capacity,max_output_tokens=output_capacity,
-            output_policy='service_default' if provider['selected']=='external' and output_capacity is None else None)
+        requested=requested_settings(norm_thinking,context_tokens=capacity,max_output_tokens=output_capacity,
+            output_policy='service_default' if provider['selected']=='external' and output_capacity is None else None,
+            thinking_effort=norm_effort)
         requested['thinking_mode']=mode
+        if requested_off_unavailable:requested['requested_off_unavailable']=True
         requested['provider_snapshot']=provider
         if type(tools_enabled) is not bool:raise ValueError('工具选项必须是开启或关闭')
         if tools_enabled and (not self.tool_registry or not self.permissions):raise ValueError('管家工具服务尚未配置')
@@ -289,7 +311,7 @@ class LocalButler:
             others=db.execute("SELECT id FROM jobs WHERE session=? AND id!=? AND state IN ('queued','running')",(parent['session'],parent_id)).fetchall()
             if others:raise ValueError('当前对话还有其他请求处理中')
             if db.execute("SELECT count(*) FROM jobs WHERE id!=? AND state IN ('queued','running')",(parent_id,)).fetchone()[0]>=8:raise ValueError('等待中的请求已满')
-            requested=settings_for(parent).copy();requested['thinking']=False;requested['operation']='direct_answer'
+            requested=settings_for(parent).copy();requested['thinking']=False;requested['effort']='off';requested.pop('requested_off_unavailable',None);requested['operation']='direct_answer'
             original=json.loads(parent['context'])
             # Commit cancellation separately before reserving recovery; the RLock keeps
             # submit/trash from racing. The worker joins the owned close before dequeue.
@@ -314,6 +336,7 @@ class LocalButler:
             if source_provider and source_provider.get('selected')=='external':
                 requested['provider_snapshot']=source_provider
                 requested['context_tokens']=source_provider['external']['context_tokens']
+                requested=settings_for({'requested':requested})
             db.execute("INSERT INTO jobs(id,session,question,scope,username,state,stage,error,preview,context,created,updated,requested,kind,parent_job,source_sha) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(jid,source['session'],'按需概述思考记录','formal','','queued','等待生成中文概述',None,'','{}',stamp,stamp,dump(requested),'translation',parent_id,digest))
             self._event(db,source['session'],'refresh',{'reason':'translation_requested'})
         self.wake.set();return {'id':jid,'state':'queued'}
@@ -347,16 +370,18 @@ class LocalButler:
                         if not line.startswith('data:') or line[5:].strip()=='[DONE]':continue
                         for choice in json.loads(line[5:]).get('choices',[]):
                             text+=choice.get('delta',{}).get('content') or '';finish=choice.get('finish_reason') or finish
-                        if text:self._delta(job,text)
+                        if text:self._delta_buffered(job,text)
                 if expired.is_set():raise TimeoutError('概述超时，请稍后重试')
                 if finish not in {'stop','length'} or not text.strip():raise RuntimeError('本机概述未完整返回')
                 if not re.search(r'[\u4e00-\u9fff]',text):raise RuntimeError('模型未返回中文概述，可重试或查看原文')
                 self._complete(job,text,{'sources':[]},finish=finish,notice='概述达到额度上限，以下内容未完成。' if finish=='length' else None)
         finally:
+            self._flush_delta(job['id'],allow_terminal=True,close_conn=True)
             timer.cancel();timer.join()
 
     def _update(self,jid,**fields):
         with self.lock,self.db() as db:
+            self._flush_delta(jid,db=db,allow_terminal=True)
             row=db.execute('SELECT * FROM jobs WHERE id=?',(jid,)).fetchone()
             if not row or row['state'] not in {'queued','running'}:return
             if fields.get('state') in {'failed','canceled','interrupted'} and row['reasoning_started_at'] and not row['reasoning_finished_at']:fields['reasoning_finished_at']=now()
@@ -373,28 +398,135 @@ class LocalButler:
         row['requested']=json.loads(row['requested']);row['effective']=json.loads(row['effective'])
         row['steps']=json.loads(row.get('steps') or '[]');row['details']={k:details.get(k) for k in ('budget','retrieval','activity','provider','outgoing')};return row
 
+    def _stream_conn(self):
+        if self._stream_db is None:
+            conn=sqlite3.connect(self.db_path,timeout=5,check_same_thread=False)
+            conn.row_factory=sqlite3.Row
+            self._stream_db=conn
+        return self._stream_db
+
+    def _close_stream_conn(self):
+        conn=self._stream_db
+        self._stream_db=None
+        if conn is not None:
+            try:conn.close()
+            except sqlite3.Error:pass
+
+    def _clear_delta_state(self,jid):
+        self._delta_buffers.pop(jid,None)
+        self._delta_seen.pop(jid,None)
+        self._delta_last_len.pop((jid,'answer'),None)
+        self._delta_last_len.pop((jid,'reasoning'),None)
+        self._delta_last_flush.pop((jid,'answer'),None)
+        self._delta_last_flush.pop((jid,'reasoning'),None)
+
+    def _prune_stream_events(self,db,*,force=False):
+        now_mono=time.monotonic()
+        if not force and now_mono-self._last_stream_prune<STREAM_EVENT_PRUNE_INTERVAL_SECONDS:return 0
+        self._last_stream_prune=now_mono
+        cutoff=datetime.fromtimestamp(time.time()-STREAM_EVENT_RETENTION_SECONDS,tz=timezone.utc).isoformat()
+        cursor=db.execute(
+            "DELETE FROM stream_events WHERE kind='delta' AND session!='*' AND created<? AND ("
+            "json_extract(payload,'$.id') IS NULL OR json_extract(payload,'$.id') NOT IN "
+            "(SELECT id FROM jobs WHERE state IN ('queued','running')))",
+            (cutoff,),
+        )
+        return cursor.rowcount
+
+    def _write_delta_row(self,db,job,text,channel,*,allow_terminal=False):
+        column='reasoning' if channel=='reasoning' else 'preview'
+        row=db.execute('SELECT state,reasoning_started_at,reasoning_finished_at,'+column+' FROM jobs WHERE id=?',(job['id'],)).fetchone()
+        if not row:
+            if allow_terminal:return False
+            raise InterruptedError('已取消')
+        if row['state'] not in {'queued','running'}:
+            if allow_terminal:return False
+            raise InterruptedError('已取消')
+        if not allow_terminal and self.cancel_event and self.cancel_event.is_set():
+            raise InterruptedError('已取消')
+        previous=row[column]
+        if not text.startswith(previous):
+            if allow_terminal:return False
+            raise RuntimeError('模型输出不是连续增量')
+        if len(text)==len(previous):
+            return False
+        started=row['reasoning_started_at'];finished=row['reasoning_finished_at']
+        if channel=='reasoning' and not started:started=now()
+        if channel=='answer' and started and not finished:finished=now()
+        db.execute('UPDATE jobs SET '+column+'=?,reasoning_started_at=?,reasoning_finished_at=? WHERE id=?',(text,started,finished,job['id']))
+        if channel=='answer':self.previews[job['id']]=text
+        self._delta_last_len[(job['id'],channel)]=len(text)
+        self._delta_last_flush[(job['id'],channel)]=time.monotonic()
+        self._event(db,job['session'],'delta',{'id':job['id'],'channel':channel,'offset':len(previous),'text':text[len(previous):],'reasoning_started_at':started,'reasoning_finished_at':finished,'kind':job.get('kind','answer'),'parent_job':job.get('parent_job')})
+        return True
+
+    def _flush_delta(self,jid=None,*,db=None,close_conn=False,allow_terminal=False):
+        with self.lock:
+            keys=[jid] if jid is not None else list(self._delta_buffers.keys())
+            pending=[]
+            for key in keys:
+                buf=self._delta_buffers.pop(key,None)
+                if buf is not None:pending.append(buf)
+            try:
+                if not pending:return 0
+                flushed=0
+                if db is not None:
+                    for buf in pending:
+                        if self._write_delta_row(db,buf['job'],buf['text'],buf['channel'],allow_terminal=allow_terminal):
+                            flushed+=1
+                else:
+                    conn=self._stream_conn()
+                    with conn:
+                        for buf in pending:
+                            if self._write_delta_row(conn,buf['job'],buf['text'],buf['channel'],allow_terminal=allow_terminal):
+                                flushed+=1
+                return flushed
+            finally:
+                if close_conn:self._close_stream_conn()
+
+    def _delta_buffered(self,job,text,channel='answer'):
+        if channel not in {'answer','reasoning'}:raise ValueError('无效的输出类型')
+        jid=job['id']
+        with self.lock:
+            if self.cancel_event and self.cancel_event.is_set():raise InterruptedError('已取消')
+            if self.active is not None and self.active!=jid:raise InterruptedError('已取消')
+            buf=self._delta_buffers.get(jid)
+            if buf is not None and buf['channel']!=channel:
+                self._flush_delta(jid)
+                buf=None
+            seen=self._delta_seen.get(jid)
+            first_for_channel=not seen or channel not in seen
+            if buf is not None:
+                if not text.startswith(buf['text']):raise RuntimeError('模型输出不是连续增量')
+                added=len(text)-len(buf['text'])
+                if added==0 and not first_for_channel:return
+                buf['text']=text
+                buf['pending_chars']+=added
+            else:
+                base_len=self._delta_last_len.get((jid,channel),0)
+                last_flush=self._delta_last_flush.get((jid,channel),time.monotonic())
+                buf={'job':job,'channel':channel,'text':text,'pending_chars':max(0,len(text)-base_len),'last_flush':last_flush}
+                self._delta_buffers[jid]=buf
+            now_mono=time.monotonic()
+            if first_for_channel or buf['pending_chars']>=DELTA_FLUSH_CHARS or (now_mono-buf['last_flush'])>=DELTA_FLUSH_INTERVAL_SECONDS:
+                self._flush_delta(jid)
+                if first_for_channel:self._delta_seen.setdefault(jid,set()).add(channel)
+
     def _delta(self,job,text,channel='answer'):
         if channel not in {'answer','reasoning'}:raise ValueError('无效的输出类型')
-        column='reasoning' if channel=='reasoning' else 'preview'
         with self.lock,self.db() as db:
-            row=db.execute('SELECT state,reasoning_started_at,reasoning_finished_at,'+column+' FROM jobs WHERE id=?',(job['id'],)).fetchone()
-            if not row or (self.cancel_event and self.cancel_event.is_set()) or row['state'] not in {'queued','running'}:raise InterruptedError('已取消')
-            previous=row[column]
-            if not text.startswith(previous):raise RuntimeError('模型输出不是连续增量')
-            started=row['reasoning_started_at'];finished=row['reasoning_finished_at']
-            if channel=='reasoning' and not started:started=now()
-            if channel=='answer' and started and not finished:finished=now()
-            db.execute('UPDATE jobs SET '+column+'=?,reasoning_started_at=?,reasoning_finished_at=? WHERE id=?',(text,started,finished,job['id']))
-            if channel=='answer':self.previews[job['id']]=text
-            self._event(db,job['session'],'delta',{'id':job['id'],'channel':channel,'offset':len(previous),'text':text[len(previous):],'reasoning_started_at':started,'reasoning_finished_at':finished,'kind':job.get('kind','answer'),'parent_job':job.get('parent_job')})
+            self._flush_delta(job['id'],db=db)
+            self._write_delta_row(db,job,text,channel,allow_terminal=False)
 
     def cancel(self,jid):
         with self.lock,self.db() as db:
+            self._flush_delta(jid,db=db,allow_terminal=True)
             row=db.execute('SELECT state FROM jobs WHERE id=?',(jid,)).fetchone()
             if not row:raise ValueError('请求不存在')
             if row['state'] not in {'running','queued'}:return {'state':row['state']}
             db.execute("UPDATE jobs SET state='canceled',stage='已取消，保留已生成片段',reasoning_finished_at=CASE WHEN reasoning_started_at IS NOT NULL THEN coalesce(reasoning_finished_at,?) ELSE NULL END,updated=? WHERE id=?",(now(),now(),jid))
             self.previews.pop(jid,None)
+            self._clear_delta_state(jid)
             job=db.execute('SELECT session FROM jobs WHERE id=?',(jid,)).fetchone()
             self._event(db,job['session'],'job',self._public_job(db,jid))
             if self.active==jid:
@@ -430,6 +562,7 @@ class LocalButler:
 
     def _tool_activity(self,job,item):
         with self.lock,self.db() as db:
+            self._flush_delta(job['id'],db=db,allow_terminal=True)
             row=db.execute('SELECT context,state FROM jobs WHERE id=?',(job['id'],)).fetchone()
             if not row or row['state']!='running':raise InterruptedError('请求已取消')
             saved=json.loads(row['context']);saved.setdefault('activity',[]).append(dict(item,at=now()))
@@ -666,7 +799,7 @@ class LocalButler:
         if fields and status_only(job['question']):
             self._update(jid,stage='读取查询时的运行状态')
             snapshot=self.snapshot();saved={'sources':[],'snapshot':snapshot,'budget':{'input_tokens':0,'history_messages':0,'status_route':'structured_snapshot_no_model'},'retrieval':{'effective_mode':'runtime_snapshot','fallback_reason':None}}
-            self._update(jid,context=dump(saved),effective=dump({'thinking':False,'max_output_tokens':0,'model_used':False,'reason':'structured_status'}));self._complete(job,status_answer(snapshot,fields),saved);return
+            self._update(jid,context=dump(saved),effective=dump({'thinking':False,'effort':'off','max_output_tokens':0,'model_used':False,'reason':'structured_status'}));self._complete(job,status_answer(snapshot,fields),saved);return
         self._update(jid,stage='准备本机模型')
         self.runtime.start(self.cancel_event)
         self._update(jid,stage='查找资料并核对上下文预算')
@@ -675,35 +808,39 @@ class LocalButler:
             if requested.get('tools_enabled'):return self._execute_local_tools(job,messages,saved,requested['provider_snapshot'])
             if self.cancel_event.is_set():raise InterruptedError('已取消')
             self._update(jid,stage='等待模型首段输出')
-            text='';reasoning='';finish=None;checked=0;loop_warned=False;effective=saved['budget']['effective']
-            with client.stream('POST',self.runtime.endpoint()+'/v1/chat/completions',json={'model':'jiedu-local-butler','messages':messages,'max_tokens':effective['max_output_tokens'],'temperature':.2,'stream':True,'reasoning_format':'deepseek','chat_template_kwargs':{'enable_thinking':effective['thinking']}}) as response:
-                response.raise_for_status()
-                for line in response.iter_lines():
-                    if self.cancel_event.is_set():raise InterruptedError('已取消')
-                    if not line.startswith('data:'):continue
-                    data=line[5:].strip()
-                    if data=='[DONE]':break
-                    event=json.loads(data)
-                    for choice in event.get('choices',[]):
-                        delta=choice.get('delta',{})
-                        if delta.get('content') and not text:self._update(jid,stage='模型正在回答')
-                        text+=delta.get('content') or ''
-                        piece=delta.get('reasoning_content') or ''
-                        if piece:
-                            if not reasoning:self._update(jid,stage='模型正在思考')
-                            reasoning+=piece;self._delta(job,reasoning,'reasoning')
-                            if not text and not loop_warned and len(reasoning)-checked>=500:
-                                checked=len(reasoning)
-                                if repeated_reasoning(reasoning):
-                                    loop_warned=True;self._update(jid,reasoning_notice='思考出现重复片段，尚未形成答案。可选择跳过思考并回答；本轮设置不会自动改变。')
-                        if choice.get('finish_reason'):finish=choice['finish_reason']
-                    if text:
-                        preview=(status_answer(saved['snapshot'],fields)+'\n\n资料解释（模型生成中，不作为实时状态证明）：\n'+text) if fields else text
-                        if preview!=self.previews.get(jid,''):self._delta(job,preview)
-            if finish not in {'stop','length'} or not (text.strip() or reasoning.strip()):raise RuntimeError('模型响应未完整结束，请重试')
-            notice=output_notice(requested,effective,finish,bool(text.strip()))
-            if fields and text:text=status_answer(saved['snapshot'],fields)+'\n\n资料解释（模型生成，按文档核对，不作为实时状态证明）：\n'+text
-            self._complete(job,text,saved,finish=finish,notice=notice)
+            text='';reasoning='';finish=None;checked=0;loop_warned=False;last_preview='';effective=saved['budget']['effective']
+            effective['effort']='auto' if effective['thinking'] else 'off'
+            try:
+                with client.stream('POST',self.runtime.endpoint()+'/v1/chat/completions',json={'model':'jiedu-local-butler','messages':messages,'max_tokens':effective['max_output_tokens'],'temperature':.2,'stream':True,'reasoning_format':'deepseek','chat_template_kwargs':{'enable_thinking':effective['thinking']}}) as response:
+                    response.raise_for_status()
+                    for line in response.iter_lines():
+                        if self.cancel_event.is_set():raise InterruptedError('已取消')
+                        if not line.startswith('data:'):continue
+                        data=line[5:].strip()
+                        if data=='[DONE]':break
+                        event=json.loads(data)
+                        for choice in event.get('choices',[]):
+                            delta=choice.get('delta',{})
+                            if delta.get('content') and not text:self._update(jid,stage='模型正在回答')
+                            text+=delta.get('content') or ''
+                            piece=delta.get('reasoning_content') or ''
+                            if piece:
+                                if not reasoning:self._update(jid,stage='模型正在思考')
+                                reasoning+=piece;self._delta_buffered(job,reasoning,'reasoning')
+                                if not text and not loop_warned and len(reasoning)-checked>=500:
+                                    checked=len(reasoning)
+                                    if repeated_reasoning(reasoning):
+                                        loop_warned=True;self._update(jid,reasoning_notice='思考出现重复片段，尚未形成答案。可选择跳过思考并回答；本轮设置不会自动改变。')
+                            if choice.get('finish_reason'):finish=choice['finish_reason']
+                        if text:
+                            preview=(status_answer(saved['snapshot'],fields)+'\n\n资料解释（模型生成中，不作为实时状态证明）：\n'+text) if fields else text
+                            if preview!=last_preview:last_preview=preview;self._delta_buffered(job,preview)
+                if finish not in {'stop','length'} or not (text.strip() or reasoning.strip()):raise RuntimeError('模型响应未完整结束，请重试')
+                notice=output_notice(requested,effective,finish,bool(text.strip()))
+                if fields and text:text=status_answer(saved['snapshot'],fields)+'\n\n资料解释（模型生成，按文档核对，不作为实时状态证明）：\n'+text
+                self._complete(job,text,saved,finish=finish,notice=notice)
+            finally:
+                self._flush_delta(jid,allow_terminal=True,close_conn=True)
 
     def _execute_hermes(self,job,provider):
         from .hermes_client import HermesTransport
@@ -736,8 +873,9 @@ class LocalButler:
         text=''
         def emit(piece):
             nonlocal text
+            if not piece:return
             text+=piece
-            self._delta(job,text)
+            self._delta_buffered(job,text)
         def check():
             if not self._provider_current(job,provider):raise InterruptedError('请求已取消或模型已切换')
         runner=self._tool_runner(job,provider) if requested.get('tools_enabled') else None
@@ -755,6 +893,7 @@ class LocalButler:
             with self.db() as db:saved=json.loads(db.execute('SELECT context FROM jobs WHERE id=?',(job['id'],)).fetchone()[0])
             self._complete(job,answer,saved,finish='stop',notice='通过 Hermes 回答；工具活动和来源见本轮记录。' if runner else '通过 Hermes 回答；本轮未读取工作区或执行界渡工具。')
         finally:
+            self._flush_delta(job['id'],allow_terminal=True,close_conn=True)
             try:transport.close()
             finally:
                 try:
@@ -813,7 +952,8 @@ class LocalButler:
                 old_config=snapshot.get('external') or {};config=provider['external']
                 if (snapshot.get('selected')!='external' or snapshot.get('revision')!=provider['revision'] or
                         saved.get('provider',{}).get('revision')!=provider['revision'] or
-                        any(old_config.get(key)!=config.get(key) for key in ('base_url','model','dialect'))):
+                        any(old_config.get(key)!=config.get(key) for key in ('base_url','model','dialect')) or
+                        old_config.get('protocol','openai_chat')!=config.get('protocol','openai_chat')):
                     reason='provider_changed'
                 users=[row for row in messages if row['role']=='user'];answers=[row for row in messages if row['role']=='assistant']
                 if not reason and (len(users)!=1 or len(answers)!=1 or not answers[0]['content'].strip()):reason='invalid_record'
@@ -837,7 +977,7 @@ class LocalButler:
                 text=user['content'] or ('【应用默认意图，非用户原话】用户只提交了图片，请描述可见内容，不推断额外意图。' if images else '')
                 text='【此前用户消息，仅作对话背景】\n'+text
                 assistant={'role':'assistant','content':'【此前助手答复，未经本轮重新核验；旧引用编号不属于本轮来源】\n'+answer['content']}
-                if requested.get('tools_enabled') and config.get('dialect')=='deepseek':assistant['reasoning_content']=old.get('reasoning') or ''
+                if requested.get('tools_enabled') and config.get('dialect')=='deepseek' and config.get('protocol','openai_chat')=='openai_chat':assistant['reasoning_content']=old.get('reasoning') or ''
                 pair=[{'role':'user','content':[{'type':'text','text':text}]+images if images else text},assistant]
                 pairs.append({'job_id':old['id'],'messages':pair,'image_count':len(images),'image_bytes':size,'ids':ids,'frozen':frozen})
             except (ValueError,TypeError,KeyError,AttributeError):
@@ -917,8 +1057,9 @@ class LocalButler:
         def emit(channel,piece):
             nonlocal text,reasoning
             if self.cancel_event.is_set():raise InterruptedError('已取消')
-            if channel=='reasoning':reasoning+=piece;self._delta(job,reasoning,'reasoning')
-            else:text+=piece;self._delta(job,text)
+            if not piece:return
+            if channel=='reasoning':reasoning+=piece;self._delta_buffered(job,reasoning,'reasoning')
+            else:text+=piece;self._delta_buffered(job,text)
         runner=self._tool_runner(job,provider) if requested.get('tools_enabled') or config.get('native_search') else None
         if config.get('native_search'):
             runner.authorize_native_search()
@@ -941,10 +1082,25 @@ class LocalButler:
         try:
             if runner and requested.get('tools_enabled'):
                 result,finish,_=transport.run(messages,dispatch=runner.dispatch_model,tools=self.tool_registry.model_tools(),
-                    max_tokens=effective['max_output_tokens'],thinking=requested['thinking'])
+                    max_tokens=effective['max_output_tokens'],thinking=requested['thinking'],effort=requested.get('effort'))
                 with self.db() as db:saved=json.loads(db.execute('SELECT context FROM jobs WHERE id=?',(jid,)).fetchone()[0])
-            else:result,finish=transport.complete(messages,max_tokens=effective['max_output_tokens'],thinking=requested['thinking'])
-            saved['budget']['last_round']=transport.last_budget;self._update(jid,context=dump(saved))
+            else:result,finish=transport.complete(messages,max_tokens=effective['max_output_tokens'],thinking=requested['thinking'],effort=requested.get('effort'))
+            self._flush_delta(jid,allow_terminal=True)
+            if transport.last_effort:
+                effective['effort']=transport.last_effort.get('effort',effective.get('effort'))
+                effective['thinking']=effective['effort']!='off'
+                if transport.last_effort.get('effort_sent') is not None:
+                    effective['effort_sent']=transport.last_effort['effort_sent']
+                else:
+                    effective.pop('effort_sent',None)
+                note=transport.last_effort.get('effort_note')
+                if not note and requested.get('requested_off_unavailable'):
+                    note='当前模型不支持关闭思考，已按最低档（low）执行' if effective['effort']=='low' else '当前模型不支持关闭思考，已保持思考开启'
+                if note:
+                    effective['effort_note']=note
+                saved['budget']['effective']=effective
+            saved['budget']['last_round']=transport.last_budget;self._update(jid,context=dump(saved),effective=dump(effective))
+            if finish=='content_filter':raise ValueError('服务商拒绝了这次回答')
             if finish not in {'stop','length'}:raise ValueError('外部模型响应未完整结束，请检查配置后重试')
             if config.get('native_search'):
                 saved['provider_search']['sources']=result.get('provider_search_sources',[])
@@ -957,6 +1113,7 @@ class LocalButler:
             if config.get('native_search'):notice=(notice+'；' if notice else '')+('供应商返回了搜索来源，尚未独立核验。' if saved['provider_search']['sources'] else '已请求供应商搜索，未返回可核验搜索来源。')
             self._complete(job,result['content'],saved,finish=finish,notice=notice)
         finally:
+            self._flush_delta(jid,allow_terminal=True,close_conn=True)
             transport.close()
             with self.lock:self.active_transport=None;self.active_runner=None
 
@@ -968,8 +1125,9 @@ class LocalButler:
         connection=RuntimeConnection(self.runtime,requested['context_tokens']);text='';reasoning=''
         def emit(channel,piece):
             nonlocal text,reasoning
-            if channel=='reasoning':reasoning+=piece;self._delta(job,reasoning,'reasoning')
-            else:text+=piece;self._delta(job,text)
+            if not piece:return
+            if channel=='reasoning':reasoning+=piece;self._delta_buffered(job,reasoning,'reasoning')
+            else:text+=piece;self._delta_buffered(job,text)
         def before_send(records):
             runner.before_send(records)
             with httpx.Client(trust_env=False,timeout=httpx.Timeout(30,connect=5),headers=self.runtime.headers()) as client:
@@ -982,15 +1140,19 @@ class LocalButler:
         with self.lock:self.active_transport=transport
         try:
             result,finish,_=transport.run(messages,dispatch=runner.dispatch_model,tools=schemas,max_tokens=saved['budget']['effective']['max_output_tokens'],thinking=requested['thinking'])
+            self._flush_delta(job['id'],allow_terminal=True)
             with self.db() as db:saved=json.loads(db.execute('SELECT context FROM jobs WHERE id=?',(job['id'],)).fetchone()[0])
-            saved['budget']['last_round']=transport.last_budget;self._update(job['id'],context=dump(saved))
+            saved['budget']['effective']['effort']='auto' if saved['budget']['effective'].get('thinking') else 'off'
+            saved['budget']['last_round']=transport.last_budget;self._update(job['id'],context=dump(saved),effective=dump(saved['budget']['effective']))
             self._complete(job,result['content'],saved,finish=finish,notice=output_notice(requested,saved['budget']['effective'],finish,bool(result['content'].strip())))
         finally:
+            self._flush_delta(job['id'],allow_terminal=True,close_conn=True)
             transport.close()
             with self.lock:self.active_transport=None;self.active_runner=None
 
     def _complete(self,job,text,saved,*,finish=None,notice=None):
         with self.lock,self.db() as db:
+            self._flush_delta(job['id'],db=db,allow_terminal=True)
             state=db.execute('SELECT state FROM jobs WHERE id=?',(job['id'],)).fetchone()
             session=db.execute('SELECT archived_at FROM sessions WHERE id=?',(job['session'],)).fetchone()
             if not state or not session or (self.cancel_event and self.cancel_event.is_set()) or state['state']!='running' or session['archived_at']:raise InterruptedError('已取消')
@@ -1006,6 +1168,8 @@ class LocalButler:
             if job.get('kind')=='translation':db.execute('UPDATE jobs SET preview=? WHERE id=?',(text,job['id']))
             else:db.execute('UPDATE sessions SET updated=? WHERE id=?',(now(),job['session']))
             self.previews.pop(job['id'],None)
+            self._clear_delta_state(job['id'])
+            self._prune_stream_events(db)
             self._event(db,job['session'],'refresh',{'reason':'completed'})
 
     def _run(self):
@@ -1033,10 +1197,11 @@ class LocalButler:
                 message=str(error) if isinstance(error,(ValueError,RuntimeError,TimeoutError)) else '本机模型或资料读取失败（'+type(error).__name__+'），请重试'
                 self._update(row['id'],state='failed',stage='请求失败',error=message[:300])
             finally:
+                self._flush_delta(row['id'],allow_terminal=True,close_conn=True)
                 with self.lock:closer=self.cancel_thread
                 if closer:closer.join()
                 with self.lock,self.db() as db:
-                    self.previews.pop(row['id'],None);self.active=None;self.cancel_event=None;self.cancel_thread=None;self.last_used=time.monotonic()
+                    self.previews.pop(row['id'],None);self._clear_delta_state(row['id']);self.active=None;self.cancel_event=None;self.cancel_thread=None;self.last_used=time.monotonic()
                     self._event(db,'*','runtime',self.runtime.status())
 
     def close(self):
@@ -1047,4 +1212,5 @@ class LocalButler:
             if self.active_runner:self.active_runner.close()
         self.runtime.close()
         if self.worker.is_alive():self.worker.join(timeout=5)
+        self._flush_delta(allow_terminal=True,close_conn=True)
         self.attachments.close()

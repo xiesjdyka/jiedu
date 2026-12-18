@@ -21,6 +21,7 @@ class ButlerQuestion(BaseModel):
     scope:str='formal'
     username:str=Field(default='',max_length=80)
     thinking:bool=Field(default=False,strict=True)
+    thinking_effort:Literal['auto','off','low','medium','high']|None=None
     native_search:bool=Field(default=False,strict=True)
     output_limit:StrictInt|str='auto'
     tools_enabled:bool=Field(default=False,strict=True)
@@ -57,6 +58,11 @@ class ButlerProviderConfig(BaseModel):
     base_url:str=''
     model:str=''
     dialect:str='generic'
+    protocol:Literal['openai_chat','openai_responses','anthropic_messages','gemini_generate_content']|None=None
+    preset:str|None=None
+    effort_param:Literal['reasoning_effort']|None=None
+    vision_declared:bool|None=Field(default=None,strict=True)
+    native_search:bool|None=Field(default=None,strict=True)
     api_key:str|None=None
     context_tokens:StrictInt=8192
     max_output_tokens:StrictInt|None=None
@@ -145,19 +151,46 @@ def butler_model_select(payload:ButlerModelSelection,request:Request):
     return w._butler_call(select)
 
 
+def butler_provider_presets(request:Request):
+    from .. import web as w
+    from ..butler_protocols import provider_presets
+    w._butler(request)
+    return {'presets':provider_presets()}
+
+
+def _with_local_effort(service,result):
+    from ..butler_protocols import local_effort_capability
+    if isinstance(result,dict):
+        result=dict(result)
+        result['local']={'effort':local_effort_capability(service.runtime.config())}
+    return result
+
+
 def butler_providers(request:Request):
     from .. import web as w
-    return w._butler_call(lambda:w._butler(request).providers.status())
+    service=w._butler(request)
+    return w._butler_call(lambda:_with_local_effort(service,service.providers.status()))
 
 
 def butler_provider_save(payload:ButlerProviderConfig,request:Request):
     from .. import web as w
-    return w._butler_call(lambda:w._butler(request).providers.configure(**payload.model_dump()))
+    service=w._butler(request)
+    data=payload.model_dump()
+    fields_set=payload.model_fields_set
+    # Distinguish omitted fields from explicit null/false declarations (WO-005a).
+    for field_name in ('effort_param','preset'):
+        if field_name not in fields_set:
+            data.pop(field_name,None)
+    for field_name in ('protocol','vision_declared','native_search'):
+        if field_name not in fields_set or data.get(field_name) is None:
+            data.pop(field_name,None)
+    return w._butler_call(lambda:_with_local_effort(service,service.providers.configure(**data)))
 
 
 def butler_provider_clear(request:Request):
     from .. import web as w
-    return w._butler_call(lambda:w._butler(request).providers.clear_external())
+    service=w._butler(request)
+    return w._butler_call(lambda:_with_local_effort(service,service.providers.clear_external()))
 
 
 def butler_select_existing_external(request:Request):
@@ -166,7 +199,7 @@ def butler_select_existing_external(request:Request):
     def select():
         with service.lock,service.db() as db:
             if db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','running') LIMIT 1").fetchone():raise ValueError('请先停止或等候本轮完成，再选择模型')
-            return service.providers.select_existing_external()
+            return _with_local_effort(service,service.providers.select_existing_external())
     return w._butler_call(select)
 
 
@@ -176,7 +209,7 @@ def butler_select_hermes(request:Request):
     def select():
         with service.lock,service.db() as db:
             if db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','running') LIMIT 1").fetchone():raise ValueError('请先停止或等候本轮完成，再选择 Hermes')
-            return service.providers.select_hermes()
+            return _with_local_effort(service,service.providers.select_hermes())
     return w._butler_call(select)
 
 
@@ -191,7 +224,7 @@ def butler_hermes_scopes(payload:ButlerHermesScopes,request:Request):
         with service.lock,service.db() as db:
             if db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','running') LIMIT 1").fetchone():
                 raise ValueError('请先停止或等候本轮完成，再更改 Hermes 资料范围')
-            return service.providers.set_hermes_data_scopes(payload.data_scopes)
+            return _with_local_effort(service,service.providers.set_hermes_data_scopes(payload.data_scopes))
     return w._butler_call(save)
 
 
@@ -201,7 +234,8 @@ class ButlerNativeSearch(BaseModel):
 
 def butler_native_search(payload:ButlerNativeSearch,request:Request):
     from .. import web as w
-    return w._butler_call(lambda:w._butler(request).providers.set_native_search(payload.enabled))
+    service=w._butler(request)
+    return w._butler_call(lambda:_with_local_effort(service,service.providers.set_native_search(payload.enabled)))
 
 
 def butler_provider_probe(payload:ButlerProviderProbe,request:Request):
@@ -251,6 +285,7 @@ def butler_file_picker(request:Request,path:str='',kind:Literal['folder','model'
 class ButlerModelList(BaseModel):
     base_url:str=Field(max_length=2048)
     api_key:str|None=Field(default=None,max_length=4096)
+    protocol:Literal['openai_chat','openai_responses','anthropic_messages','gemini_generate_content']='openai_chat'
 
 
 def butler_provider_models(payload:ButlerModelList,request:Request):
@@ -425,7 +460,7 @@ def butler_attachment_remove(sid:str,attachment_id:str,request:Request):
 
 def butler_ask(sid:str,payload:ButlerQuestion,request:Request):
     from .. import web as w
-    return w._butler_call(lambda:w._butler(request).submit(sid,payload.question,payload.scope,payload.username,payload.thinking,payload.output_limit,payload.tools_enabled,attachments=payload.attachments))
+    return w._butler_call(lambda:w._butler(request).submit(sid,payload.question,payload.scope,payload.username,payload.thinking,payload.output_limit,payload.tools_enabled,attachments=payload.attachments,thinking_effort=payload.thinking_effort))
 
 
 def butler_product_help(request:Request):
@@ -467,6 +502,7 @@ def register(w):
     w.app.post('/api/butler/models/pause')(butler_model_pause)
     w.app.post('/api/butler/models/cancel')(butler_model_cancel)
     w.app.post('/api/butler/models/select')(butler_model_select)
+    w.app.get('/api/butler/provider-presets')(butler_provider_presets)
     w.app.get('/api/butler/providers')(butler_providers)
     w.app.post('/api/butler/providers')(butler_provider_save)
     w.app.post('/api/butler/providers/clear')(butler_provider_clear)
@@ -532,6 +568,7 @@ def register(w):
         ("butler_model_pause", butler_model_pause),
         ("butler_model_cancel", butler_model_cancel),
         ("butler_model_select", butler_model_select),
+        ("butler_provider_presets", butler_provider_presets),
         ("butler_providers", butler_providers),
         ("butler_provider_save", butler_provider_save),
         ("butler_provider_clear", butler_provider_clear),

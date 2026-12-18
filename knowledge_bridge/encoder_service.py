@@ -114,9 +114,53 @@ def warmup():
     return True
 
 
-def stop(directory=None):
-    try:return call(directory or root(),'stop',timeout=3)
-    except (OSError,ValueError,RuntimeError):return {'stopped':True,'already_stopped':True}
+def _wait_pid_exit(pid, expected, timeout):
+    if timeout <= 0:
+        return False
+    if os.name == 'nt':
+        if expected is None:
+            return True
+        from . import process_runtime
+        try:
+            return bool(process_runtime.wait_identity_exit(expected, timeout=timeout))
+        except (OSError, ValueError):
+            return False
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        time.sleep(0.05)
+    try:
+        os.kill(pid, 0)
+        return False
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+
+
+def stop(directory=None, *, wait_timeout=10.0):
+    target_dir = directory or root()
+    pid = descriptor(target_dir).get('pid')
+    should_wait = type(pid) is int and pid > 0 and pid != os.getpid()
+    expected = None
+    if should_wait and os.name == 'nt':
+        from . import process_runtime
+        expected = process_runtime.identity(pid)
+    try:
+        result = call(target_dir, 'stop', timeout=3)
+    except (OSError, ValueError, RuntimeError):
+        result = {'stopped': True, 'already_stopped': True}
+    if should_wait:
+        timeout = max(0.0, min(10.0, float(wait_timeout)))
+        exited = _wait_pid_exit(pid, expected, timeout)
+        if isinstance(result, dict):
+            result = {**result, 'exited': exited}
+    return result
 
 
 class Backend:
