@@ -7,12 +7,41 @@ import os
 import threading
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
-from .workspace import active_workspace
+from .workspace import active_workspace, on_workspace_switch
 
 _TASK_LOCK=threading.Lock()
 _TASKS={}
 _ACTIVE={}
+
+
+def _context_root(context) -> str:
+    return str(Path(context.root).resolve())
+
+
+def _active_key(context) -> tuple[str | None, str]:
+    return (context.workspace_id, _context_root(context))
+
+
+def has_active_tasks() -> bool:
+    with _TASK_LOCK:
+        return any(row.get('_thread') and row['_thread'].is_alive() for row in _ACTIVE.values())
+
+
+def _on_workspace_switch(_previous, _current, _generation) -> None:
+    with _TASK_LOCK:
+        for task_id, row in list(_TASKS.items()):
+            thread = row.get('_thread')
+            if not (thread and thread.is_alive()):
+                _TASKS.pop(task_id, None)
+        for key, row in list(_ACTIVE.items()):
+            thread = row.get('_thread')
+            if not (thread and thread.is_alive()):
+                _ACTIVE.pop(key, None)
+
+
+on_workspace_switch(_on_workspace_switch)
 
 
 def _write_json(path,value):
@@ -116,8 +145,9 @@ def _public_task(row):return {key:value for key,value in row.items() if not key.
 
 def active_task(context=None):
     context=context or active_workspace()
+    key=_active_key(context)
     with _TASK_LOCK:
-        row=_ACTIVE.get(context.workspace_id)
+        row=_ACTIVE.get(key)
         return _public_task(row) if row and row.get('_thread') and row['_thread'].is_alive() else None
 
 
@@ -128,6 +158,8 @@ def latest_task(context=None):
     try:row=json.loads(_task_path(context).read_text('utf-8'))
     except (OSError,ValueError):return None
     if row.get('workspace_id')!=context.workspace_id:return None
+    saved_root=row.get('workspace_root')
+    if saved_root is not None and saved_root!=_context_root(context):return None
     if row.get('status') in {'queued','running'}:
         row['status']='interrupted'
         row['result']={'status':'interrupted','message':'索引进程已退出；可重新建立索引'}
@@ -136,8 +168,13 @@ def latest_task(context=None):
 
 def task_status(task_id,context=None):
     context=context or active_workspace()
-    with _TASK_LOCK:row=_TASKS.get(task_id)
-    if row and row.get('workspace_id')==context.workspace_id:return _public_task(row)
+    expected_root=_context_root(context)
+    with _TASK_LOCK:
+        row=_TASKS.get(task_id)
+        if row and row.get('workspace_id')==context.workspace_id:
+            saved_root=row.get('workspace_root')
+            if saved_root is None or saved_root==expected_root:
+                return _public_task(row)
     persisted=latest_task(context)
     if persisted and persisted.get('task_id')==task_id:return persisted
     raise ValueError('本机资料索引任务不存在')
@@ -145,15 +182,17 @@ def task_status(task_id,context=None):
 
 def start_rebuild(context=None):
     context=context or active_workspace()
+    key=_active_key(context)
+    root_str=_context_root(context)
     with _TASK_LOCK:
-        current=_ACTIVE.get(context.workspace_id)
+        current=_ACTIVE.get(key)
         if current and current.get('_thread') and current['_thread'].is_alive():
             return _public_task(current)|{'reused':True}
         task_id=uuid.uuid4().hex
-        row={'task_id':task_id,'workspace_id':context.workspace_id,'status':'queued',
+        row={'task_id':task_id,'workspace_id':context.workspace_id,'workspace_root':root_str,'status':'queued',
              'created_at':datetime.now(timezone.utc).isoformat(),
              'embedded_chunks':0,'total_chunks':None,'result':None}
-        _TASKS[task_id]=row;_ACTIVE[context.workspace_id]=row
+        _TASKS[task_id]=row;_ACTIVE[key]=row
         _write_json(_task_path(context),_public_task(row))
         def progress(done,total):
             with _TASK_LOCK:
@@ -169,7 +208,7 @@ def start_rebuild(context=None):
                 row.update(status=result.get('status','failed'),result=result,
                            finished_at=datetime.now(timezone.utc).isoformat())
                 _write_json(_task_path(context),_public_task(row))
-                if _ACTIVE.get(context.workspace_id) is row:_ACTIVE.pop(context.workspace_id,None)
+                if _ACTIVE.get(key) is row:_ACTIVE.pop(key,None)
         thread=threading.Thread(target=run,name=f'workspace-index-{task_id[:8]}',daemon=True)
         row['_thread']=thread;thread.start()
         return _public_task(row)

@@ -271,3 +271,51 @@ class UpdateAdmission:
     def reopen(self):
         with self.lock:
             self.closed = False
+
+
+class RuntimeMutationToken:
+    """Process-wide mutual exclusion token shared by online updates and workspace hot-switch."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._holder: dict | None = None
+
+    def acquire(self, owner: str, reason: str = "") -> str | None:
+        import secrets
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError('运行期变更令牌必须提供持有者标识')
+        with self._lock:
+            if self._holder is not None:
+                return None
+            token = secrets.token_hex(16)
+            self._holder = {
+                'token': token,
+                'owner': owner.strip(),
+                'reason': str(reason or ''),
+                'acquired_at': time.time(),
+                'thread_id': threading.get_ident(),
+            }
+            return token
+
+    def release(self, token: str | None) -> bool:
+        import secrets
+        if not isinstance(token, str) or not token:
+            return False
+        with self._lock:
+            if self._holder is None or not secrets.compare_digest(self._holder['token'], token):
+                return False
+            self._holder = None
+            return True
+
+    def owns(self, token: str | None) -> bool:
+        import secrets
+        if not isinstance(token, str) or not token:
+            return False
+        with self._lock:
+            return self._holder is not None and secrets.compare_digest(self._holder['token'], token)
+
+    def holder(self) -> dict | None:
+        with self._lock:
+            if self._holder is None:
+                return None
+            return {key: value for key, value in self._holder.items() if key != 'token'}

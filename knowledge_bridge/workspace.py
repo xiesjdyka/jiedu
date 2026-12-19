@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import uuid
@@ -27,6 +28,7 @@ _runtime_workspace: WorkspaceContext | None = None
 _runtime_local_data: Path | None = None
 _runtime_generation: int = 0
 _switch_hooks: list[Callable[[WorkspaceContext | None, WorkspaceContext | None, int], None]] = []
+_logger = logging.getLogger(__name__)
 
 _workspace_override: ContextVar[WorkspaceContext | None] = ContextVar("jiedu_workspace_override", default=None)
 _local_data_override: ContextVar[Path | None] = ContextVar("jiedu_local_data_override", default=None)
@@ -290,6 +292,46 @@ def switch_runtime_workspace(
         for hook in hooks:
             hook(previous, context, generation)
     return generation
+
+
+def switch_runtime_workspace_isolated(
+    context: WorkspaceContext | None,
+    *,
+    local_data: Path | str | None = None,
+    notify: bool = True,
+) -> tuple[int, list[dict]]:
+    """Atomically replace the runtime workspace pointer and isolate each switch hook.
+
+    A failing hook is logged and recorded without preventing subsequent hooks from executing.
+    """
+    global _runtime_workspace, _runtime_local_data, _runtime_generation
+    resolved_local = Path(local_data).expanduser().resolve() if local_data is not None else None
+    with _runtime_lock:
+        previous = _runtime_workspace
+        _runtime_workspace = context
+        if local_data is not None:
+            _runtime_local_data = resolved_local
+        elif context is None:
+            _runtime_local_data = None
+        _runtime_generation += 1
+        generation = _runtime_generation
+        hooks = list(_switch_hooks)
+    errors: list[dict] = []
+    if notify:
+        for hook in hooks:
+            try:
+                hook(previous, context, generation)
+            except Exception as exc:
+                mod = getattr(hook, "__module__", "") or ""
+                qual = getattr(hook, "__qualname__", None) or getattr(hook, "__name__", repr(hook))
+                hook_name = f"{mod}.{qual}".lstrip(".")
+                _logger.exception("Workspace switch hook failed: %s", hook_name)
+                errors.append({
+                    "hook": hook_name,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                })
+    return generation, errors
 
 
 @contextmanager

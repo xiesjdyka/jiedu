@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from .workspace import WorkspaceContext, active_workspace
+from .workspace import WorkspaceContext, active_workspace, on_workspace_switch
 from .attachment_integrity import session_attachment
 from .conversation_visibility import EXCLUDED_ROLES, exclusion_aliases, exclusion_reason, _content_digest
 
@@ -30,6 +30,18 @@ EVIDENCE_EXCLUDED_ROLES = EXCLUDED_ROLES
 _STATUS_CACHE = {}
 _STATUS_LOCK = threading.Lock()
 _STATUS_TTL_SECONDS = 15.0
+
+
+def _status_cache_key(context: WorkspaceContext) -> tuple[str | None, str]:
+    return (context.workspace_id, str(Path(context.root).resolve()))
+
+
+def _on_workspace_switch(_previous, _current, _generation) -> None:
+    with _STATUS_LOCK:
+        _STATUS_CACHE.clear()
+
+
+on_workspace_switch(_on_workspace_switch)
 
 
 def is_hidden(path: Path) -> bool:
@@ -310,7 +322,7 @@ def rebuild_scope(scope: str, context: WorkspaceContext | None = None) -> dict:
             if database and records is not None:
                 database.commit()
         if records is None or fingerprint != _filesystem_fingerprint(context, files_for_scope(context, scope)):
-            with _STATUS_LOCK:_STATUS_CACHE.pop(context.workspace_id, None)
+            with _STATUS_LOCK:_STATUS_CACHE.pop(_status_cache_key(context), None)
             # Report the last published counts, never those of the discarded scan.
             prior = scope_status(context)[scope]
             if not isinstance(prior,dict) or prior.get('workspace_id') != context.workspace_id:
@@ -339,7 +351,7 @@ def rebuild_scope(scope: str, context: WorkspaceContext | None = None) -> dict:
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     temporary.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, target)
-    with _STATUS_LOCK:_STATUS_CACHE.pop(context.workspace_id, None)
+    with _STATUS_LOCK:_STATUS_CACHE.pop(_status_cache_key(context), None)
     return result | {'stable_snapshot': True}
 
 
@@ -390,7 +402,7 @@ def publish_evidence_manifest(context: WorkspaceContext, file_state: dict) -> di
     target=context.index_root('evidence')/'manifest.json';target.parent.mkdir(parents=True,exist_ok=True)
     temporary=target.with_name(f'.{target.name}.{uuid.uuid4().hex}.tmp')
     temporary.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n','utf-8');os.replace(temporary,target)
-    with _STATUS_LOCK:_STATUS_CACHE.pop(context.workspace_id,None)
+    with _STATUS_LOCK:_STATUS_CACHE.pop(_status_cache_key(context),None)
     return result
 
 
@@ -431,9 +443,9 @@ def _filesystem_fingerprint(context: WorkspaceContext, files: list[Path]) -> str
 
 def scope_health(context: WorkspaceContext | None = None, *, max_age_seconds: float = _STATUS_TTL_SECONDS) -> dict:
     """Lightweight manifest freshness with a short cache for status polling."""
-    context=context or active_workspace();now=time.monotonic()
+    context=context or active_workspace();now=time.monotonic();cache_key=_status_cache_key(context)
     with _STATUS_LOCK:
-        cached=_STATUS_CACHE.get(context.workspace_id)
+        cached=_STATUS_CACHE.get(cache_key)
         if cached and 0 <= now-cached['at'] < float(max_age_seconds):
             return cached['value']
     manifests=scope_status(context);result={}
@@ -446,7 +458,7 @@ def scope_health(context: WorkspaceContext | None = None, *, max_age_seconds: fl
         result[scope]={"actual_files":len(files),"manifest_files":recorded.get('file_count',0),
                        "manifest_rebuilt_at":recorded.get('rebuilt_at'),"manifest_fresh":fresh,
                        "filesystem_fingerprint":fingerprint,"manifest_fingerprint":recorded.get('filesystem_fingerprint')}
-    with _STATUS_LOCK:_STATUS_CACHE[context.workspace_id]={'at':now,'value':result}
+    with _STATUS_LOCK:_STATUS_CACHE[cache_key]={'at':now,'value':result}
     return result
 
 

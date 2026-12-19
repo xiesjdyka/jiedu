@@ -8,7 +8,7 @@ from pathlib import Path
 from ._lazy_paths import lazy_paths
 from . import session_manager as _session_manager
 from .core import ROOT
-from .workspace import PROGRAM_ROOT, active_workspace
+from .workspace import PROGRAM_ROOT, active_workspace, on_workspace_switch
 from .session_manager import session_start,session_append,session_status,list_sessions,update_session_metadata,_archive_path
 from .conversation_visibility import hermes_exclusions, message_structure_reason
 
@@ -77,6 +77,15 @@ _lock=threading.RLock()
 _worker_thread=None
 _worker_error=None
 _logger=logging.getLogger(__name__)
+
+
+def _on_workspace_switch(_previous, _current, _generation) -> None:
+    global _worker_error
+    with _lock:
+        _worker_error=None
+
+
+on_workspace_switch(_on_workspace_switch)
 def _now():return datetime.now(timezone.utc).isoformat()
 def _iso(value):return datetime.fromtimestamp(float(value),timezone.utc).isoformat()
 def _load():

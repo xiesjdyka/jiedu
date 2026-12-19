@@ -9,6 +9,7 @@ from .organization_review import _fingerprint,load_receipt,_complete
 from .conversation_visibility import read_json,visibility_operation,source_exclusion_reason,knowledge_message
 from .search_scopes import files_for_scope
 from .passage_search import file_version
+from .workspace import on_workspace_switch
 
 def now():return datetime.now(timezone.utc).isoformat()
 
@@ -24,6 +25,15 @@ _TAIL_TS_CACHE:dict[str,tuple[int,int,str|None]]={}
 _SHORT_SHELL_CACHE:dict[str,tuple[int,int,bool]]={}
 _STATUS_CACHE:dict[str,tuple[tuple,float,dict]]={}
 _PAGES_CACHE:dict[str,tuple[tuple,list[dict]]]={}
+
+
+def _on_workspace_switch(_previous, _current, _generation) -> None:
+    with _WIKI_CACHE_LOCK:
+        _STATUS_CACHE.clear()
+        _PAGES_CACHE.clear()
+
+
+on_workspace_switch(_on_workspace_switch)
 
 def _stat_sig(path:Path):
     try:st=path.stat();return (st.st_mtime_ns,st.st_size)

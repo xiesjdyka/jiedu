@@ -10,7 +10,7 @@ import yaml
 from ._lazy_paths import lazy_paths
 from . import core as _core
 from .core import ROOT
-from .workspace import local_path
+from .workspace import local_path, on_workspace_switch
 from .package_layout import python_executable, component, package_root, connected_workspace
 from .redaction import redact_text
 
@@ -25,6 +25,14 @@ _p, __getattr__, __dir__ = _paths.get, _paths.module_getattr, _paths.module_dir
 NAME = "knowledge_bridge"
 _EPHEMERAL_PENDING: dict[str, dict] = {}
 _EPHEMERAL_LOCK = threading.RLock()
+
+
+def _on_workspace_switch(_previous, _current, _generation) -> None:
+    with _EPHEMERAL_LOCK:
+        _EPHEMERAL_PENDING.clear()
+
+
+on_workspace_switch(_on_workspace_switch)
 
 def _now(): return datetime.now(timezone.utc).isoformat()
 def _sha(raw: bytes): return hashlib.sha256(raw).hexdigest()

@@ -8,7 +8,7 @@ from pathlib import Path
 import lancedb
 
 from .index_gate import IndexBusyError,IndexWriteGate
-from .workspace import active_workspace
+from .workspace import active_workspace, on_workspace_switch
 
 CHUNK_CONFIG='evidence-message-char-v2:1400:180:adjacent-500-700'
 EMBEDDING_PRECISION=os.environ.get('KNOWLEDGE_BRIDGE_MODEL_PRECISION','fp32').strip().lower()
@@ -22,6 +22,17 @@ def _sha(value:bytes|str)->str:
 EMBEDDING_CONFIG_HASH=_sha('BAAI/bge-m3|'+CHUNK_CONFIG+'|precision='+EMBEDDING_PRECISION)
 _TASK_LOCK=threading.Lock();_TASKS={}
 _SYNC_THREAD_LOCK=threading.Lock();_SYNC_THREAD=None
+
+
+def _on_workspace_switch(_previous, _current, _generation) -> None:
+    with _TASK_LOCK:
+        for task_id, row in list(_TASKS.items()):
+            thread = row.get('_thread')
+            if not (thread and thread.is_alive()):
+                _TASKS.pop(task_id, None)
+
+
+on_workspace_switch(_on_workspace_switch)
 
 def _paths(context):
     root=context.index_root('evidence')
@@ -220,7 +231,6 @@ def start_rebuild(context=None,*,max_chunks=5000,allow_large=False):
     context=context or active_workspace();task_id=uuid.uuid4().hex;cancel=threading.Event()
     task={'task_id':task_id,'status':'queued','created_at':datetime.now(timezone.utc).isoformat(),
           'embedded_chunks':0,'total_chunks':None,'cancel_requested':False,'result':None,'_cancel':cancel}
-    with _TASK_LOCK:_TASKS[task_id]=task
     def update(done,total):
         with _TASK_LOCK:task.update(status='running',embedded_chunks=done,total_chunks=total)
     def run():
@@ -232,7 +242,11 @@ def start_rebuild(context=None,*,max_chunks=5000,allow_large=False):
             task['result']=result;task['status']=result.get('status','failed');task['finished_at']=datetime.now(timezone.utc).isoformat()
             task['embedded_chunks']=result.get('embedded_chunks',task['embedded_chunks'])
             task['total_chunks']=result.get('total_chunks',task['total_chunks'])
-    thread=threading.Thread(target=run,name=f'evidence-index-{task_id[:8]}',daemon=True);task['_thread']=thread;thread.start()
+    with _TASK_LOCK:
+        _TASKS[task_id]=task
+        thread=threading.Thread(target=run,name=f'evidence-index-{task_id[:8]}',daemon=True)
+        task['_thread']=thread
+        thread.start()
     return task_status(task_id)
 
 def cancel_rebuild(task_id):

@@ -109,7 +109,7 @@ class LocalButler:
     def __init__(self,context,*,runtime=None,retriever=None,providers=None,permissions=None,tool_registry=None,start_worker=True):
         self.context=context;self.root=context.state/'local-butler';self.root.mkdir(parents=True,exist_ok=True)
         from .butler_attachments import AttachmentStore
-        self.attachments=AttachmentStore(context)
+        self.attachments=AttachmentStore(context,requeue_pending=start_worker)
         self.db_path=self.root/'conversations.sqlite';self.runtime=runtime or LocalButlerRuntime(context)
         self.providers=providers or ButlerProviders(context);self.active_transport=None;self.active_provider='local';self.active_runner=None
         self.permissions=permissions;self.tool_registry=tool_registry
@@ -141,7 +141,84 @@ class LocalButler:
             db.execute("UPDATE jobs SET state='interrupted',stage='服务重启，上一请求已中断',updated=? WHERE state IN ('queued','running')",(now(),))
             self._prune_stream_events(db,force=True)
         self.worker=threading.Thread(target=self._run,daemon=True,name='local-butler')
-        if start_worker:self.worker.start()
+        self._background_started=False
+        self._attachments_requeued=bool(start_worker)
+        if start_worker:self.start_background()
+
+    def start_background(self):
+        """Idempotently start the inference worker and pending attachment extractions."""
+        with self.lock:
+            if self.stop.is_set():
+                return False
+            started_now=False
+            if not self._background_started:
+                self._background_started=True
+                if not self.worker.is_alive():
+                    self.worker.start()
+                started_now=True
+            if not self._attachments_requeued:
+                self._attachments_requeued=True
+                self.attachments._requeue_pending_documents()
+            return started_now
+
+    def active_jobs_summary(self):
+        """Return structured summary of queued/running jobs, or None when idle."""
+        with self.lock,self.db() as db:
+            rows=db.execute(
+                "SELECT id,session,state,stage,kind,created,updated FROM jobs "
+                "WHERE state IN ('queued','running') "
+                "ORDER BY CASE state WHEN 'running' THEN 0 ELSE 1 END, created ASC"
+            ).fetchall()
+            active_id=self.active
+        if not rows and not active_id:
+            return None
+        items=[dict(r) for r in rows]
+        job_ids=[r['id'] for r in items]
+        if active_id and active_id not in job_ids:
+            job_ids.insert(0,active_id)
+        primary=next((r for r in items if r['id']==active_id),None)
+        if primary is None and not active_id and items:
+            primary=items[0]
+        return {
+            'active_count':len(job_ids),
+            'running_job_id':active_id if active_id else (primary['id'] if primary else None),
+            'session_id':primary['session'] if primary else None,
+            'state':primary['state'] if primary else 'running',
+            'stage':primary['stage'] if primary else '',
+            'kind':primary['kind'] if primary else 'answer',
+            'job_ids':job_ids,
+        }
+
+    def cancel_all_active(self,*,wait_timeout:float=10.0):
+        """Cancel all queued/running jobs under self.lock (queued first) and wait for settle."""
+        canceled=[]
+        with self.lock:
+            with self.db() as db:
+                job_ids=[
+                    row[0] for row in db.execute(
+                        "SELECT id FROM jobs WHERE state IN ('queued','running') "
+                        "ORDER BY CASE state WHEN 'queued' THEN 0 ELSE 1 END, created ASC"
+                    ).fetchall()
+                ]
+            if self.active and self.active not in job_ids:
+                job_ids.append(self.active)
+            for jid in job_ids:
+                try:
+                    res=self.cancel(jid)
+                    if res.get('state')=='canceled':
+                        canceled.append(jid)
+                except ValueError:
+                    pass
+        deadline=time.monotonic()+max(0.0,float(wait_timeout))
+        while time.monotonic()<deadline:
+            with self.lock:
+                in_flight=self.active
+                closer=self.cancel_thread
+            if in_flight is None and (closer is None or not closer.is_alive()):
+                break
+            time.sleep(0.02)
+        remaining=self.active_jobs_summary()
+        return {'canceled_ids':canceled,'idle':remaining is None,'remaining':remaining}
 
     @contextmanager
     def db(self):
@@ -1355,7 +1432,10 @@ class LocalButler:
             if self.cancel_event:self.cancel_event.set()
             if self.active_transport:self.active_transport.close()
             if self.active_runner:self.active_runner.close()
+            closer=self.cancel_thread
+            self.changed.notify_all()
         self.runtime.close()
         if self.worker.is_alive():self.worker.join(timeout=5)
+        if closer and closer.is_alive():closer.join(timeout=2)
         self._flush_delta(allow_terminal=True,close_conn=True)
         self.attachments.close()

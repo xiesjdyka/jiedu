@@ -41,11 +41,14 @@ def public_url(url, *, test_only=False):
 
 class OnlineUpdate:
     def __init__(self, program, state, *, client=None, busy=None, quiesce=None,
-                 resume=None, handoff=None, idle_interval=1.0, check_interval=43200):
+                 resume=None, handoff=None, idle_interval=1.0, check_interval=43200,
+                 mutation_token=None):
         self.program = Path(program).resolve()
         self.root = Path(state).resolve() / 'software-update'
         self.client = client
         self.busy, self.quiesce, self.resume, self.handoff = busy, quiesce, resume, handoff
+        self.mutation_token = mutation_token
+        self._handoff_mutation_lease = None
         self.idle_interval = idle_interval
         self.lock = threading.RLock()
         self.state_lock = threading.RLock()
@@ -118,12 +121,46 @@ class OnlineUpdate:
             result['manual_recovery'] = True
         return result
 
+    def _finish_handoff_lease(self, outcome: dict | None, *, helper_token: str | None = None, allow_resume: bool = True) -> None:
+        """Safely resume (when failed/rolled_back) and release any held handoff mutation lease."""
+        state = (outcome or {}).get('state')
+        need_resume = bool(allow_resume and state in {'failed', 'rolled_back'} and self.resume and helper_token)
+        lease = None
+        should_call_resume = False
+        with self.state_lock:
+            existing = self._handoff_mutation_lease
+            if existing is not None:
+                self._handoff_mutation_lease = None
+                if self.mutation_token is not None and self.mutation_token.owns(existing):
+                    lease = existing
+            if need_resume and self._resumed_helper != helper_token:
+                if self.mutation_token is None:
+                    should_call_resume = True
+                elif lease is not None:
+                    should_call_resume = True
+                else:
+                    temp = self.mutation_token.acquire('online_update', 'helper_failed_resume')
+                    if temp is not None:
+                        lease = temp
+                        should_call_resume = True
+        try:
+            if should_call_resume:
+                res = self.resume()
+                if res is not False:
+                    with self.state_lock:
+                        self._resumed_helper = helper_token
+        finally:
+            if lease is not None and self.mutation_token is not None:
+                self.mutation_token.release(lease)
+
     def _clear_finished_for_check(self):
         if self.worker and self.worker.is_alive():
             return
+        helper = self._read('helper.json')
         outcome = self._helper_outcome()
         if outcome.get('state') in {'waiting_exit','applying','installed','finalizing','recovery_required'}:
             return
+        self._finish_handoff_lease(outcome, helper_token=helper.get('token') or outcome.get('token'))
         if outcome:
             self._save('last-outcome.json', outcome)
             self._save('helper.json', {})
@@ -154,9 +191,12 @@ class OnlineUpdate:
         outcome = self._helper_outcome()
         if outcome and (not self.worker or not self.worker.is_alive() or job.get('token') == outcome.get('token')):
             result.update(outcome)
-            if outcome.get('state') in {'failed', 'rolled_back'} and self.resume and self._resumed_helper != helper['token']:
-                self.resume()
-                self._resumed_helper = helper['token']
+            if outcome.get('state') in {'failed', 'rolled_back', 'complete'}:
+                self._finish_handoff_lease(
+                    outcome,
+                    helper_token=helper.get('token') or outcome.get('token'),
+                    allow_resume=outcome.get('state') in {'failed', 'rolled_back'},
+                )
         return {**result, 'version': current,
                 'remind_at': self._read('reminder.json').get('remind_at'),
                 'running': bool((self.worker and self.worker.is_alive()) or outcome.get('state') in {'waiting_exit','applying','installed','finalizing'})}
@@ -434,6 +474,8 @@ class OnlineUpdate:
             self.operation_lock = operation
             self.recovery_requested = recovery
             if not recovery:
+                helper = self._read('helper.json')
+                self._finish_handoff_lease(outcome, helper_token=helper.get('token') or outcome.get('token'))
                 self._save('helper.json', {})
             self.cancel_event.clear()
             self._save('workflow.json', dict(job_id=uuid.uuid4().hex, state='queued', phase='queued', message='正在准备更新…'))
@@ -446,6 +488,7 @@ class OnlineUpdate:
         from .update_quiesce import MAINTENANCE_SECONDS, begin_maintenance, end_maintenance
         gate_started = False
         maintenance_token = None
+        mutation_lease = None
         request = None
         handed_off = False
         try:
@@ -470,6 +513,21 @@ class OnlineUpdate:
                     self._inspect(artifact, record)
                     from .full_installer_update import prepare_handoff
                     request = prepare_handoff(self.program, self.root, record, artifact)
+                if self.mutation_token is not None:
+                    with self.state_lock:
+                        existing = self._handoff_mutation_lease
+                        if existing is not None and self.mutation_token.owns(existing):
+                            mutation_lease = existing
+                            self._handoff_mutation_lease = None
+                        else:
+                            self._handoff_mutation_lease = None
+                    if mutation_lease is None:
+                        mutation_lease = self.mutation_token.acquire('online_update', 'software_update')
+                    if mutation_lease is None:
+                        holder = self.mutation_token.holder() or {}
+                        if holder.get('owner') == 'workspace_switch':
+                            raise RuntimeError('当前正在切换知识库，请等待切换完成后再继续更新。')
+                        raise RuntimeError('另一运行期变更正在进行，请等待完成后再继续更新。')
                 maintenance_token = self._read('helper.json')['token'] if self.recovery_requested else request['token']
                 begin_maintenance(self.program, maintenance_token)
                 deadline = time.monotonic() + MAINTENANCE_SECONDS - 5
@@ -496,6 +554,8 @@ class OnlineUpdate:
                     from .full_installer_update import start_recovery
                     start_recovery(self.program, self.root)
                     handed_off = True
+                    with self.state_lock:
+                        self._handoff_mutation_lease = mutation_lease
                     self._phase('restarting', '正在恢复上一个版本并重启，失败材料将保留。')
                     return
                 record = self._record()
@@ -505,6 +565,8 @@ class OnlineUpdate:
                     return
                 (self.handoff or self._default_handoff)(request)
                 handed_off = True
+                with self.state_lock:
+                    self._handoff_mutation_lease = mutation_lease
                 self._phase('restarting', '正在安全退出并安装更新，完成后自动重启。')
         except Timeout:
             self._phase('failed', '另一更新任务正在运行，请等待其完成。')
@@ -521,7 +583,10 @@ class OnlineUpdate:
                 if request_path.parent == self.root and request_path.name == 'handoff-' + request['token'] + '.json':
                     request_path.unlink(missing_ok=True)
             if gate_started and not handed_off and self.resume:
-                self.resume()
+                if self.mutation_token is None or (mutation_lease is not None and self.mutation_token.owns(mutation_lease)):
+                    self.resume()
+            if mutation_lease is not None and self.mutation_token is not None and not handed_off:
+                self.mutation_token.release(mutation_lease)
             if self.operation_lock:
                 self.operation_lock.release(force=True)
                 self.operation_lock = None
@@ -589,6 +654,11 @@ class OnlineUpdate:
         self.check_wake.set()
         if self.check_worker and self.check_worker is not threading.current_thread():
             self.check_worker.join(timeout=1)
+        lease_to_release = None
         with self.state_lock:
             if self._read('workflow.json').get('state') not in {'handoff_ready', 'restarting'}:
                 self.cancel_event.set()
+                lease_to_release = self._handoff_mutation_lease
+                self._handoff_mutation_lease = None
+        if lease_to_release is not None and self.mutation_token is not None:
+            self.mutation_token.release(lease_to_release)

@@ -5,8 +5,17 @@ from .client_access import resolve_document_target
 from .knowledge_objects import KnowledgeObjectService
 from .object_reader import ObjectReader
 from .passage_search import metadata
+from .workspace import on_workspace_switch
 
 _services={};_lock=threading.Lock()
+
+
+def _on_workspace_switch(_previous, _current, _generation) -> None:
+    with _lock:
+        _services.clear()
+
+
+on_workspace_switch(_on_workspace_switch)
 def generated_header(context,relative,head):
     """Recognize only import headers backed by the object's saved provenance.
 

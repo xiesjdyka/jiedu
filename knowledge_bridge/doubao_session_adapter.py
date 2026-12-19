@@ -24,7 +24,7 @@ from .doubao_indexeddb_source import (
     MAX_ATTACHMENT_BYTES,
 )
 from .source_connections import SourceConnections
-from .workspace import WorkspaceContext, require_active_workspace
+from .workspace import WorkspaceContext, on_workspace_switch, require_active_workspace
 
 
 PARSER_VERSION = "doubao-trajectory-v1"
@@ -855,14 +855,29 @@ class DoubaoSessionAdapter:
 
 
 _DEFAULT: DoubaoSessionAdapter | None = None
+_DEFAULT_LOCK = threading.RLock()
 
 
 def _adapter() -> DoubaoSessionAdapter:
     global _DEFAULT
     context = require_active_workspace()
-    if _DEFAULT is None or _DEFAULT.context.workspace_id != context.workspace_id:
-        _DEFAULT = DoubaoSessionAdapter(context)
-    return _DEFAULT
+    expected = (context.workspace_id, str(Path(context.root).resolve()))
+    with _DEFAULT_LOCK:
+        if (
+            _DEFAULT is None
+            or (_DEFAULT.context.workspace_id, str(Path(_DEFAULT.context.root).resolve())) != expected
+        ):
+            _DEFAULT = DoubaoSessionAdapter(context)
+        return _DEFAULT
+
+
+def _on_workspace_switch(_previous, _current, _generation) -> None:
+    global _DEFAULT
+    with _DEFAULT_LOCK:
+        _DEFAULT = None
+
+
+on_workspace_switch(_on_workspace_switch)
 
 
 def status() -> dict:

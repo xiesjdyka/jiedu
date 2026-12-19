@@ -35,7 +35,7 @@ from .core import ROOT, overview, state, search, search_detailed, message_contex
 _paths = lazy_paths(globals(), {"MAP_PATH": lambda _g: _core.MAP_PATH})
 __getattr__, __dir__ = _paths.module_getattr, _paths.module_dir
 
-from .workspace import active_workspace, local_path, workspace_runtime_status
+from .workspace import active_workspace, local_path, workspace_override, workspace_runtime_status
 
 from .storage import StorageUnavailableError
 
@@ -437,6 +437,163 @@ _WIKI_SNAPSHOT = _WikiAsyncSnapshot(fresh_ttl=12.0, stale_ttl=60.0)
 def _invalidate_status_caches():
     _STATUS_CACHE.invalidate()
 
+_WORKSPACE_STATE_ATTRS = (
+    "protection_control",
+    "knowledge_objects",
+    "knowledge_object_jobs",
+    "client_registry",
+    "client_permissions",
+    "client_pairings",
+    "selected_folders",
+    "butler_network",
+    "local_butler",
+    "butler_models",
+)
+
+
+def _build_workspace_state(context, *, test_mode: bool = False, start_workers: bool = True) -> dict:
+    """Build an isolated workspace service bundle without mutating app.state.
+
+    When ``start_workers=False`` (PREPARE phase), no background threads are started
+    and ``recover_index_writer()`` is NOT invoked so target write-lock state stays untouched.
+    """
+    if context is None or not context.initialized:
+        raise ValueError("尚未选择或初始化工作区")
+    bundle: dict[str, object] = {"context": context, "activated": False}
+    try:
+        with workspace_override(context):
+            from .protection_control import ProtectionLifecycleManager
+            manager = ProtectionLifecycleManager(
+                context,
+                settings_path=local_path("protection-control.json"),
+                default_auto_lock_seconds=int(os.environ.get("KNOWLEDGE_BRIDGE_PROTECTION_AUTO_LOCK_SECONDS", "0")),
+                owner_session_seconds=int(os.environ.get("KNOWLEDGE_BRIDGE_OWNER_SESSION_SECONDS", "3" if test_mode else "600")),
+                minimum_auto_lock_seconds=1 if test_mode else 60,
+                failure_delay_base=.02 if test_mode else .35,
+                device_mode=True,
+            )
+            bundle["protection_control"] = manager
+            knowledge_objects = KnowledgeObjectService(context, manager.provider)
+            manager.on_session_end = knowledge_objects._previews.clear
+            bundle["knowledge_objects"] = knowledge_objects
+            knowledge_object_jobs = KnowledgeObjectJobManager(knowledge_objects)
+            bundle["knowledge_object_jobs"] = knowledge_object_jobs
+            from .client_access import ClientIdentityRegistry, ClientPermissionService
+            client_registry = ClientIdentityRegistry(context)
+            client_permissions = ClientPermissionService(client_registry)
+            bundle["client_registry"] = client_registry
+            bundle["client_permissions"] = client_permissions
+            from .client_pairing import PairingTransactionManager
+            client_pairings = PairingTransactionManager(client_registry, client_permissions)
+            bundle["client_pairings"] = client_pairings
+            from .local_butler import LocalButler
+            from .butler_tools import ProductTools
+            from .bounded_files import SelectedFolders
+            from .butler_network import WebSettings
+            selected_folders = SelectedFolders(context, client_permissions)
+            butler_network = WebSettings(context)
+            bundle["selected_folders"] = selected_folders
+            bundle["butler_network"] = butler_network
+            product_tools = ProductTools(
+                context,
+                objects=knowledge_objects,
+                object_jobs=knowledge_object_jobs,
+                folders=selected_folders,
+                network=butler_network,
+            )
+            butler = LocalButler(
+                context,
+                permissions=client_permissions,
+                tool_registry=product_tools,
+                start_worker=False,
+            )
+            bundle["local_butler"] = butler
+            from .butler_model_manager import ModelManager
+            butler_models = ModelManager(context, butler.runtime)
+            bundle["butler_models"] = butler_models
+            # Explicitly capture this bundle's butler instance; never bounce through app.state.
+            butler_models.on_change.append(butler._provider_changed)
+            product_tools.snapshot = butler.snapshot
+            selected_folders.on_change.append(lambda key, b=butler: b._permissions_changed('*'))
+            butler_network.on_change.append(butler._provider_changed)
+            product_tools.add(
+                'runtime_status',
+                '读取查询时的真实运行状态',
+                'state',
+                {},
+                lambda args, check, b=butler: b.snapshot(),
+                'formal',
+            )
+        if start_workers:
+            _activate_workspace_state(bundle, test_mode=test_mode)
+    except BaseException:
+        _retire_workspace_state(bundle)
+        raise
+    return bundle
+
+
+def _apply_workspace_state(app, bundle: dict | None) -> None:
+    """Atomically assign workspace-bound services onto app.state."""
+    for key in _WORKSPACE_STATE_ATTRS:
+        setattr(app.state, key, bundle.get(key) if isinstance(bundle, dict) else None)
+
+
+def _activate_workspace_state(bundle: dict | None, *, test_mode: bool = False) -> dict | None:
+    """Start workspace-scoped recovery and background workers after state is committed."""
+    if not isinstance(bundle, dict) or bundle.get("activated"):
+        return bundle
+    context = bundle.get("context")
+    cm = workspace_override(context) if context is not None else None
+    if cm is not None:
+        cm.__enter__()
+    try:
+        from .core import recover_index_writer
+        recover_index_writer()
+        manager = bundle.get("protection_control")
+        if manager is not None:
+            manager.start_auto_lock_worker(.1 if test_mode else 30.0)
+        butler = bundle.get("local_butler")
+        if butler is not None:
+            butler.start_background()
+        bundle["activated"] = True
+    finally:
+        if cm is not None:
+            cm.__exit__(None, None, None)
+    return bundle
+
+
+def _capture_workspace_state(app) -> dict:
+    """Snapshot currently attached workspace services from app.state."""
+    captured: dict[str, object] = {"context": active_workspace()}
+    for key in _WORKSPACE_STATE_ATTRS:
+        captured[key] = getattr(app.state, key, None)
+    return captured
+
+
+def _retire_workspace_state(bundle: dict | None) -> list[str]:
+    """Close model downloads, local butler, and protection lifecycle for a retired workspace."""
+    if not isinstance(bundle, dict):
+        return []
+    errors: list[str] = []
+    for key in ("butler_models", "local_butler", "protection_control"):
+        service = bundle.get(key)
+        if service is None:
+            continue
+        try:
+            service.close()
+        except Exception as exc:
+            errors.append(f"{key}: {type(exc).__name__}: {exc}")
+    knowledge_objects = bundle.get("knowledge_objects")
+    previews = getattr(knowledge_objects, "_previews", None) if knowledge_objects is not None else None
+    if previews is not None and hasattr(previews, "clear"):
+        try:
+            previews.clear()
+        except Exception as exc:
+            errors.append(f"knowledge_objects._previews: {type(exc).__name__}: {exc}")
+    bundle["activated"] = False
+    return errors
+
+
 @asynccontextmanager
 async def lifespan(app):
     global _online_updater
@@ -448,44 +605,10 @@ async def lifespan(app):
     app.state.update_coordinator=WebUpdateCoordinator(app,active_workspace(),
         lambda:_stop_workspace_workers(app),lambda:_start_workspace_workers(app))
     if active_workspace().initialized:
-        from .core import recover_index_writer
-        recover_index_writer()
-        from .protection_control import ProtectionLifecycleManager
-        test_mode=os.environ.get("KNOWLEDGE_BRIDGE_PROTECTION_TEST_MODE")=="1"
-        manager=ProtectionLifecycleManager(
-            active_workspace(),settings_path=local_path("protection-control.json"),
-            default_auto_lock_seconds=int(os.environ.get("KNOWLEDGE_BRIDGE_PROTECTION_AUTO_LOCK_SECONDS","0")),
-            owner_session_seconds=int(os.environ.get("KNOWLEDGE_BRIDGE_OWNER_SESSION_SECONDS","3" if test_mode else "600")),
-            minimum_auto_lock_seconds=1 if test_mode else 60,
-            failure_delay_base=.02 if test_mode else .35,
-            device_mode=True,
-        )
-        manager.start_auto_lock_worker(.1 if test_mode else 30.0)
-        app.state.protection_control=manager
-        app.state.knowledge_objects=KnowledgeObjectService(active_workspace(),manager.provider)
-        manager.on_session_end=app.state.knowledge_objects._previews.clear
-        app.state.knowledge_object_jobs=KnowledgeObjectJobManager(app.state.knowledge_objects)
-        from .client_access import ClientIdentityRegistry,ClientPermissionService
-        app.state.client_registry=ClientIdentityRegistry(active_workspace())
-        app.state.client_permissions=ClientPermissionService(app.state.client_registry)
-        from .client_pairing import PairingTransactionManager
-        app.state.client_pairings=PairingTransactionManager(
-            app.state.client_registry,app.state.client_permissions)
-        from .local_butler import LocalButler
-        from .butler_tools import ProductTools
-        from .bounded_files import SelectedFolders
-        from .butler_network import WebSettings
-        app.state.selected_folders=SelectedFolders(active_workspace(),app.state.client_permissions)
-        app.state.butler_network=WebSettings(active_workspace())
-        product_tools=ProductTools(active_workspace(),objects=app.state.knowledge_objects,object_jobs=app.state.knowledge_object_jobs,folders=app.state.selected_folders,network=app.state.butler_network)
-        app.state.local_butler=LocalButler(active_workspace(),permissions=app.state.client_permissions,tool_registry=product_tools)
-        from .butler_model_manager import ModelManager
-        app.state.butler_models=ModelManager(active_workspace(),app.state.local_butler.runtime)
-        app.state.butler_models.on_change.append(app.state.local_butler._provider_changed)
-        product_tools.snapshot=app.state.local_butler.snapshot
-        app.state.selected_folders.on_change.append(lambda key:app.state.local_butler._permissions_changed('*'))
-        app.state.butler_network.on_change.append(app.state.local_butler._provider_changed)
-        product_tools.add('runtime_status','读取查询时的真实运行状态','state',{},lambda args,check:app.state.local_butler.snapshot(),'formal')
+        ws = active_workspace()
+        bundle = _build_workspace_state(ws, test_mode=app.state.update_test_mode, start_workers=False)
+        _apply_workspace_state(app, bundle)
+        _activate_workspace_state(bundle, test_mode=app.state.update_test_mode)
         _start_workspace_workers(app)
         if not app.state.update_test_mode:
             ws_snap = active_workspace()
@@ -510,13 +633,9 @@ async def lifespan(app):
     _STATUS_CACHE.close()
     _WIKI_SNAPSHOT.close()
     if _online_updater:_online_updater.close()
-    butler=getattr(app.state,'local_butler',None)
-    if getattr(app.state,'butler_models',None):app.state.butler_models.close()
-    if butler:butler.close()
-    manager=getattr(app.state,"protection_control",None)
-    if manager:manager.close()
+    _retire_workspace_state(_capture_workspace_state(app))
     _adapter_stop.set();_codex_adapter_stop.set();_doubao_adapter_stop.set();_dsh_adapter_stop.set();_claude_adapter_stop.set();_cursor_adapter_stop.set();_four_adapter_stop.set();_governance_stop.set();_evidence_stop.set()
-    for worker in workers:worker.join(timeout=3)
+    for worker in list(getattr(app.state,'update_workers',workers)):worker.join(timeout=3)
 
 app=FastAPI(title="界渡",docs_url="/api/docs",lifespan=lifespan)
 
@@ -630,7 +749,8 @@ def _update_service():
         from .workspace import PROGRAM_ROOT,LOCAL_DATA_ROOT
         coordinator=app.state.update_coordinator
         _online_updater=OnlineUpdate(PROGRAM_ROOT,LOCAL_DATA_ROOT,busy=coordinator.busy,
-            quiesce=coordinator.quiesce,resume=coordinator.resume)
+            quiesce=coordinator.quiesce,resume=coordinator.resume,
+            mutation_token=getattr(coordinator,'mutation_token',None))
     return _online_updater
 
 def _updates(request):
