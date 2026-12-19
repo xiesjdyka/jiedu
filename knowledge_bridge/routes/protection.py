@@ -43,18 +43,18 @@ class ProtectionAutoLockRequest(BaseModel):
     seconds:int
 
 
-def api_protection_status(request:Request):
+def api_protection_status(request:Request, verify_manifests: bool = False):
     from .. import web as w
     manager=w._protection_manager(request)
     owner_token=request.cookies.get(w.OWNER_COOKIE)
     if not manager.storage_enabled:
         credentials=manager.open_browser(owner_token)
-        status=manager.status(credentials.session_token)
+        status=manager.status(credentials.session_token, verify_manifests=verify_manifests)
         response=JSONResponse({**status,"csrf_token":credentials.csrf_token})
         w._cookie(response,w.OWNER_COOKIE,credentials.session_token)
         response.delete_cookie(w.CHALLENGE_COOKIE,path="/api")
         return response
-    status=manager.status(owner_token)
+    status=manager.status(owner_token, verify_manifests=verify_manifests)
     csrf=manager.browser_session(owner_token).csrf_token if status["browser_session_active"] else None
     response=JSONResponse({**status,"csrf_token":csrf})
     if csrf:

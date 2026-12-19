@@ -919,15 +919,24 @@ class ClaudeSourceAdapter:
 
 
 def run(interval=10.0, stop_event=None):
+    from .source_adapters import collector_backoff_delay, collector_generation, collector_wait
     stop = stop_event or _stop
+    idle_streak = 0
     while not stop.is_set():
+        gen = collector_generation("claude")
+        backoff = False
+        adapter = None
         try:
             adapter = ClaudeSourceAdapter()
-            if adapter._load()["policy"] != "paused":
-                adapter.sync()
+            if adapter._load()["policy"] == "paused":
+                backoff = True
+            else:
+                result = adapter.sync()
+                if isinstance(result, dict) and (result.get("source_missing") or not result.get("source_detected")):
+                    backoff = True
         except Exception as exc:
             try:
-                if adapter._load()["policy"] != "paused":
+                if adapter is not None and adapter._load()["policy"] != "paused":
                     with adapter.lock:
                         state = adapter._load()
                         state["last_error"] = "Claude 采集检查未完成：" + type(exc).__name__
@@ -936,4 +945,11 @@ def run(interval=10.0, stop_event=None):
                         write_object(adapter.state_path, state, backup=True)
             except Exception:
                 pass
-        stop.wait(interval)
+        if backoff:
+            idle_streak += 1
+            delay = collector_backoff_delay(idle_streak)
+        else:
+            idle_streak = 0
+            delay = max(0.05, float(interval))
+        if collector_wait("claude", stop, delay, since_generation=gen):
+            idle_streak = 0

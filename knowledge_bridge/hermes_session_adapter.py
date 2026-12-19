@@ -131,10 +131,32 @@ def _attachments(session_id,message_id,message_order,items,*,return_changed=Fals
         changed=append_rows(root,out)
     return (out,changed) if return_changed else out
 
+def _mark_source_absent(state: dict) -> dict:
+    """Transition state to source_absent without writing on fresh or unchanged absent state."""
+    global _worker_error
+    state_path = Path(_p("STATE"))
+    existed = state_path.exists()
+    needs_save = existed and (
+        state.get("status") != "source_absent" or state.get("last_error") is not None
+    )
+    state.update({"status": "source_absent", "last_error": None})
+    _worker_error = None
+    if needs_save:
+        _save(state)
+    return state
+
+
 def initialize(db_path=None):
-    db_path=Path(db_path) if db_path is not None else selected_db_path()
     with _lock,_operation_snapshot():
         state=_load()
+        if state.get("paused"):
+            if state.get("status")!="paused" or state.get("last_error") is not None:
+                state.update({"status":"paused","last_error":None})
+                _save(state)
+            return state
+        db_path=Path(db_path) if db_path is not None else selected_db_path()
+        if not db_path.is_file():
+            return _mark_source_absent(state)
         previous=state.get('db_path')
         if previous and Path(previous).resolve()!=db_path.resolve():
             state.setdefault('previous_sources',[]).append({
@@ -379,11 +401,13 @@ def is_active_or_configured(db_path=None) -> bool:
         state = _load()
         if state.get("paused") or state.get("status") == "paused":
             return False
+        candidate = Path(db_path) if db_path is not None else selected_db_path()
+        if state.get("status") == "source_absent" and not candidate.is_file():
+            return False
         if Path(_p("STATE")).exists():
             history = state.get("history") if isinstance(state.get("history"), dict) else {}
             if state.get("status") in {"watching", "running"} or state.get("db_path") or history.get("status") == "running":
                 return True
-        candidate = Path(db_path) if db_path is not None else selected_db_path()
         if candidate.is_file():
             try:
                 with closing(_connect(candidate)) as db:
@@ -414,19 +438,25 @@ def configure_pause(paused: bool, *, owner_confirmed: bool = False) -> dict:
             if state.get("status") == "paused":
                 state["status"] = "watching" if state.get("db_path") else "not_started"
         _save(state)
-        return summary_status()
+        result = summary_status()
+    if not paused:
+        from .source_adapters import collector_wake
+        collector_wake("hermes")
+    return result
 
 
 def sync_once(db_path=None):
     global _worker_error
-    db_path=Path(db_path) if db_path is not None else selected_db_path()
     with _lock,_operation_snapshot():
         existing=_load()
         if existing.get("paused"):
-            if existing.get("status")!="paused":
+            if existing.get("status")!="paused" or existing.get("last_error") is not None:
                 existing.update({"status":"paused","last_error":None})
                 _save(existing)
             return existing
+        db_path=Path(db_path) if db_path is not None else selected_db_path()
+        if not db_path.is_file():
+            return _mark_source_absent(existing)
         state=initialize(db_path);cursor=int(state.get("cursor") or 0)
         from .memory_control import interface_state
         if not interface_state()["interfaces"]["save_raw_conversation"]["enabled"]:
@@ -519,18 +549,28 @@ def status():
         if is_paused:
             state["paused"]=True
             state["status"]="paused"
+        elif not _worker_error and state.get("status") in {"not_started","source_absent"} and not selected_db_path().is_file():
+            state["status"]="source_absent"
+            state["last_error"]=None
         state['worker_alive']=_worker_thread.is_alive() if _worker_thread is not None else None
         if _worker_error and not is_paused:state.update(status='error',last_error=_worker_error)
         return state|{"current_session":sessions[0] if sessions else None,"memory_mode":"full" if (not is_paused and state.get("status") in {"watching","running"} and sessions) else "readonly","archive_enabled":not is_paused}
 def run(interval=2.0,stop_event=None,db_path=None):
     global _worker_thread,_worker_error
+    from .source_adapters import collector_backoff_delay,collector_generation,collector_wait
     _worker_thread=threading.current_thread();_worker_error=None
     stop=stop_event if stop_event is not None else threading.Event()
+    idle_streak=0
     while not stop.is_set():
+        gen=collector_generation('hermes')
+        backoff=False
         with _operation_snapshot():
             try:
                 result=sync_once(db_path)
-                _worker_error=result.get('last_error')
+                _worker_error=result.get('last_error') if isinstance(result,dict) else None
+                status_val=result.get('status') if isinstance(result,dict) else None
+                if status_val in {'source_absent','paused'}:
+                    backoff=True
             except Exception as exc:
                 # Initialization and final checkpoint writes also need supervision.
                 _worker_error=f'{type(exc).__name__}: {exc}'
@@ -540,7 +580,14 @@ def run(interval=2.0,stop_event=None,db_path=None):
                     _save(state)  # Never advance cursor/last_sync on an outer failure.
                 except Exception:
                     _logger.warning('Hermes error checkpoint could not be saved; runtime error remains visible')
-        stop.wait(max(.01,interval))
+        if backoff:
+            idle_streak+=1
+            delay=collector_backoff_delay(idle_streak)
+        else:
+            idle_streak=0
+            delay=max(.01,interval)
+        if collector_wait('hermes',stop,delay,since_generation=gen):
+            idle_streak=0
 
 
 def summary_status():
@@ -553,6 +600,9 @@ def summary_status():
     result['paused']=bool(state.get('paused'))
     if is_paused:
         result['status']='paused'
+    elif not _worker_error and result.get('status') in {'not_started','source_absent'} and not selected_db_path().is_file():
+        result['status']='source_absent'
+        result['last_error']=None
     result['worker_alive']=_worker_thread.is_alive() if _worker_thread is not None else None
     if _worker_error and not is_paused:result.update(status='error',last_error=_worker_error)
     result['pending_projection_count']=len(state.get('pending_materializations',{}))

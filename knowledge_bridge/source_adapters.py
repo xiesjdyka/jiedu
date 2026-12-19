@@ -6,9 +6,149 @@ permissions. Unknown products never gain support through brand-name guessing.
 from __future__ import annotations
 
 import sqlite3
+import threading
+import time
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+COLLECTOR_BACKOFF_STEPS: tuple[float, ...] = (10.0, 60.0, 300.0)
+_ALL_COLLECTOR_BUCKETS: tuple[str, ...] = (
+    "hermes",
+    "codex",
+    "doubao",
+    "dsh",
+    "claude",
+    "cursor",
+    "four_local",
+)
+_FOUR_LOCAL_SOURCES = frozenset({
+    "antigravity",
+    "workbuddy",
+    "opencode",
+    "zcode",
+    "kimi",
+    "four_local",
+    "four_local_collectors",
+})
+_COLLECTOR_WAKE_LOCK = threading.Lock()
+_COLLECTOR_WAKE_COND = threading.Condition(_COLLECTOR_WAKE_LOCK)
+_COLLECTOR_GENERATIONS: dict[str, int] = {name: 0 for name in _ALL_COLLECTOR_BUCKETS}
+
+
+def _canonical_collector_bucket(source: str | None) -> str | None:
+    if source is None:
+        return None
+    raw = str(source).strip().casefold()
+    if not raw:
+        return None
+    if raw in _FOUR_LOCAL_SOURCES:
+        return "four_local"
+    if raw in {"doubao", "doubao_work", "doubao_work_local"}:
+        return "doubao"
+    if raw in {"codex", "chatgpt", "codex_local"}:
+        return "codex"
+    if raw in {"claude", "claude_desktop", "claude_local"}:
+        return "claude"
+    if raw in {"hermes", "hermes_local"}:
+        return "hermes"
+    if raw in {"dsh", "dsh_local"}:
+        return "dsh"
+    if raw in {"cursor", "cursor_local"}:
+        return "cursor"
+    return raw
+
+
+def collector_generation(source: str) -> int:
+    """Return the current monotonic wake generation for a collector bucket."""
+    bucket = _canonical_collector_bucket(source) or "all"
+    with _COLLECTOR_WAKE_COND:
+        return _COLLECTOR_GENERATIONS.setdefault(bucket, 0)
+
+
+def collector_wake(source: str | None = None) -> int:
+    """Wake one collector bucket (or all when source is None) immediately."""
+    bucket = _canonical_collector_bucket(source)
+    with _COLLECTOR_WAKE_COND:
+        if bucket is None:
+            for name in list(_COLLECTOR_GENERATIONS):
+                _COLLECTOR_GENERATIONS[name] += 1
+            _COLLECTOR_WAKE_COND.notify_all()
+            return sum(_COLLECTOR_GENERATIONS.values())
+        _COLLECTOR_GENERATIONS[bucket] = _COLLECTOR_GENERATIONS.get(bucket, 0) + 1
+        gen = _COLLECTOR_GENERATIONS[bucket]
+        _COLLECTOR_WAKE_COND.notify_all()
+        return gen
+
+
+def collector_backoff_delay(
+    idle_streak: int,
+    steps: tuple[float, ...] = COLLECTOR_BACKOFF_STEPS,
+) -> float:
+    """Map consecutive idle/absent/paused ticks onto the 10 -> 60 -> 300s ladder."""
+    if not steps:
+        return 10.0
+    if idle_streak <= 0:
+        return float(steps[0])
+    index = min(len(steps) - 1, idle_streak - 1)
+    return float(steps[index])
+
+
+class _CollectorStopEvent(threading.Event):
+    """Stop event that wakes its collector condition immediately on set()."""
+
+    def __init__(self, source: str):
+        super().__init__()
+        self._collector_bucket = _canonical_collector_bucket(source)
+
+    def set(self) -> None:
+        super().set()
+        collector_wake(self._collector_bucket)
+
+
+def make_collector_stop_event(source: str) -> threading.Event:
+    """Create a drop-in threading.Event whose set() immediately wakes collector_wait."""
+    return _CollectorStopEvent(source)
+
+
+def collector_wait(
+    source: str,
+    stop_event: threading.Event,
+    timeout: float,
+    *,
+    since_generation: int | None = None,
+) -> bool:
+    """Wait up to timeout seconds for collector_wake(source) or stop_event.
+
+    Returns True if woken by collector_wake (caller resets backoff); returns
+    False on timeout or when stop_event is set.
+    """
+    bucket = _canonical_collector_bucket(source) or "all"
+    wait_total = max(0.0, float(timeout))
+    # Preserve duck-typed test stubs (e.g. Once.wait sets done=True) or custom Event subclasses.
+    is_collector_stop = isinstance(stop_event, _CollectorStopEvent)
+    if not is_collector_stop and type(stop_event) is not threading.Event:
+        if stop_event.is_set():
+            return False
+        stop_event.wait(wait_total)
+        return False
+
+    direct_wake_on_stop = is_collector_stop and stop_event._collector_bucket in (bucket, None)
+    deadline = time.monotonic() + wait_total
+    with _COLLECTOR_WAKE_COND:
+        current = _COLLECTOR_GENERATIONS.setdefault(bucket, 0)
+        base_gen = current if since_generation is None else since_generation
+        while True:
+            if stop_event.is_set():
+                return False
+            if _COLLECTOR_GENERATIONS.get(bucket, 0) != base_gen:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            slice_wait = remaining if direct_wake_on_stop else min(remaining, 0.2)
+            _COLLECTOR_WAKE_COND.wait(timeout=slice_wait)
 
 
 CAPABILITY_KEYS = (
@@ -120,6 +260,8 @@ def _hermes_probe() -> dict:
         state, summary, detail = "error", "Hermes 采集异常", f"最近错误：{error}"
     elif runtime_status == "paused":
         state, summary, detail = "paused", "Hermes 采集已暂停", "本机会话库保持不变，恢复后才会继续采集。"
+    elif runtime_status == "source_absent" and not schema_ok:
+        state, summary, detail = "source_unavailable", "未发现 Hermes 本机会话库", "当前未安装或未发现可读取的 Hermes 本机会话库，已静默等待。"
     elif runtime.get('worker_alive') is False:
         state, summary, detail = "error", "Hermes 采集线程已停止", "已保存的聊天仍保留；需要恢复采集器，旧同步时间不代表仍在运行。"
     elif ready:
@@ -138,7 +280,7 @@ def _hermes_probe() -> dict:
                   "last_checked_at": runtime.get("last_sync"),
                   "last_saved_at": None,
                   "location": "90_原始档案/Hermes",
-                  "last_result": "同步异常" if error else "已暂停" if runtime_status=="paused" else "已检查来源" if sync_age is not None else "尚无同步记录"},
+                  "last_result": "同步异常" if error else "已暂停" if runtime_status=="paused" else "未发现来源" if runtime_status=="source_absent" and not schema_ok else "已检查来源" if sync_age is not None else "尚无同步记录"},
         "capabilities": _capabilities(
             source_discovery="supported", new_session_discovery="supported",
             user_text="supported", assistant_final_text="supported", attachments="supported",

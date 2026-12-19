@@ -142,5 +142,7 @@ def resume_existing(source:str,context,*,expected:dict):
         adapter.history_control('resume',db_path=Path(adapter.selected_db_path()).resolve(),
                                 owner_confirmed=True,validate_before_write=validate_before_write)
         policy='existing_history'
+    from .source_adapters import collector_wake
+    collector_wake(source)
     return {'source':source,'state':'resumed','policy':policy,
             'scope_preserved':True,'cursor_preserved':True}

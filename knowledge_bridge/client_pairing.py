@@ -15,7 +15,7 @@ from .client_config import rollback as config_rollback
 from .client_config import generic_stdio_config
 from .workspace import local_path
 from .source_connections import SourceConnections
-from .source_adapters import for_client as source_adapter_for_client
+from .source_adapters import collector_wake, for_client as source_adapter_for_client
 from .client_visibility import hidden_client_types
 
 
@@ -269,10 +269,16 @@ class PairingTransactionManager:
                 return 'waiting_for_verified_read'
             if client_type=='codex':
                 from .codex_source_adapter import CodexSourceAdapter
-                return 'enabled' if CodexSourceAdapter(self.registry.context).enable_for_first_pairing() else 'existing_settings_preserved'
+                if CodexSourceAdapter(self.registry.context).enable_for_first_pairing():
+                    collector_wake('codex')
+                    return 'enabled'
+                return 'existing_settings_preserved'
             if client_type=='hermes':
                 from .hermes_session_adapter import enable_history_for_first_pairing
-                return enable_history_for_first_pairing()
+                res = enable_history_for_first_pairing()
+                if res in {'enabled', 'waiting_for_source'}:
+                    collector_wake('hermes')
+                return res
             if client_type=='dsh':
                 from .dsh_source_adapter import DSHSourceAdapter
                 adapter=DSHSourceAdapter(self.registry.context)
@@ -283,6 +289,7 @@ class PairingTransactionManager:
             if client_type=='claude' and (adapter.leveldb is None or not (adapter.leveldb/'CURRENT').is_file()):
                 return 'waiting_for_source'
             adapter.configure('all',owner_confirmed=True)
+            collector_wake(client_type)
             return 'enabled' if adapter.status()['source_detected'] else 'waiting_for_source'
         except Exception:
             return 'activation_failed'
@@ -470,6 +477,7 @@ class PairingTransactionManager:
                         from .codex_source_adapter import CodexSourceAdapter
                         if CodexSourceAdapter(self.registry.context).enable_for_first_pairing():
                             result['auto_archive'] = 'enabled'
+                            collector_wake('codex')
                     except Exception as exc:
                         result['auto_archive'] = 'activation_failed'
                         result['collection_warning'] = f'连接已配对；后台归档启用失败（{type(exc).__name__}），请在对话档案中手动启用。'
@@ -479,6 +487,8 @@ class PairingTransactionManager:
                     try:
                         from .hermes_session_adapter import enable_history_for_first_pairing
                         result['auto_archive'] = enable_history_for_first_pairing()
+                        if result['auto_archive'] in {'enabled', 'waiting_for_source'}:
+                            collector_wake('hermes')
                     except Exception as exc:
                         result['auto_archive'] = 'activation_failed'
                         result['collection_warning'] = f'连接已配对；历史补齐启用失败（{type(exc).__name__}），请在对话档案中手动启用。'
@@ -488,6 +498,8 @@ class PairingTransactionManager:
                     result['auto_archive'] = self._ensure_existing_collection(row['adapter'])
                     if result['auto_archive'] == 'activation_failed':
                         result['collection_warning'] = '连接配置已准备；本机采集仍需检查来源，请在 AI 连接中查看。'
+            elif row['adapter'] == 'doubao_work':
+                collector_wake('doubao')
             return result
 
     def pending_count(self) -> int:

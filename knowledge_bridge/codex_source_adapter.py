@@ -1491,18 +1491,43 @@ class CodexSourceAdapter:
 
 
 def run(interval: float = 2.0, stop_event: threading.Event | None = None) -> None:
+    from .source_adapters import collector_backoff_delay, collector_generation, collector_wait
     stop_event = stop_event or threading.Event()
     try:
         adapter = CodexSourceAdapter()
     except Exception:
         return
+    idle_streak = 0
     while not stop_event.is_set():
-        tick_started=time.monotonic()
+        gen = collector_generation("codex")
+        tick_started = time.monotonic()
+        backoff = False
         try:
-            adapter.sync(batch_size=DEFAULT_BACKGROUND_BATCH_SIZE)
+            result = adapter.sync(batch_size=DEFAULT_BACKGROUND_BATCH_SIZE)
+            if isinstance(result, dict):
+                st = result.get("status")
+                snap = result.get("adapter_status") or {}
+                if st == "paused":
+                    backoff = True
+                elif st != "busy":
+                    has_source = bool(
+                        result.get("saved_messages")
+                        or snap.get("discovered_session_count")
+                        or (snap.get("sqlite") or {}).get("detected")
+                        or adapter.codex_home.is_dir()
+                    )
+                    if not has_source:
+                        backoff = True
         except Exception:
             pass
-        stop_event.wait(max(0.05,max(1.0,interval)-(time.monotonic()-tick_started)))
+        if backoff:
+            idle_streak += 1
+            delay = collector_backoff_delay(idle_streak)
+        else:
+            idle_streak = 0
+            delay = max(0.05, max(1.0, interval) - (time.monotonic() - tick_started))
+        if collector_wait("codex", stop_event, delay, since_generation=gen):
+            idle_streak = 0
 
 
 def status_summary(context=None):

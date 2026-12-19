@@ -92,20 +92,21 @@ from .chatgpt_adapter import status as chatgpt_adapter_status, discover as chatg
 from .ai_chat_bridge import status as ai_chat_status,ask as ai_chat_ask,test_connection as ai_chat_test_connection
 import sys as _sys
 from .routes import OwnerConfirmRequest, register_all as _register_all_routes
+from .source_adapters import make_collector_stop_event
 
-_adapter_stop=threading.Event()
+_adapter_stop=make_collector_stop_event("hermes")
 
-_codex_adapter_stop=threading.Event()
+_codex_adapter_stop=make_collector_stop_event("codex")
 
-_doubao_adapter_stop=threading.Event()
+_doubao_adapter_stop=make_collector_stop_event("doubao")
 
-_dsh_adapter_stop=threading.Event()
+_dsh_adapter_stop=make_collector_stop_event("dsh")
 
-_claude_adapter_stop=threading.Event()
+_claude_adapter_stop=make_collector_stop_event("claude")
 
-_cursor_adapter_stop=threading.Event()
+_cursor_adapter_stop=make_collector_stop_event("cursor")
 
-_four_adapter_stop=threading.Event()
+_four_adapter_stop=make_collector_stop_event("four_local")
 
 _governance_stop=threading.Event()
 
@@ -459,7 +460,7 @@ async def lifespan(app):
             failure_delay_base=.02 if test_mode else .35,
             device_mode=True,
         )
-        manager.start_auto_lock_worker(.1 if test_mode else .5)
+        manager.start_auto_lock_worker(.1 if test_mode else 30.0)
         app.state.protection_control=manager
         app.state.knowledge_objects=KnowledgeObjectService(active_workspace(),manager.provider)
         manager.on_session_end=app.state.knowledge_objects._previews.clear

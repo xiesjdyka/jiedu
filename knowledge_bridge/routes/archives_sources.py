@@ -402,11 +402,13 @@ def api_local_sources_retry(source_id: str, request: Request, payload: dict | No
     try:
         if sid == "hermes":
             from ..hermes_session_adapter import summary_status as hermes_summary, sync_once as hermes_sync_once
+            from ..source_adapters import collector_wake
             cur = hermes_summary()
             if cur.get("paused") or cur.get("status") == "paused":
                 return {"ok": False, "supported": True, "source_id": sid, "reason": "paused",
                         "message": "Hermes 采集已暂停，请先恢复后再重试", "source": _fresh_source(sid)}
             result = hermes_sync_once()
+            collector_wake("hermes")
             source_view = _fresh_source(sid)
             if result.get("status") == "paused":
                 return {"ok": False, "supported": True, "source_id": sid, "reason": "paused",
@@ -418,17 +420,20 @@ def api_local_sources_retry(source_id: str, request: Request, payload: dict | No
                     "source": source_view}
         if sid == "codex":
             from ..codex_source_adapter import CodexSourceAdapter
+            from ..source_adapters import collector_wake
             adapter = CodexSourceAdapter()
             if not adapter.status().get("enabled"):
                 return {"ok": False, "supported": True, "source_id": sid, "reason": "not_enabled",
                         "message": "Codex 采集未启用或已暂停", "source": _fresh_source(sid)}
             adapter.sync(manual=True)
+            collector_wake("codex")
             source_view = _fresh_source(sid)
             err = (source_view or {}).get("last_error")
             return {"ok": not bool(err), "supported": True, "source_id": sid,
                     "reason": "retried" if not err else "sync_error",
                     "error": err, "source": source_view}
         if sid in {"dsh", "claude", "cursor", "antigravity", "workbuddy", "opencode", "zcode", "kimi"}:
+            from ..source_adapters import collector_wake
             collector = w._local_chat_collector(sid)
             cur = collector.status()
             if not cur.get("enabled"):
@@ -438,6 +443,7 @@ def api_local_sources_retry(source_id: str, request: Request, payload: dict | No
                 collector.sync(manual=True)
             else:
                 collector.sync()
+            collector_wake(sid)
             source_view = _fresh_source(sid)
             err = (source_view or {}).get("last_error")
             return {"ok": not bool(err), "supported": True, "source_id": sid,
@@ -515,10 +521,14 @@ def api_local_chat_conversation(source: str, session_id: str, request: Request):
 
 def api_local_chat_collector_configure(source: str, payload: LocalChatCollectorConfig, request: Request):
     from .. import web as w
+    from ..source_adapters import collector_wake
     w._same_origin(request); w._owner(request, refresh=True)
     try:
-        return w._local_chat_collector(source, payload.profile_id).configure(
+        result = w._local_chat_collector(source, payload.profile_id).configure(
             payload.policy, payload.selected_session_ids, owner_confirmed=payload.owner_confirmed)
+        if payload.policy != "paused":
+            collector_wake(source)
+        return result
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     except (OSError, ValueError) as exc:
@@ -527,12 +537,15 @@ def api_local_chat_collector_configure(source: str, payload: LocalChatCollectorC
 
 def api_local_chat_collector_sync(source: str, payload: OwnerConfirmRequest, request: Request):
     from .. import web as w
+    from ..source_adapters import collector_wake
     w._same_origin(request); w._owner(request, refresh=True)
     if not payload.owner_confirmed:
         raise HTTPException(403, "立即同步需要 Owner 确认")
     try:
         collector = w._local_chat_collector(source)
-        return collector.sync(manual=True) if source == "antigravity" else collector.sync()
+        result = collector.sync(manual=True) if source == "antigravity" else collector.sync()
+        collector_wake(source)
+        return result
     except (OSError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -559,10 +572,15 @@ def api_codex_archive_issues(request:Request, offset:int=0, limit:int=30):
 
 def api_codex_archive_configure(request:CodexArchiveConfigRequest):
     from ..codex_source_adapter import CodexSourceAdapter
-    try:return CodexSourceAdapter().configure(policy=request.policy,enabled=request.enabled,
-                                               authorize=request.authorize,revoke=request.revoke,
-                                               exclude=request.exclude,include=request.include,
-                                               owner_confirmed=request.owner_confirmed)
+    from ..source_adapters import collector_wake
+    try:
+        result = CodexSourceAdapter().configure(policy=request.policy,enabled=request.enabled,
+                                                authorize=request.authorize,revoke=request.revoke,
+                                                exclude=request.exclude,include=request.include,
+                                                owner_confirmed=request.owner_confirmed)
+        if result.get("enabled"):
+            collector_wake("codex")
+        return result
     except PermissionError as e:raise HTTPException(403,str(e))
     except ValueError as e:raise HTTPException(400,str(e))
 
@@ -570,7 +588,11 @@ def api_codex_archive_configure(request:CodexArchiveConfigRequest):
 def api_codex_archive_sync(request:OwnerConfirmRequest):
     if not request.owner_confirmed:raise HTTPException(403,"立即同步需要 Owner 确认")
     from ..codex_source_adapter import CodexSourceAdapter
-    try:return CodexSourceAdapter().sync(manual=True)
+    from ..source_adapters import collector_wake
+    try:
+        result = CodexSourceAdapter().sync(manual=True)
+        collector_wake("codex")
+        return result
     except Exception as e:raise HTTPException(500,str(e))
 
 
@@ -607,7 +629,12 @@ def api_hermes_history(payload:HermesHistoryRequest,request:Request):
     from .. import web as w
     w._owner_read(request)
     from ..hermes_session_adapter import history_control
-    try:return history_control(payload.action,owner_confirmed=payload.owner_confirmed)
+    from ..source_adapters import collector_wake
+    try:
+        result = history_control(payload.action,owner_confirmed=payload.owner_confirmed)
+        if payload.action in {"start", "resume"}:
+            collector_wake("hermes")
+        return result
     except PermissionError as error:raise HTTPException(403,str(error))
     except ValueError as error:raise HTTPException(400,str(error))
 

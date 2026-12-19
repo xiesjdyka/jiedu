@@ -870,8 +870,19 @@ def status() -> dict:
 
 
 def run(interval_seconds: float = 5.0, stop_event: threading.Event | None = None) -> None:
+    from .source_adapters import (
+        collector_backoff_delay, collector_generation, collector_wait, collector_wake,
+    )
     stopper = stop_event or threading.Event()
     wake = threading.Event(); observer = None
+    backoff_statuses = {
+        "source_not_found",
+        "no_active_doubao_binding",
+        "no_doubao_binding",
+        "multiple_active_doubao_bindings_require_selection",
+        "bound_client_revoked_or_collection_paused",
+        "supported_source_found_unbound",
+    }
     try:
         try:
             from watchdog.events import FileSystemEventHandler
@@ -881,6 +892,7 @@ def run(interval_seconds: float = 5.0, stop_event: threading.Event | None = None
                 def on_any_event(self, event):
                     if not getattr(event, "is_directory", False):
                         wake.set()
+                        collector_wake("doubao")
             watched = [path for path in (leveldb, blob) if path.is_dir()]
             if watched:
                 observer = Observer()
@@ -890,17 +902,29 @@ def run(interval_seconds: float = 5.0, stop_event: threading.Event | None = None
                 observer.start()
         except Exception:
             observer = None
+        idle_streak = 0
         while not stopper.is_set():
+            gen = collector_generation("doubao")
+            backoff = False
             try:
-                _adapter().sync_once()
+                result = _adapter().sync_once()
+                if isinstance(result, dict):
+                    if not result.get("source_found") or result.get("status") in backoff_statuses:
+                        backoff = True
             except Exception:
                 pass
-            deadline = time.monotonic() + max(30.0, interval_seconds)
-            while not stopper.is_set() and not wake.wait(0.5):
-                if time.monotonic() >= deadline:
-                    break
+            if backoff:
+                idle_streak += 1
+                delay = collector_backoff_delay(idle_streak)
+            else:
+                idle_streak = 0
+                delay = max(30.0, interval_seconds)
+            if collector_wait("doubao", stopper, delay, since_generation=gen):
+                idle_streak = 0
             if wake.is_set():
-                wake.clear(); stopper.wait(0.35)  # coalesce one IndexedDB write burst
+                wake.clear()
+                if not stopper.is_set():
+                    stopper.wait(0.35)  # coalesce one IndexedDB write burst
     finally:
         if observer is not None:
             observer.stop(); observer.join(timeout=2)

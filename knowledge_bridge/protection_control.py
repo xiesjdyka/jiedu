@@ -95,7 +95,9 @@ class ProtectionLifecycleManager:
         if not context.initialized or not context.workspace_id:
             raise ValueError("保护层生命周期需要已加载的工作区")
         self._lock = threading.RLock()
+        self._wake = threading.Condition(self._lock)
         self._clock = clock
+        self._custom_clock = clock is not time.monotonic
         self._settings_path = settings_path.expanduser().resolve()
         self._minimum_auto_lock_seconds = int(minimum_auto_lock_seconds)
         self._failure_delay_base = float(failure_delay_base)
@@ -121,6 +123,10 @@ class ProtectionLifecycleManager:
         if migrated_settings:
             self._save_workspace_settings()
         self._load_device_mode()
+
+    def _notify_worker(self) -> None:
+        """Wake the on-demand auto-lock worker; caller holds self._lock."""
+        self._wake.notify_all()
 
     def _load_device_mode(self):
         from .device_keys import DeviceKeyStore
@@ -155,12 +161,13 @@ class ProtectionLifecycleManager:
             self._auto_lock_seconds = 0
             self._auto_lock_deadline = None
             self._save_workspace_settings()
+            self._notify_worker()
             self._audit('enable_device_custody', 'success')
 
     def disable_empty_storage(self):
         """Disable unused encryption without destroying its recovery configuration."""
         with self._lock:
-            if any(p.is_file() for p in self.provider.objects_root.rglob('*')):
+            if self.provider.has_objects(use_cache=False):
                 raise ValueError('已有受保护对象，不能按空保护层关闭；需先单独安排保留或迁移')
             self.provider.lock()
             self.storage_enabled = False
@@ -169,6 +176,7 @@ class ProtectionLifecycleManager:
             self._auto_lock_deadline = None
             self._device_error = None
             self._save_workspace_settings()
+            self._notify_worker()
             self._audit('disable_unused_encryption', 'success')
 
     def verify_disable_passphrase(self, passphrase: str) -> None:
@@ -226,6 +234,7 @@ class ProtectionLifecycleManager:
                 raise
             self._provider=EncryptedProtectedStorageProvider(self.context)
             self._invalidate_session()
+            self._notify_worker()
             # A failed audit must not masquerade as a pre-commit failure. The
             # caller retains a durable exit journal for post-commit recovery.
             self._audit('disable_after_verified_export','success')
@@ -242,6 +251,7 @@ class ProtectionLifecycleManager:
             self._device_error = None
             self._try_device_unlock()
             self._save_workspace_settings()
+            self._notify_worker()
             self._audit('enable_existing_encryption', 'success')
 
     def enable_new_storage(self, passphrase: str) -> tuple[ProtectionInitialization, BrowserCredentials]:
@@ -271,12 +281,13 @@ class ProtectionLifecycleManager:
             self._save_workspace_settings()
             credentials = self._new_owner_session()
             self._unlock_succeeded()
+            self._notify_worker()
             self._audit('enable_new_encryption', 'success')
             return initialized, credentials
 
     def _retire_empty_configuration(self):
         """Retire an unused keyring so a future password starts cleanly."""
-        if any(p.is_file() for p in self.provider.objects_root.rglob('*')):
+        if self.provider.has_objects(use_cache=False):
             raise ValueError('检测到受保护对象，不能丢弃原密钥；请先解锁并迁出内容')
         stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
         target=self.context.versions/'retired-protection'/stamp
@@ -551,6 +562,7 @@ class ProtectionLifecycleManager:
                 self._enroll_after_secret()
             credentials = self._new_owner_session()
             self._unlock_succeeded()
+            self._notify_worker()
             self._audit("initialize", "success")
             return initialized, credentials
 
@@ -571,6 +583,7 @@ class ProtectionLifecycleManager:
             if self.device_mode:
                 self._enroll_after_secret()
             credentials = self._new_owner_session()
+            self._notify_worker()
             self._audit("unlock_password", "success")
             return credentials
 
@@ -591,6 +604,7 @@ class ProtectionLifecycleManager:
             if self.device_mode:
                 self._enroll_after_secret()
             credentials = self._new_owner_session()
+            self._notify_worker()
             self._audit("unlock_recovery", "success")
             return credentials
 
@@ -607,6 +621,7 @@ class ProtectionLifecycleManager:
                 self.on_session_end()
             self._auto_lock_deadline = None
             self._challenges.clear()
+            self._notify_worker()
             if was_unlocked:
                 self._audit("lock", "success", reason)
 
@@ -645,6 +660,7 @@ class ProtectionLifecycleManager:
                 self.device_mode = False
             self._save_workspace_settings()
             self._auto_lock_deadline = (self._clock() + seconds) if seconds else None
+            self._notify_worker()
             self._audit("set_auto_lock", "success")
 
     def note_protected_activity(self) -> None:
@@ -653,6 +669,7 @@ class ProtectionLifecycleManager:
             if (self._auto_lock_seconds > 0 and
                     self._provider.status().lifecycle_state == "unlocked"):
                 self._auto_lock_deadline = self._clock() + self._auto_lock_seconds
+                self._notify_worker()
 
     def expire_if_needed(self) -> bool:
         with self._lock:
@@ -662,7 +679,7 @@ class ProtectionLifecycleManager:
             self.lock("auto_lock")
             return True
 
-    def status(self, session_token: str | None = None) -> dict:
+    def status(self, session_token: str | None = None, *, verify_manifests: bool = False) -> dict:
         with self._lock:
             self.expire_if_needed()
             provider = self._provider.status()
@@ -683,9 +700,19 @@ class ProtectionLifecycleManager:
             if provider.lifecycle_state == "unlocked" and self._auto_lock_deadline is not None:
                 remaining = max(0, int(self._auto_lock_deadline - self._clock()))
             object_count = None
+            corrupt_count = None
+            has_objects = None
             if provider.lifecycle_state == "unlocked" and browsing_active:
-                authorization = StorageAuthorization.allow(StorageOperation.LIST)
-                object_count = len(self._provider.list_objects("", authorization))
+                if verify_manifests:
+                    authorization = StorageAuthorization.allow(StorageOperation.LIST)
+                    summary = self._provider.inspect_objects_status(authorization)
+                else:
+                    summary = self._provider.count_objects_fast()
+                object_count = summary["object_count"]
+                corrupt_count = summary["corrupt_object_count"]
+                has_objects = summary["total_count"] > 0
+            if has_objects is None:
+                has_objects = self._provider.has_objects()
             exit_recovery = exit_recovery_status(self._context)
             return {
                 "state": provider.lifecycle_state if self.storage_enabled else 'disabled',
@@ -718,7 +745,8 @@ class ProtectionLifecycleManager:
                 "auto_lock_seconds": self._auto_lock_seconds,
                 "auto_lock_remaining_seconds": remaining,
                 "protected_object_count": object_count,
-                "has_protected_objects": any(p.is_file() for p in self.provider.objects_root.rglob('*')),
+                "corrupt_object_count": corrupt_count,
+                "has_protected_objects": has_objects,
                 "workspace_id": self._context.workspace_id,
                 "real_data_migrated": False,
                 "detail": (exit_recovery["message"] if exit_recovery else
@@ -743,6 +771,7 @@ class ProtectionLifecycleManager:
             self._load_device_mode()
             self._unlock_failures = 0
             self._next_unlock_at = 0.0
+            self._notify_worker()
 
     def start_auto_lock_worker(self, interval_seconds: float = 0.5) -> None:
         with self._lock:
@@ -755,16 +784,41 @@ class ProtectionLifecycleManager:
             self._worker.start()
 
     def _worker_loop(self, interval_seconds: float) -> None:
-        while not self._stop_event.wait(interval_seconds):
-            try:
-                self.expire_if_needed()
-            except Exception:
-                # Status exposes provider errors; the worker never keeps the Web service down.
-                pass
+        max_slice = (
+            min(30.0, max(0.01, float(interval_seconds)))
+            if self._custom_clock
+            else 30.0
+        )
+        while True:
+            with self._lock:
+                if self._stop_event.is_set():
+                    return
+                is_unlocked = False
+                try:
+                    self.expire_if_needed()
+                    is_unlocked = (
+                        self.storage_enabled
+                        and self._provider.status().lifecycle_state == "unlocked"
+                    )
+                except Exception:
+                    # Status exposes provider errors; the worker never keeps the Web service down.
+                    pass
+                if self._stop_event.is_set():
+                    return
+                deadline = self._auto_lock_deadline
+                if not is_unlocked or deadline is None:
+                    self._wake.wait()
+                    continue
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    continue
+                self._wake.wait(timeout=min(remaining, max_slice))
 
     def close(self) -> None:
-        self._stop_event.set()
-        worker = self._worker
+        with self._lock:
+            self._stop_event.set()
+            self._notify_worker()
+            worker = self._worker
         if worker and worker is not threading.current_thread():
             worker.join(timeout=2)
         self.lock("service_stop")

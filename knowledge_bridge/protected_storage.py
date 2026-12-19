@@ -19,7 +19,9 @@ import hmac
 import io
 import json
 import os
+import re
 import shutil
+import stat as stat_mod
 import tempfile
 import time
 import threading
@@ -51,6 +53,9 @@ MIN_CHUNK_SIZE = 64 * 1024
 MAX_CHUNK_SIZE = 16 * 1024 * 1024
 DATA_KEY_BYTES = 32
 NONCE_BYTES = 12
+_MIN_MANIFEST_BYTES = NONCE_BYTES + 16
+_HEX2_RE = re.compile(r"^[0-9a-f]{2}$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 RECOVERY_PREFIX = "jiedu-recovery-v1:"
 KDF_DEFAULTS = {"name": "argon2id", "iterations": 3, "lanes": 4,
                 "memory_cost_kib": 64 * 1024, "length": 32}
@@ -203,8 +208,15 @@ class EncryptedProtectedStorageProvider(StorageProvider):
         self._data_key: bytearray | None = None
         self._key_generation = 0
         self._lifecycle_lock = threading.RLock()
+        self._count_cache: tuple[int, int] | None = None
+        self._count_cache_generation = 0
         self._error: str | None = None
         self._inspect_configuration()
+
+    def invalidate_count_cache(self) -> None:
+        with self._lifecycle_lock:
+            self._count_cache = None
+            self._count_cache_generation += 1
 
     def _inspect_configuration(self) -> None:
         if not self.root.exists():
@@ -289,6 +301,7 @@ class EncryptedProtectedStorageProvider(StorageProvider):
             os.replace(temporary, self.root)
             self._data_key = bytearray(data_key)
             self._key_generation += 1
+            self.invalidate_count_cache()
             self._error = None
             try:
                 self._audit("initialize")
@@ -327,6 +340,7 @@ class EncryptedProtectedStorageProvider(StorageProvider):
             self._data_key = _open_slot(keyring["slots"]["password"], bytes(password_key),
                                         self.context.workspace_id, "password")
             self._key_generation += 1
+            self.invalidate_count_cache()
             self._self_check()
             self._audit("unlock_password")
             return self.status()
@@ -352,6 +366,7 @@ class EncryptedProtectedStorageProvider(StorageProvider):
             self._data_key = _open_slot(keyring["slots"]["recovery"], bytes(recovery_key),
                                         self.context.workspace_id, "recovery")
             self._key_generation += 1
+            self.invalidate_count_cache()
             self._self_check()
             self._audit("unlock_recovery")
             return self.status()
@@ -432,6 +447,7 @@ class EncryptedProtectedStorageProvider(StorageProvider):
             try:
                 self._data_key = bytearray(key)
                 self._key_generation += 1
+                self.invalidate_count_cache()
                 self._self_check()
                 self._audit('unlock_device')
             except Exception:
@@ -445,6 +461,8 @@ class EncryptedProtectedStorageProvider(StorageProvider):
             self._key_generation += 1
             _wipe(self._data_key)
             self._data_key = None
+            self._count_cache = None
+            self._count_cache_generation += 1
         return self.status()
 
     def _require_unlocked(self) -> bytes:
@@ -457,6 +475,14 @@ class EncryptedProtectedStorageProvider(StorageProvider):
         with self._lifecycle_lock:
             return _subkey(self._require_unlocked(), self.context.workspace_id,
                            "object-encryption"), self._key_generation
+
+    def _enum_key_snapshot(self) -> tuple[AESGCM, bytes, int]:
+        """Derive both HKDF subkeys once for a single enumeration; invalidated on lock."""
+        with self._lifecycle_lock:
+            master = self._require_unlocked()
+            enc_key = _subkey(master, self.context.workspace_id, "object-encryption")
+            token_key = _subkey(master, self.context.workspace_id, "object-token")
+            return AESGCM(enc_key), token_key, self._key_generation
 
     def _require_generation(self, generation: int) -> None:
         with self._lifecycle_lock:
@@ -472,12 +498,117 @@ class EncryptedProtectedStorageProvider(StorageProvider):
         if AESGCM(key).decrypt(nonce, AESGCM(key).encrypt(nonce, marker, aad), aad) != marker:
             raise StorageUnavailableError("受保护存储自检失败")
 
+    @staticmethod
+    def _token_with_key(token_key: bytes, object_id: str) -> str:
+        if not isinstance(object_id, str) or not object_id.strip():
+            raise ValueError("对象 ID 不能为空")
+        return hmac.new(
+            token_key,
+            b"jiedu-object-token\0" + object_id.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+
     def _object_token(self, object_id: str) -> str:
         if not isinstance(object_id, str) or not object_id.strip():
             raise ValueError("对象 ID 不能为空")
         token_key = _subkey(self._require_unlocked(), self.context.workspace_id, "object-token")
-        return hmac.new(token_key,
-                        b"jiedu-object-token\0" + object_id.encode("utf-8"), hashlib.sha256).hexdigest()
+        return self._token_with_key(token_key, object_id)
+
+    def _iter_valid_object_paths(self):
+        """Yield (token, folder_path_str) for valid <objects_root>/<2hex>/<2hex>/<64hex> dirs.
+
+        Strictly excludes dotfiles, .tmp/.xxx.tmp crash leftovers, symlinks,
+        non-directories, and mismatched prefix buckets.
+        """
+        if not self.objects_root.is_dir():
+            return
+        try:
+            with os.scandir(self.objects_root) as it1:
+                l1_entries = sorted(it1, key=lambda entry: entry.name)
+        except OSError:
+            return
+        for l1 in l1_entries:
+            n1 = l1.name
+            if n1.startswith(".") or n1.endswith(".tmp") or not _HEX2_RE.fullmatch(n1):
+                continue
+            try:
+                if not l1.is_dir(follow_symlinks=False):
+                    continue
+                with os.scandir(l1.path) as it2:
+                    l2_entries = sorted(it2, key=lambda entry: entry.name)
+            except OSError:
+                continue
+            for l2 in l2_entries:
+                n2 = l2.name
+                if n2.startswith(".") or n2.endswith(".tmp") or not _HEX2_RE.fullmatch(n2):
+                    continue
+                try:
+                    if not l2.is_dir(follow_symlinks=False):
+                        continue
+                    with os.scandir(l2.path) as it3:
+                        l3_entries = sorted(it3, key=lambda entry: entry.name)
+                except OSError:
+                    continue
+                prefix = n1 + n2
+                for obj in l3_entries:
+                    token = obj.name
+                    if (token.startswith(".") or token.endswith(".tmp")
+                            or not _HEX64_RE.fullmatch(token)
+                            or not token.startswith(prefix)):
+                        continue
+                    try:
+                        if not obj.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    yield token, obj.path
+
+    def has_objects(self, *, use_cache: bool = True) -> bool:
+        """Return True iff at least one valid 64-hex object directory exists (excluding .tmp)."""
+        if use_cache:
+            with self._lifecycle_lock:
+                cached = self._count_cache
+            if cached is not None:
+                return (cached[0] + cached[1]) > 0
+        for _ in self._iter_valid_object_paths():
+            return True
+        return False
+
+    def count_objects_fast(self) -> dict:
+        """Cached 64-hex object directory count with zero manifest decryption."""
+        with self._lifecycle_lock:
+            cached = self._count_cache
+            if cached is not None:
+                valid_count, corrupt_count = cached
+                return {
+                    "object_count": valid_count,
+                    "corrupt_object_count": corrupt_count,
+                    "total_count": valid_count + corrupt_count,
+                    "verified": False,
+                    "cached": True,
+                }
+            scan_gen = self._count_cache_generation
+        valid_count = 0
+        corrupt_count = 0
+        for _, folder_path in self._iter_valid_object_paths():
+            try:
+                st = os.lstat(os.path.join(folder_path, "manifest.bin"))
+                if stat_mod.S_ISREG(st.st_mode) and st.st_size > _MIN_MANIFEST_BYTES:
+                    valid_count += 1
+                else:
+                    corrupt_count += 1
+            except OSError:
+                corrupt_count += 1
+        with self._lifecycle_lock:
+            if self._count_cache_generation == scan_gen:
+                self._count_cache = (valid_count, corrupt_count)
+        return {
+            "object_count": valid_count,
+            "corrupt_object_count": corrupt_count,
+            "total_count": valid_count + corrupt_count,
+            "verified": False,
+            "cached": False,
+        }
 
     def _object_dir_from_token(self, token: str) -> Path:
         return self.objects_root / token[:2] / token[2:4] / token
@@ -515,13 +646,22 @@ class EncryptedProtectedStorageProvider(StorageProvider):
             handle.flush()
             os.fsync(handle.fileno())
 
-    def _open_manifest(self, folder: Path, token: str) -> dict:
+    def _open_manifest(
+        self,
+        folder: Path,
+        token: str,
+        *,
+        aesgcm: AESGCM | None = None,
+        token_key: bytes | None = None,
+    ) -> dict:
         try:
             raw = (folder / "manifest.bin").read_bytes()
             if len(raw) <= NONCE_BYTES:
                 raise ProtectedIntegrityError("受保护对象清单损坏")
-            key = _subkey(self._require_unlocked(), self.context.workspace_id, "object-encryption")
-            plaintext = AESGCM(key).decrypt(
+            cipher = aesgcm if aesgcm is not None else AESGCM(
+                _subkey(self._require_unlocked(), self.context.workspace_id, "object-encryption")
+            )
+            plaintext = cipher.decrypt(
                 raw[:NONCE_BYTES], raw[NONCE_BYTES:], self._manifest_aad(token))
             value = json.loads(plaintext.decode("utf-8"))
             if not isinstance(value, dict) or value.get("format_version") != OBJECT_FORMAT_VERSION:
@@ -530,7 +670,12 @@ class EncryptedProtectedStorageProvider(StorageProvider):
                 raise ProtectedIntegrityError("受保护对象身份不一致")
             if not isinstance(value.get("object_id"), str) or not isinstance(value.get("object_version"), str):
                 raise ProtectedIntegrityError("受保护对象身份字段无效")
-            if self._object_token(value["object_id"]) != token:
+            expected_token = (
+                self._token_with_key(token_key, value["object_id"])
+                if token_key is not None
+                else self._object_token(value["object_id"])
+            )
+            if expected_token != token:
                 raise ProtectedIntegrityError("受保护对象身份校验失败")
             if not isinstance(value.get("chunks"), list):
                 raise ProtectedIntegrityError("受保护对象分块清单无效")
@@ -542,7 +687,7 @@ class EncryptedProtectedStorageProvider(StorageProvider):
                 if not isinstance(row, dict) or row.get("name") != f"{index:08d}.bin":
                     raise ProtectedIntegrityError("受保护对象分块路径无效")
             return value
-        except ProtectedIntegrityError:
+        except (ProtectedIntegrityError, StorageUnavailableError):
             raise
         except (InvalidTag, OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
             raise ProtectedIntegrityError("受保护对象清单损坏或身份校验失败") from exc
@@ -617,10 +762,12 @@ class EncryptedProtectedStorageProvider(StorageProvider):
             except OSError:
                 if not final.exists():
                     raise
+                self.invalidate_count_cache()
                 current = self._verified_existing_reference(object_id)
                 if current.sha256 != reference.sha256 or current.size_bytes != reference.size_bytes:
                     raise FileExistsError("受保护对象并发写入了不同内容")
                 return current
+            self.invalidate_count_cache()
             return reference
         finally:
             shutil.rmtree(temporary, ignore_errors=True)
@@ -804,17 +951,63 @@ class EncryptedProtectedStorageProvider(StorageProvider):
             stage.close()
 
     def list_objects(self, prefix: str, authorization: StorageAuthorization) -> list[StoredObject]:
+        """Fail-closed enumeration of all protected objects; reuses HKDF subkeys per call."""
         authorization.require(StorageOperation.LIST)
-        self._require_unlocked()
+        aesgcm, token_key, generation = self._enum_key_snapshot()
         if not self.objects_root.exists():
             return []
         rows = []
-        for manifest_path in sorted(self.objects_root.glob("*/*/*/manifest.bin")):
-            token = manifest_path.parent.name
-            reference = self._reference_from_folder(manifest_path.parent, token)
+        for token, folder_path in self._iter_valid_object_paths():
+            self._require_generation(generation)
+            manifest = self._open_manifest(
+                Path(folder_path), token, aesgcm=aesgcm, token_key=token_key,
+            )
+            reference = StoredObject(
+                self.provider_id,
+                manifest["object_id"],
+                manifest["plaintext_sha256"],
+                int(manifest["plaintext_size"]),
+            )
             if reference.object_id.startswith(prefix):
                 rows.append(reference)
+        self._require_generation(generation)
         return sorted(rows, key=lambda row: row.object_id)
+
+    def inspect_objects_status(self, authorization: StorageAuthorization) -> dict:
+        """Tolerant single-pass manifest verification for status diagnostics.
+
+        Excludes .tmp/invalid entries, reuses both HKDF subkeys for this call
+        only, checks _key_generation on every object, and counts corrupt
+        manifests without raising ProtectedIntegrityError.
+        """
+        authorization.require(StorageOperation.LIST)
+        aesgcm, token_key, generation = self._enum_key_snapshot()
+        if not self.objects_root.exists():
+            return {
+                "object_count": 0,
+                "corrupt_object_count": 0,
+                "total_count": 0,
+                "verified": True,
+            }
+        valid_count = 0
+        corrupt_count = 0
+        for token, folder_path in self._iter_valid_object_paths():
+            self._require_generation(generation)
+            try:
+                self._open_manifest(
+                    Path(folder_path), token, aesgcm=aesgcm, token_key=token_key,
+                )
+                valid_count += 1
+            except ProtectedIntegrityError:
+                corrupt_count += 1
+        self._require_generation(generation)
+        self.invalidate_count_cache()
+        return {
+            "object_count": valid_count,
+            "corrupt_object_count": corrupt_count,
+            "total_count": valid_count + corrupt_count,
+            "verified": True,
+        }
 
     def locate_object(self, object_id: str, authorization: StorageAuthorization) -> str:
         authorization.require(StorageOperation.LOCATE)
@@ -859,7 +1052,10 @@ class EncryptedProtectedStorageProvider(StorageProvider):
         authorization.require(StorageOperation.DELETE, destructive=True)
         token, folder, _ = self._object(object_id)
         self._audit("delete_authorized", token=token)
-        shutil.rmtree(folder)
+        try:
+            shutil.rmtree(folder)
+        finally:
+            self.invalidate_count_cache()
 
     def prepare_import_rollback(self, object_id: str, authorization: StorageAuthorization):
         """Private transaction receipt for a NEW random object, usable after lock.
@@ -877,7 +1073,10 @@ class EncryptedProtectedStorageProvider(StorageProvider):
                 folder.resolve().relative_to(root)
                 if folder.is_symlink() or any(p.is_symlink() or (hasattr(p,'is_junction') and p.is_junction()) for p in [folder,*folder.rglob('*')]):
                     raise ProtectedIntegrityError('回滚对象存在链接，拒绝递归删除')
-                shutil.rmtree(folder)
+                try:
+                    shutil.rmtree(folder)
+                finally:
+                    self.invalidate_count_cache()
         return rollback
 
     def migrate_object(self, object_id: str, target: StorageProvider, target_id: str,

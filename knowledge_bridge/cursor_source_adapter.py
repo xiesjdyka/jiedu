@@ -436,12 +436,27 @@ class CursorSourceAdapter:
 
 
 def run(interval=10.0, stop_event=None):
+    from .source_adapters import collector_backoff_delay, collector_generation, collector_wait
     stop = stop_event or _stop
+    idle_streak = 0
     while not stop.is_set():
+        gen = collector_generation("cursor")
+        backoff = False
         try:
             adapter = CursorSourceAdapter()
-            if adapter._load()["policy"] != "paused":
+            if adapter._load()["policy"] == "paused":
+                backoff = True
+            elif not adapter.database.is_file():
+                backoff = True
+            else:
                 adapter.sync()
         except Exception:
             pass
-        stop.wait(interval)
+        if backoff:
+            idle_streak += 1
+            delay = collector_backoff_delay(idle_streak)
+        else:
+            idle_streak = 0
+            delay = max(0.05, float(interval))
+        if collector_wait("cursor", stop, delay, since_generation=gen):
+            idle_streak = 0

@@ -432,7 +432,12 @@ class ClientIdentityRegistry:
                 else:
                     from .four_local_collectors import LocalCompletedCollector
                     adapter = LocalCompletedCollector(local_source,self.context)
+                state_path = getattr(adapter, 'state_path', None)
+                was_absent = not (isinstance(state_path, Path) and state_path.exists())
                 adapter.configure('all', owner_confirmed=True, only_if_absent=True)
+                if was_absent:
+                    from .source_adapters import collector_wake
+                    collector_wake(local_source)
             except (OSError, ValueError, PermissionError):
                 pass
 

@@ -975,15 +975,31 @@ class LocalCompletedCollector:
 
 
 def run(interval=10.0, stop_event=None):
+    from .source_adapters import collector_backoff_delay, collector_generation, collector_wait
     stop = stop_event or _stop
+    idle_streak = 0
     while not stop.is_set():
+        gen = collector_generation("four_local")
+        any_active = False
         for source in SOURCES:
             if stop.is_set():
                 break
             try:
                 adapter = LocalCompletedCollector(source)
                 if adapter._load()["policy"] != "paused":
-                    adapter.sync()
+                    database, _ = adapter._paths()
+                    if database.is_file():
+                        any_active = True
+                        adapter.sync()
+                    elif source == "antigravity":
+                        adapter.sync()
             except Exception:
                 pass
-        stop.wait(interval)
+        if any_active:
+            idle_streak = 0
+            delay = max(0.05, float(interval))
+        else:
+            idle_streak += 1
+            delay = collector_backoff_delay(idle_streak)
+        if collector_wait("four_local", stop, delay, since_generation=gen):
+            idle_streak = 0
