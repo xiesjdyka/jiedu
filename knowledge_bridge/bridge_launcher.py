@@ -10,7 +10,7 @@ import time
 import urllib.request
 import uuid
 from filelock import FileLock, Timeout
-from .process_runtime import atomic_json, identity, matches, terminate_owned, launch_processes, spawn_service, image_processes, wait_identity_exit
+from .process_runtime import atomic_json, identity, matches, terminate_owned, launch_processes, spawn_service, image_processes, wait_identity_exit, update_process_receipt_vault
 from datetime import datetime, timezone
 from pathlib import Path
 from .workspace import resolve_workspace_root
@@ -21,10 +21,10 @@ def now(): return datetime.now(timezone.utc).isoformat()
 
 
 class Launcher:
-    def __init__(self, bridge_dir: Path, vault: Path | None = None):
+    def __init__(self, bridge_dir: Path, vault: Path | None = None, *, local_data: Path | None = None):
         self.bridge_dir = bridge_dir.resolve()
         self.local_data = Path(
-            os.environ.get("KNOWLEDGE_BRIDGE_LOCAL_DATA") or component("control", self.bridge_dir) or self.bridge_dir / "data"
+            local_data or os.environ.get("KNOWLEDGE_BRIDGE_LOCAL_DATA") or component("control", self.bridge_dir) or self.bridge_dir / "data"
         ).expanduser().resolve()
         self.config_path = self.local_data / "knowledge-base.json"
         if vault is None:
@@ -101,6 +101,69 @@ class Launcher:
 
     def _owned(self, record):
         return matches(identity((record or {}).get("pid")), record, self.allowed_images)
+
+    def active_watcher_receipt(self, launch_id: str | None = None) -> dict | None:
+        """Return the live, identity-verified watch receipt for this launch, or None."""
+        token = launch_id or self.load().get("launch_id")
+        if not token or not isinstance(token, str) or not token.isalnum():
+            return None
+        path = self.runtime / f"process-watch-{token}.json"
+        try:
+            record = json.loads(path.read_text("utf-8"))
+            if (
+                not isinstance(record, dict)
+                or record.get("role") != "watch"
+                or record.get("launch_id") != token
+                or record.get("bridge_dir") != str(self.bridge_dir)
+                or record.get("local_data") != str(self.local_data)
+            ):
+                return None
+        except (OSError, ValueError):
+            return None
+        return record if self._owned(record) else None
+
+    def update_runtime_vault(
+        self,
+        target_vault: Path | str,
+        *,
+        launch_id: str | None = None,
+        update_watch_receipt: bool = False,
+        lock_held: bool = False,
+    ) -> dict:
+        """Synchronize bridge-runtime.json and process receipts to a hot-switched vault."""
+        target = str(Path(target_vault).expanduser().resolve())
+
+        def _apply() -> dict:
+            updated = {"runtime_state": False, "console_receipt": False, "watch_receipt": False}
+            state = self.load()
+            token = launch_id or (state.get("launch_id") if isinstance(state, dict) else None)
+            if (
+                isinstance(state, dict)
+                and state
+                and state.get("bridge_dir") == str(self.bridge_dir)
+                and (not launch_id or state.get("launch_id") == launch_id)
+            ):
+                next_state = dict(state)
+                next_state["vault"] = target
+                next_state["observed_at"] = now()
+                self.save(next_state)
+                updated["runtime_state"] = True
+            if isinstance(token, str) and token and token.isalnum():
+                if update_process_receipt_vault(
+                    self.local_data, "console", token, target, bridge_dir=self.bridge_dir
+                ) is not None:
+                    updated["console_receipt"] = True
+                if update_watch_receipt and update_process_receipt_vault(
+                    self.local_data, "watch", token, target, bridge_dir=self.bridge_dir
+                ) is not None:
+                    updated["watch_receipt"] = True
+            return updated
+
+        if lock_held:
+            return _apply()
+        self.runtime.mkdir(parents=True, exist_ok=True)
+        with self.lock:
+            return _apply()
 
     def _observe(self, state):
         health = self.health()

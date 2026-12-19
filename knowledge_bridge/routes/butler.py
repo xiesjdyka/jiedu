@@ -6,6 +6,8 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
+import time
 from functools import wraps
 
 from fastapi import Body, HTTPException, Query, Request
@@ -392,24 +394,110 @@ def butler_delete_session(sid:str,payload:ButlerSessionDelete,request:Request):
     return w._butler_call(lambda:w._butler(request).delete_session(sid,**payload.model_dump()))
 
 
+_SSE_LOCK = threading.Lock()
+_SSE_COND = threading.Condition(_SSE_LOCK)
+_SSE_GENERATION = 0
+_SSE_ACTIVE = 0
+
+
+def sse_generation() -> int:
+    with _SSE_LOCK:
+        return _SSE_GENERATION
+
+
+def active_sse_count() -> int:
+    with _SSE_LOCK:
+        return _SSE_ACTIVE
+
+
+def advance_sse_generation(butler=None) -> int:
+    global _SSE_GENERATION
+    with _SSE_COND:
+        _SSE_GENERATION += 1
+        gen = _SSE_GENERATION
+        _SSE_COND.notify_all()
+    if butler is not None:
+        changed = getattr(butler, 'changed', None)
+        if changed is not None:
+            with changed:
+                changed.notify_all()
+    return gen
+
+
+def wait_sse_drained(butler=None, timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        with _SSE_LOCK:
+            if _SSE_ACTIVE == 0:
+                return True
+        if butler is not None:
+            changed = getattr(butler, 'changed', None)
+            if changed is not None:
+                with changed:
+                    changed.notify_all()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            with _SSE_LOCK:
+                return _SSE_ACTIVE == 0
+        with _SSE_COND:
+            if _SSE_ACTIVE == 0:
+                return True
+            _SSE_COND.wait(timeout=min(remaining, 0.05))
+
+
 async def butler_events(request:Request,sid:str=''):
     from .. import web as w
     import asyncio
     service=w._butler(request)
+    start_gen=sse_generation()
     def frame(kind,payload,seq):return f'id: {seq}\nevent: {kind}\ndata: {json.dumps(payload,ensure_ascii=False)}\n\n'
+    def poll_events(after_seq):
+        changed=getattr(service,'changed',None)
+        lock=getattr(service,'lock',None)
+        if changed is not None and isinstance(lock,type(threading.RLock())):
+            with changed:
+                if sse_generation()!=start_gen:
+                    return None
+                return service.stream_events(sid,after_seq,10)
+        if sse_generation()!=start_gen:
+            return None
+        return service.stream_events(sid,after_seq,10)
     async def events():
+        global _SSE_ACTIVE
+        with _SSE_LOCK:
+            if _SSE_GENERATION!=start_gen:
+                stale=True
+            else:
+                stale=False
+                _SSE_ACTIVE+=1
+        if stale:
+            yield frame('workspace_switching',{'message':'正在切换工作区，请稍候重连'},0)
+            return
         try:
             seq,initial=service.initial_stream(sid)
+            if sse_generation()!=start_gen:
+                yield frame('workspace_switching',{'message':'正在切换工作区，请稍候重连'},seq)
+                return
             yield frame('snapshot',initial,seq)
             while not await request.is_disconnected():
+                if sse_generation()!=start_gen:
+                    yield frame('workspace_switching',{'message':'正在切换工作区，请稍候重连'},seq)
+                    return
                 w._owner_read(request)
-                rows=await asyncio.to_thread(service.stream_events,sid,seq,10)
+                rows=await asyncio.to_thread(poll_events,seq)
+                if rows is None or sse_generation()!=start_gen:
+                    yield frame('workspace_switching',{'message':'正在切换工作区，请稍候重连'},seq)
+                    return
                 w._owner_read(request)
                 if not rows:yield ': keepalive\n\n';continue
                 for row in rows:
                     seq=row['seq'];yield frame(row['kind'],json.loads(row['payload']),seq)
                     if row['kind']=='session_deleted' and row['session']=='*' and json.loads(row['payload'])['id']==sid:return
         except (HTTPException,ValueError):yield frame('unavailable',{'message':'对话已移除或读取身份已失效，请刷新后重试'},0)
+        finally:
+            with _SSE_COND:
+                _SSE_ACTIVE=max(0,_SSE_ACTIVE-1)
+                _SSE_COND.notify_all()
     return StreamingResponse(events(),media_type='text/event-stream',headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
 
 

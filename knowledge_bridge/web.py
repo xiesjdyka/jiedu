@@ -160,6 +160,28 @@ def _stop_workspace_workers(app):
         for event in (_adapter_stop,_codex_adapter_stop,_doubao_adapter_stop,
                       _dsh_adapter_stop,_claude_adapter_stop,_cursor_adapter_stop,_four_adapter_stop,_governance_stop,_evidence_stop):event.set()
 
+
+def _quiesce_workspace_workers(app, *, timeout: float = 15.0) -> list[str]:
+    """Stop workspace workers, bounded-join OUTSIDE _workspace_workers_lock, then prune exited threads."""
+    _stop_workspace_workers(app)
+    with _workspace_workers_lock:
+        workers = list(getattr(app.state, "update_workers", []) or [])
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    current = threading.current_thread()
+    for worker in workers:
+        if worker is current or not worker.is_alive():
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        worker.join(timeout=remaining)
+    still_alive = [worker.name for worker in workers if worker.is_alive()]
+    with _workspace_workers_lock:
+        tracked = getattr(app.state, "update_workers", None)
+        if isinstance(tracked, list):
+            tracked[:] = [worker for worker in tracked if worker.is_alive()]
+    return still_alive
+
 class _SnapshotCache:
     """Per-workspace snapshot cache supporting both sync short-TTL and Stale-While-Revalidate (SWR)."""
     def __init__(self, default_ttl: float = 4.0, default_fresh_ttl: float = 12.0, *, max_entries: int = 128):
@@ -241,20 +263,24 @@ class _SnapshotCache:
         cache_key = (scope_key, name)
         t_ref: list[threading.Thread] = []
 
-        def _run():
-            try:
-                if not self._stop.is_set():
-                    self._compute(scope_key, name, builder)
-            except Exception:
-                pass
-            finally:
-                with self._guard:
-                    self._refreshing.discard(cache_key)
-
         with self._guard:
             if self._stop.is_set() or cache_key in self._refreshing:
                 return False
             self._refreshing.add(cache_key)
+            start_gen = self._gen
+
+            def _run():
+                try:
+                    with self._guard:
+                        if self._stop.is_set() or self._gen != start_gen:
+                            return
+                    self._compute(scope_key, name, builder)
+                except Exception:
+                    pass
+                finally:
+                    with self._guard:
+                        self._refreshing.discard(cache_key)
+
             t = threading.Thread(target=_run, daemon=True, name=thread_name or f"swr-refresh-{name}")
             self._threads = [x for x in self._threads if x.is_alive()]
             self._threads.append(t)
@@ -270,35 +296,41 @@ class _SnapshotCache:
         if not tasks:
             return False
 
-        def _run():
-            for scope_key, name, builder in tasks:
-                if self._stop.is_set():
-                    return
-                cache_key = (scope_key, name)
-                with self._guard:
-                    if self._stop.is_set() or cache_key in self._refreshing:
-                        continue
-                    self._refreshing.add(cache_key)
-                try:
-                    if not self._stop.is_set():
-                        self._compute(scope_key, name, builder)
-                except Exception:
-                    pass
-                finally:
-                    with self._guard:
-                        self._refreshing.discard(cache_key)
-
+        t_ref: list[threading.Thread] = []
         with self._guard:
             if self._stop.is_set():
                 return False
+            seq_gen = self._gen
+
+            def _run():
+                for scope_key, name, builder in tasks:
+                    cache_key = (scope_key, name)
+                    with self._guard:
+                        if self._stop.is_set() or self._gen != seq_gen:
+                            return
+                        if cache_key in self._refreshing:
+                            continue
+                        self._refreshing.add(cache_key)
+                    try:
+                        with self._guard:
+                            if self._stop.is_set() or self._gen != seq_gen:
+                                return
+                        self._compute(scope_key, name, builder)
+                    except Exception:
+                        pass
+                    finally:
+                        with self._guard:
+                            self._refreshing.discard(cache_key)
+
             t = threading.Thread(target=_run, daemon=True, name=thread_name)
             self._threads = [x for x in self._threads if x.is_alive()]
             self._threads.append(t)
+            t_ref.append(t)
         if workers is not None:
             with _workspace_workers_lock:
                 workers[:] = [x for x in workers if x.is_alive() or not str(getattr(x, "name", "")).startswith("swr-")]
-                workers.append(t)
-        t.start()
+                workers.append(t_ref[0])
+        t_ref[0].start()
         return True
 
     def get_swr(self, scope_key: str, name: str, builder, *, fresh_ttl: float | None = None, force_refresh: bool = False, workers: list | None = None, bg_builder=None):
@@ -330,15 +362,25 @@ class _SnapshotCache:
                 ]:
                     self._entries.pop(k, None)
 
-    def close(self):
+    def close(self, timeout: float = 1.5) -> list[str]:
         self._stop.set()
         with self._guard:
             threads = list(self._threads)
+        deadline = time.monotonic() + max(0.0, float(timeout))
         for t in threads:
-            t.join(timeout=1.5)
+            if not t.is_alive() or t is threading.current_thread():
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            t.join(timeout=remaining)
         with self._guard:
             self._threads = [x for x in self._threads if x.is_alive()]
+            still_alive = [str(getattr(x, "name", "") or "swr-thread") for x in self._threads]
+            if not self._threads and len(self._flight_locks) > 64:
+                self._flight_locks = {k: v for k, v in self._flight_locks.items() if v.locked()}
         self._stop.clear()
+        return still_alive
 
 class _WikiAsyncSnapshot:
     """Stale-while-revalidate Wiki status snapshot with generation guard and managed threads."""
@@ -375,28 +417,32 @@ class _WikiAsyncSnapshot:
             return value
 
     def warm_async(self, ws_key: str, builder, *, workers: list | None = None):
-        if self._stop.is_set():
-            return False
+        t_ref: list[threading.Thread] = []
         with self._guard:
-            if ws_key in self._refreshing:
+            if self._stop.is_set() or ws_key in self._refreshing:
                 return False
             self._refreshing.add(ws_key)
-        def _run():
-            try:
-                if not self._stop.is_set():
+            start_gen = self._gen
+
+            def _run():
+                try:
+                    with self._guard:
+                        if self._stop.is_set() or self._gen != start_gen:
+                            return
                     self._compute(ws_key, builder)
-            except Exception:
-                pass
-            finally:
-                with self._guard:
-                    self._refreshing.discard(ws_key)
-        t = threading.Thread(target=_run, daemon=True, name="wiki-status-warmup")
-        with self._guard:
+                except Exception:
+                    pass
+                finally:
+                    with self._guard:
+                        self._refreshing.discard(ws_key)
+
+            t = threading.Thread(target=_run, daemon=True, name="wiki-status-warmup")
             self._threads = [x for x in self._threads if x.is_alive()]
             self._threads.append(t)
+            t_ref.append(t)
         if workers is not None:
-            workers.append(t)
-        t.start()
+            workers.append(t_ref[0])
+        t_ref[0].start()
         return True
 
     def get(self, ws_key: str, builder, *, force_refresh: bool = False) -> dict:
@@ -422,13 +468,25 @@ class _WikiAsyncSnapshot:
             else:
                 self._entries.pop(ws_key, None)
 
-    def close(self):
+    def close(self, timeout: float = 1.0) -> list[str]:
         self._stop.set()
         with self._guard:
             threads = list(self._threads)
+        deadline = time.monotonic() + max(0.0, float(timeout))
         for t in threads:
-            t.join(timeout=1.0)
+            if not t.is_alive() or t is threading.current_thread():
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            t.join(timeout=remaining)
+        with self._guard:
+            self._threads = [x for x in self._threads if x.is_alive()]
+            still_alive = [str(getattr(x, "name", "") or "wiki-status-warmup") for x in self._threads]
+            if not self._threads and len(self._flight_locks) > 32:
+                self._flight_locks = {k: v for k, v in self._flight_locks.items() if v.locked()}
         self._stop.clear()
+        return still_alive
 
 _STATUS_CACHE = _SnapshotCache(default_ttl=4.0)
 
@@ -602,8 +660,10 @@ async def lifespan(app):
     app.state.update_workers=workers
     app.state.update_test_mode=os.environ.get('KNOWLEDGE_BRIDGE_PROTECTION_TEST_MODE')=='1'
     from .update_web import WebUpdateCoordinator
+    from .workspace_switch import WorkspaceSwitchCoordinator
     app.state.update_coordinator=WebUpdateCoordinator(app,active_workspace(),
         lambda:_stop_workspace_workers(app),lambda:_start_workspace_workers(app))
+    app.state.workspace_switch=WorkspaceSwitchCoordinator(app)
     if active_workspace().initialized:
         ws = active_workspace()
         bundle = _build_workspace_state(ws, test_mode=app.state.update_test_mode, start_workers=False)
@@ -630,6 +690,8 @@ async def lifespan(app):
     # Isolated protection fixtures never contact the real release channel.
     if not app.state.update_test_mode:_update_service().startup_check()
     yield
+    switch_coord=getattr(app.state,'workspace_switch',None)
+    if switch_coord is not None:switch_coord.close(timeout=5.0)
     _STATUS_CACHE.close()
     _WIKI_SNAPSHOT.close()
     if _online_updater:_online_updater.close()
@@ -658,10 +720,31 @@ _LOCAL_ADMIN_MUTATIONS=(
     '/api/codex-archive/', '/api/hermes-archive/',
 )
 
+def _is_workspace_switch_post(path:str,method:str)->bool:
+    return method=='POST' and path=='/api/knowledge-base/switch'
+
+
+def _is_workspace_switch_status(path:str,method:str)->bool:
+    prefix='/api/knowledge-base/switch/'
+    return method in {'GET','HEAD'} and path.startswith(prefix) and '/' not in path[len(prefix):] and bool(path[len(prefix):])
+
+
+def _switch_coordinator(target_app=None):
+    target_app=target_app or app
+    coord=getattr(target_app.state,'workspace_switch',None)
+    if coord is None:
+        from .workspace_switch import WorkspaceSwitchCoordinator
+        coord=WorkspaceSwitchCoordinator(target_app)
+        target_app.state.workspace_switch=coord
+    return coord
+
+
 @app.middleware("http")
 async def workspace_boundary(request:Request,call_next):
     path=request.url.path.rstrip("/") or "/"
     update_path=path=='/api/software-update' or path.startswith('/api/software-update/')
+    switch_status_path=_is_workspace_switch_status(path,request.method)
+    switch_path=_is_workspace_switch_post(path,request.method) or switch_status_path
     image_upload=(request.method=='POST' and bool(re.fullmatch(r'/api/butler/sessions/[a-f0-9]{32}/attachments',path)))
     if path.startswith('/api/butler/') and request.method=='POST':
         limit=(8 if image_upload else 3)*1024*1024
@@ -674,12 +757,12 @@ async def workspace_boundary(request:Request,call_next):
             body.extend(chunk)
         request._body=bytes(body)
 
-    if path.startswith("/api") and not update_path and path not in _WORKSPACE_FREE_API_PATHS and not active_workspace().initialized:
+    if path.startswith("/api") and not update_path and not switch_status_path and path not in _WORKSPACE_FREE_API_PATHS and not active_workspace().initialized:
         return JSONResponse(status_code=409,content={
             "status":"workspace_required", "error":"workspace_not_initialized",
             **workspace_runtime_status(),
         })
-    if path.startswith("/api") and not update_path and path not in _WORKSPACE_FREE_API_PATHS and not getattr(app.state,"knowledge_objects",None):
+    if path.startswith("/api") and not update_path and not switch_status_path and path not in _WORKSPACE_FREE_API_PATHS and not getattr(app.state,"knowledge_objects",None):
         return JSONResponse(status_code=409,content={"error":"workspace_restart_required","message":"工作区已初始化，请重启并加载后继续"})
     if request.method=='POST' and (path.startswith('/api/memory/candidates') or path.startswith('/api/memory/writer')):
         try:_same_origin(request);_owner(request,refresh=True)
@@ -718,7 +801,7 @@ async def workspace_boundary(request:Request,call_next):
     if (path.startswith("/api/protection") or path.startswith("/api/client-access") or
         path.startswith("/api/local-ai") or path.startswith("/api/local-sources") or path.startswith("/api/memory") or path.startswith('/api/wiki') or
         path.startswith("/api/session") or path.startswith("/api/original-archives") or path.startswith('/api/codex-archive') or path.startswith('/api/hermes-archive') or
-        path.startswith('/api/butler') or update_path or path.startswith("/api/knowledge-objects") or path.startswith('/api/search') or path.startswith('/api/document')):
+        path.startswith('/api/butler') or update_path or switch_path or path.startswith("/api/knowledge-objects") or path.startswith('/api/search') or path.startswith('/api/document')):
         response.headers["Cache-Control"]="no-store, max-age=0"
         response.headers["Pragma"]="no-cache"
         response.headers["X-Content-Type-Options"]="nosniff"
@@ -728,11 +811,29 @@ async def workspace_boundary(request:Request,call_next):
 async def update_admission_boundary(request:Request,call_next):
     path=request.url.path.rstrip('/') or '/'
     coordinator=getattr(app.state,'update_coordinator',None)
+    switch_coord=getattr(app.state,'workspace_switch',None)
+    is_switch_post=_is_workspace_switch_post(path,request.method)
+    is_switch_status=_is_workspace_switch_status(path,request.method)
+    if path.startswith('/api') and switch_coord is not None and switch_coord.in_commit_window():
+        if path!='/api/health' and not is_switch_status:
+            return JSONResponse(
+                status_code=503,
+                content={'error':'workspace_switching','message':'正在切换知识库，请稍后重试'},
+                headers={'Retry-After':'1','Cache-Control':'no-store, max-age=0'},
+            )
     exempt=(not path.startswith('/api') or path=='/api/health' or
+        is_switch_post or is_switch_status or
         path=='/api/software-update' or path.startswith(('/api/software-update/','/api/protection/')) or
         path.endswith('/cancel') or (request.method in {'GET','HEAD'} and ('/jobs/' in path or '/tasks/' in path)))
     if not coordinator or exempt:return await call_next(request)
     if not coordinator.admission.enter():
+        holder=coordinator.mutation_token.holder() if hasattr(coordinator,'mutation_token') else None
+        if holder and holder.get('owner')=='workspace_switch':
+            return JSONResponse(
+                status_code=503,
+                content={'error':'workspace_switching','message':'正在切换知识库，请稍后重试'},
+                headers={'Retry-After':'1','Cache-Control':'no-store, max-age=0'},
+            )
         return JSONResponse(status_code=503,content={'error':'update_preparing',
             'message':'正在准备更新，当前任务完成后会自动继续。可在更新提示中取消本次更新。'},headers={'Retry-After':'2'})
     try:return await call_next(request)

@@ -234,6 +234,12 @@ class EvidenceIndexBuildRequest(BaseModel):
 class KnowledgeBaseRequest(BaseModel):path:str;core_files:list[str]=[];owner_confirmed:bool=False
 
 
+class WorkspaceSwitchRequest(BaseModel):
+    path:str=Field(min_length=1,max_length=4096)
+    owner_confirmed:bool=Field(default=False,strict=True)
+    on_busy:Literal['wait','cancel','abort']='wait'
+
+
 class ImportDiagnosticRequest(BaseModel):path:str
 
 
@@ -532,6 +538,62 @@ def api_initialize_knowledge_base(request:KnowledgeBaseRequest):
     except ValueError as e:raise HTTPException(400,str(e))
 
 
+def api_switch_knowledge_base(payload:WorkspaceSwitchRequest,request:Request):
+    from .. import web as w
+    from ..package_layout import component
+    from ..workspace_switch import WorkspaceSwitchConflict
+    w._same_origin(request)
+    if not w.active_workspace().initialized or getattr(request.app.state,'knowledge_objects',None) is None:
+        raise HTTPException(409,'尚未加载工作区，请先完成初始化或连接并重启')
+    w._owner(request,refresh=True)
+    if payload.owner_confirmed is not True:
+        raise HTTPException(403,'切换知识库需要 Owner 确认')
+    if component('workspace',w.ROOT) is not None:
+        raise HTTPException(409,'便携独立目录模式不支持运行期热切换工作区')
+    if not payload.path.strip():
+        raise HTTPException(400,'请选择有效的知识库文件夹路径')
+    coordinator=w._switch_coordinator(request.app)
+    try:
+        result=coordinator.start_switch(payload.path,on_busy=payload.on_busy)
+    except WorkspaceSwitchConflict as exc:
+        raise HTTPException(409,detail={'error':exc.error_code,'message':str(exc),'holder':exc.holder}) from exc
+    except ValueError as exc:
+        raise HTTPException(400,str(exc)) from exc
+    return JSONResponse(
+        status_code=202,
+        content=result,
+        headers={'Cache-Control':'no-store, max-age=0','Pragma':'no-cache','X-Content-Type-Options':'nosniff'},
+    )
+
+
+def api_switch_knowledge_base_status(operation_id:str,request:Request):
+    from .. import web as w
+    if request.url.hostname not in {'127.0.0.1','localhost','::1'}:
+        raise HTTPException(403,'只接受本机直接连接')
+    peer=(request.client.host if request.client else '')
+    allowed_peers={'127.0.0.1','::1'}
+    if getattr(request.app.state,'update_test_mode',False):
+        allowed_peers={'127.0.0.1','::1','testclient'}
+    if peer not in allowed_peers or request.headers.get('forwarded') or request.headers.get('x-forwarded-for'):
+        raise HTTPException(403,'只接受本机直接连接')
+    origin=request.headers.get('origin')
+    if origin is not None:
+        expected=f"{request.url.scheme}://{request.headers.get('host','')}"
+        if origin.rstrip('/')!=expected:
+            raise HTTPException(403,'请求来源未通过本机同源校验')
+    if request.headers.get('sec-fetch-site') not in {None,'same-origin','none'}:
+        raise HTTPException(403,'请求不是本机页面的同源操作')
+    coordinator=w._switch_coordinator(request.app)
+    record=coordinator.get_operation(operation_id)
+    if record is None:
+        raise HTTPException(404,'切换任务不存在或已过期')
+    return JSONResponse(
+        status_code=200,
+        content=record,
+        headers={'Cache-Control':'no-store, max-age=0','Pragma':'no-cache','X-Content-Type-Options':'nosniff'},
+    )
+
+
 def api_import_diagnostic(request:ImportDiagnosticRequest):
     from .. import web as w
     try:return w.diagnose_import(request.path)
@@ -696,6 +758,8 @@ def register(w):
     w.app.post('/api/knowledge-base/select-folder')(api_select_knowledge_base)
     w.app.post('/api/knowledge-base/connect')(api_connect_knowledge_base)
     w.app.post('/api/knowledge-base/initialize')(api_initialize_knowledge_base)
+    w.app.post('/api/knowledge-base/switch')(api_switch_knowledge_base)
+    w.app.get('/api/knowledge-base/switch/{operation_id}')(api_switch_knowledge_base_status)
     w.app.post('/api/knowledge-base/import-diagnostic')(api_import_diagnostic)
     w.app.post('/api/knowledge-base/build-index')(api_build_knowledge_base_index)
     w.app.get('/api/knowledge-base/index-tasks/{task_id}')(api_knowledge_base_index_task)
@@ -735,6 +799,7 @@ def register(w):
         ("relation_graph", relation_graph),
         ("EvidenceIndexBuildRequest", EvidenceIndexBuildRequest),
         ("KnowledgeBaseRequest", KnowledgeBaseRequest),
+        ("WorkspaceSwitchRequest", WorkspaceSwitchRequest),
         ("ImportDiagnosticRequest", ImportDiagnosticRequest),
         ("CoreFilesRequest", CoreFilesRequest),
         ("GovernanceRequest", GovernanceRequest),
@@ -758,6 +823,8 @@ def register(w):
         ("api_select_knowledge_base", api_select_knowledge_base),
         ("api_connect_knowledge_base", api_connect_knowledge_base),
         ("api_initialize_knowledge_base", api_initialize_knowledge_base),
+        ("api_switch_knowledge_base", api_switch_knowledge_base),
+        ("api_switch_knowledge_base_status", api_switch_knowledge_base_status),
         ("api_import_diagnostic", api_import_diagnostic),
         ("api_build_knowledge_base_index", api_build_knowledge_base_index),
         ("api_knowledge_base_index_task", api_knowledge_base_index_task),

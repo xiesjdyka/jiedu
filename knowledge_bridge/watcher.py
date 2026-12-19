@@ -1,4 +1,5 @@
-import logging,os,threading,time
+from collections import deque
+import gc,logging,os,threading,time
 from pathlib import Path
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
@@ -123,38 +124,227 @@ class Handler(FileSystemEventHandler):
                 completed.append(scope)
         with self._lock:self._scope_pending.difference_update(completed)
         return result|{'scope_manifests':completed}
-def run(stop_event=None):
-    # 启动只建立监听，不扫描或重建已有知识库。完整刷新必须由用户明确触发。
-    from .process_runtime import publish_process
-    if not active_workspace().initialized: publish_process("watch",ready=True)
-    stop_event=stop_event or threading.Event()
-    while not active_workspace().initialized:
-        if stop_event.wait(1):return
-    if stop_event.is_set():return
-    recover_index_writer();handler=Handler();observer=Observer()
+def _start_observer(vault: Path, handler: Handler) -> Observer:
+    observer = Observer()
     # Subscribe only to user-facing knowledge roots.  Watching the whole vault
     # also receives every LanceDB, audit and runtime write before Handler can
     # reject it, which can saturate one core during an incremental generation.
-    vault=Path(_p("VAULT"))
     for name in WATCH_ROOTS:
-        path=vault/name
-        if path.is_dir():observer.schedule(handler,str(path),recursive=True)
+        path = vault / name
+        if path.is_dir():
+            observer.schedule(handler, str(path), recursive=True)
     observer.start()
-    publish_process("watch",ready=True)
+    return observer
+
+
+def _stop_observer(observer: Observer | None, handler: Handler, *, flush_timeout: float | None = None) -> bool:
+    stopped = True
+    if observer is not None:
+        observer.stop()
+        observer.join(timeout=5.0 if flush_timeout is not None else None)
+        stopped = not observer.is_alive()
+    deadline = (time.monotonic() + max(0.0, float(flush_timeout))) if flush_timeout is not None else None
+    while True:
+        try:
+            result = handler.flush(force=True)
+        except Exception:
+            logging.getLogger(__name__).exception('Watcher final flush failed')
+            break
+        if not result or result.get('status') != 'index_busy':
+            break
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        # An existing writer keeps ownership. Preserve pending paths and
+        # wait; the update helper may time out but must never force exit.
+        time.sleep(.15)
+    return bool(stopped)
+
+
+def run(stop_event=None):
+    # 启动只建立监听，不扫描或重建已有知识库。完整刷新必须由用户明确触发。
+    from .process_runtime import publish_process
+    from .workspace import load_workspace, local_path, switch_runtime_workspace_isolated
+    from .workspace_switch import (
+        read_watch_switch_command,
+        watch_switch_command_path,
+        write_watch_switch_ack,
+    )
+
+    if not active_workspace().initialized:
+        publish_process("watch", ready=True)
+    stop_event = stop_event or threading.Event()
+    while not active_workspace().initialized:
+        if stop_event.wait(1):
+            return
+    if stop_event.is_set():
+        return
+    recover_index_writer()
+    handler = Handler()
+    vault = Path(_p("VAULT")).resolve()
+    observer: Observer | None = _start_observer(vault, handler)
+    publish_process("watch", ready=True, vault=vault)
+
+    bridge_dir = Path(__file__).resolve().parents[1]
+    quiesced_cmd: dict | None = None
+    quiesced_prev_vault: Path = vault
+    cmd_missing_since: float | None = None
+    handled_ops: deque[str] = deque(maxlen=64)
+
     try:
-        while not stop_event.wait(.5):
-            try:handler.flush()
-            except Exception:
-                logging.getLogger(__name__).exception('Watcher update failed; pending paths retained for retry')
-    except KeyboardInterrupt:pass
+        while not stop_event.wait(0.1 if quiesced_cmd is not None else 0.25):
+            launch_id = os.environ.get("KNOWLEDGE_BRIDGE_LAUNCH_ID")
+            if launch_id:
+                local_data = Path(local_path()).resolve()
+                cmd_path = watch_switch_command_path(local_data)
+                try:
+                    cmd = read_watch_switch_command(local_data, launch_id, bridge_dir=bridge_dir)
+                    cmd_read_error = False
+                except (OSError, ValueError, TypeError):
+                    cmd = None
+                    cmd_read_error = True
+                if quiesced_cmd is None:
+                    if cmd and cmd.get("action") == "quiesce" and cmd.get("operation_id") not in handled_ops:
+                        quiesce_op = cmd["operation_id"]
+                        try:
+                            stopped = _stop_observer(observer, handler, flush_timeout=5.0)
+                            if not stopped:
+                                raise RuntimeError("文件监听线程未能在限定时间内停止")
+                            observer = None
+                            gc.collect()
+                            quiesced_cmd = cmd
+                            quiesced_prev_vault = vault
+                            cmd_missing_since = None
+                            write_watch_switch_ack(local_data, cmd, state="quiesced", vault=vault)
+                        except Exception as exc:
+                            logging.getLogger(__name__).exception(
+                                "Watch hot-switch quiesce failed; keeping previous vault"
+                            )
+                            quiesced_cmd = None
+                            cmd_missing_since = None
+                            if observer is None or not observer.is_alive():
+                                try:
+                                    handler = Handler()
+                                    observer = _start_observer(vault, handler)
+                                    publish_process("watch", ready=True, vault=vault)
+                                except Exception:
+                                    logging.getLogger(__name__).exception(
+                                        "Watch hot-switch quiesce recovery failed"
+                                    )
+                            try:
+                                write_watch_switch_ack(
+                                    local_data, cmd, state="failed", vault=vault, error=str(exc)
+                                )
+                            except Exception:
+                                logging.getLogger(__name__).exception(
+                                    "Watch hot-switch quiesce failed ack write failed"
+                                )
+                            handled_ops.append(quiesce_op)
+                        continue
+                else:
+                    op_id = quiesced_cmd["operation_id"]
+                    same_op = bool(cmd is not None and cmd.get("operation_id") == op_id)
+                    expired = time.time() >= float(quiesced_cmd.get("expires_at_epoch") or 0.0)
+                    if same_op and cmd.get("action") == "commit":
+                        try:
+                            target_root = Path(cmd["to_vault"]).resolve()
+                            target_ctx = load_workspace(target_root)
+                            expected_id = cmd.get("to_workspace_id")
+                            if expected_id and target_ctx.workspace_id != expected_id:
+                                raise ValueError("目标工作区身份与切换指令不一致")
+                            os.environ["KNOWLEDGE_BRIDGE_VAULT"] = str(target_root)
+                            switch_runtime_workspace_isolated(target_ctx, notify=True)
+                            recover_index_writer()
+                            vault = target_root
+                            handler = Handler()
+                            observer = _start_observer(vault, handler)
+                            publish_process("watch", ready=True, vault=vault)
+                            write_watch_switch_ack(local_data, cmd, state="committed", vault=vault)
+                        except Exception as exc:
+                            logging.getLogger(__name__).exception("Watch hot-switch commit failed; resuming previous vault")
+                            if observer is not None:
+                                try:
+                                    _stop_observer(observer, handler, flush_timeout=2.0)
+                                except Exception:
+                                    logging.getLogger(__name__).exception("Stopping partial target observer failed")
+                                observer = None
+                            try:
+                                prev_root = quiesced_prev_vault
+                                prev_ctx = load_workspace(prev_root)
+                                os.environ["KNOWLEDGE_BRIDGE_VAULT"] = str(prev_root)
+                                switch_runtime_workspace_isolated(prev_ctx, notify=True)
+                                vault = prev_root
+                                handler = Handler()
+                                observer = _start_observer(vault, handler)
+                                publish_process("watch", ready=True, vault=vault)
+                            except Exception:
+                                logging.getLogger(__name__).exception("Watch hot-switch fallback resume failed")
+                            try:
+                                write_watch_switch_ack(local_data, quiesced_cmd, state="failed", vault=vault, error=str(exc))
+                            except Exception:
+                                logging.getLogger(__name__).exception("Watch hot-switch commit failed ack write failed")
+                        handled_ops.append(op_id)
+                        quiesced_cmd = None
+                        cmd_missing_since = None
+                        continue
+
+                    if cmd is not None:
+                        cmd_missing_since = None
+                        other_op = not same_op
+                    else:
+                        other_op = False
+                        if cmd_read_error:
+                            cmd_missing_since = None
+                        else:
+                            try:
+                                os.lstat(cmd_path)
+                                cmd_file_absent = False
+                            except FileNotFoundError:
+                                cmd_file_absent = True
+                            except OSError:
+                                cmd_file_absent = False
+                            if cmd_file_absent:
+                                if cmd_missing_since is None:
+                                    cmd_missing_since = time.monotonic()
+                            else:
+                                cmd_missing_since = None
+
+                    missing_too_long = (
+                        cmd_missing_since is not None and (time.monotonic() - cmd_missing_since) >= 1.0
+                    )
+                    if (same_op and cmd.get("action") == "resume") or other_op or expired or missing_too_long:
+                        try:
+                            if observer is not None:
+                                _stop_observer(observer, handler, flush_timeout=2.0)
+                                observer = None
+                            prev_root = quiesced_prev_vault
+                            prev_ctx = load_workspace(prev_root)
+                            os.environ["KNOWLEDGE_BRIDGE_VAULT"] = str(prev_root)
+                            switch_runtime_workspace_isolated(prev_ctx, notify=True)
+                            vault = prev_root
+                            handler = Handler()
+                            observer = _start_observer(vault, handler)
+                            publish_process("watch", ready=True, vault=vault)
+                            write_watch_switch_ack(local_data, quiesced_cmd, state="resumed", vault=vault)
+                        except Exception as exc:
+                            logging.getLogger(__name__).exception("Watch hot-switch resume failed")
+                            try:
+                                write_watch_switch_ack(local_data, quiesced_cmd, state="failed", vault=vault, error=str(exc))
+                            except Exception:
+                                logging.getLogger(__name__).exception("Watch hot-switch resume failed ack write failed")
+                        handled_ops.append(op_id)
+                        quiesced_cmd = None
+                        cmd_missing_since = None
+                        continue
+                    continue
+            if observer is not None:
+                try:
+                    handler.flush()
+                except Exception:
+                    logging.getLogger(__name__).exception('Watcher update failed; pending paths retained for retry')
+    except KeyboardInterrupt:
+        pass
     finally:
         # Finish the current flush, stop admitting new file events, and only
         # then persist the last pending batch before acknowledging shutdown.
-        observer.stop();observer.join()
-        while True:
-            result=handler.flush(force=True)
-            if not result or result.get('status')!='index_busy':break
-            # An existing writer keeps ownership. Preserve pending paths and
-            # wait; the update helper may time out but must never force exit.
-            time.sleep(.15)
-    observer.join()
+        if observer is not None:
+            _stop_observer(observer, handler, flush_timeout=None)

@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 import uuid
 
 
@@ -18,8 +19,18 @@ def atomic_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    try:
+        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        for delay in (0.025, 0.05, 0.1, 0.2, 0.4, None):
+            try:
+                os.replace(temporary, path)
+                return
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in {5, 32, 33} or delay is None:
+                    raise
+                time.sleep(delay)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _kernel():
@@ -351,15 +362,52 @@ def launch_processes(token, allowed_images):
     return records
 
 
-def publish_process(role, *, ready=False):
+def publish_process(role, *, ready=False, vault=None):
     token = os.environ.get("KNOWLEDGE_BRIDGE_LAUNCH_ID")
     if not token:
         return
     record = identity(os.getpid())
     if not record:
         raise RuntimeError("无法记录服务启动身份")
+    vault_path = str(Path(vault).expanduser().resolve()) if vault is not None else os.environ["KNOWLEDGE_BRIDGE_VAULT"]
+    local_data = os.environ.get("KNOWLEDGE_BRIDGE_LOCAL_DATA")
+    if not local_data:
+        from .workspace import local_path
+        local_data = str(local_path().resolve())
     record.update(role=role, launch_id=token, ready=ready,
-                  vault=os.environ["KNOWLEDGE_BRIDGE_VAULT"],
+                  vault=vault_path,
                   bridge_dir=str(Path(__file__).resolve().parents[1]),
-                  local_data=os.environ["KNOWLEDGE_BRIDGE_LOCAL_DATA"])
+                  local_data=local_data)
     atomic_json(Path(record["local_data"]) / "runtime" / f"process-{role}-{token}.json", record)
+
+
+def update_process_receipt_vault(local_data, role, launch_id, vault, *, bridge_dir=None):
+    """Update only the vault field of an existing process receipt while preserving birth identity."""
+    if role not in {"console", "watch"} or not isinstance(launch_id, str) or not launch_id or not launch_id.isalnum():
+        return None
+    resolved_local = Path(local_data).expanduser().resolve()
+    resolved_bridge = (
+        Path(bridge_dir).expanduser().resolve()
+        if bridge_dir is not None
+        else Path(__file__).resolve().parents[1]
+    )
+    path = resolved_local / "runtime" / f"process-{role}-{launch_id}.json"
+    try:
+        if not path.is_file():
+            return None
+        record = json.loads(path.read_text("utf-8"))
+        if not isinstance(record, dict):
+            return None
+        if (
+            record.get("role") != role
+            or record.get("launch_id") != launch_id
+            or record.get("bridge_dir") != str(resolved_bridge)
+            or record.get("local_data") != str(resolved_local)
+        ):
+            return None
+    except (OSError, ValueError):
+        return None
+    updated = dict(record)
+    updated["vault"] = str(Path(vault).expanduser().resolve())
+    atomic_json(path, updated)
+    return updated
