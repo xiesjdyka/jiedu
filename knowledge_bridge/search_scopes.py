@@ -118,6 +118,32 @@ def _declared_document_role(path: Path) -> str:
     return ''
 
 
+@lru_cache(maxsize=4096)
+def _cached_file_sha256(path_text: str, dev: int, ino: int, size: int, mtime_ns: int, ctime_ns: int) -> str:
+    return hashlib.sha256(Path(path_text).read_bytes()).hexdigest()
+
+
+@lru_cache(maxsize=4096)
+def _cached_manifest_text(path_text: str, dev: int, ino: int, size: int, mtime_ns: int, ctime_ns: int) -> str:
+    return Path(path_text).read_text('utf-8')
+
+
+def _file_sha256_cached(path: Path) -> str:
+    st = path.stat()
+    return _cached_file_sha256(str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _fast_relative(path: Path, resolved_root: Path) -> str | None:
+    """Compute POSIX path relative to resolved_root without redundant resolve() syscalls."""
+    try:
+        return path.relative_to(resolved_root).as_posix()
+    except ValueError:
+        try:
+            return path.resolve().relative_to(resolved_root).as_posix()
+        except (OSError, ValueError):
+            return None
+
+
 def _canonical_evidence_selection(context: WorkspaceContext) -> tuple[list[Path],dict]:
     """Return selected evidence and auditable reason counts.
 
@@ -125,45 +151,64 @@ def _canonical_evidence_selection(context: WorkspaceContext) -> tuple[list[Path]
     readable attachments. Markdown outside every registered archive remains
     eligible as independent evidence. Exact byte duplicates are selected once.
     """
-    root=context.raw_archive;resolved_root=root.resolve()
+    root=context.raw_archive
     audit=Counter()
     if not root.exists():return [],{'selected':0,'reasons':{}}
+    resolved_ctx_root=context.root.resolve()
+    resolved_root=root.resolve()
     chosen={};attachments={};registered_roots=[];manifests=[];excluded_digests=set()
-    for manifest_path in sorted(root.rglob('manifest.json')):
-        relative=manifest_path.relative_to(context.root)
+    manifest_paths=[];md_paths=[];dir_files={}
+    for folder,dirs,names in os.walk(resolved_root,topdown=True,followlinks=False):
+        parent=Path(folder)
+        dirs.sort()
+        name_set=set(names)
+        dir_files[parent]=name_set
+        if 'manifest.json' in name_set:
+            manifest_paths.append(parent/'manifest.json')
+        for name in sorted(names):
+            if name.casefold().endswith('.md'):
+                md_paths.append(parent/name)
+    manifest_paths.sort()
+    md_paths.sort()
+    for manifest_path in manifest_paths:
+        relative=manifest_path.relative_to(resolved_ctx_root)
         if any(part in EXCLUDED_PARTS for part in relative.parts):audit['manifest_hidden']+=1;continue
-        try:manifest=json.loads(manifest_path.read_text('utf-8'))
+        try:
+            st=manifest_path.stat()
+            manifest=json.loads(_cached_manifest_text(str(manifest_path),st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns))
         except (OSError,ValueError,UnicodeError):audit['manifest_invalid']+=1;continue
         manifests.append((manifest_path,manifest))
     blocked=exclusion_aliases([row for _,row in manifests],getattr(context,'state',context.root/'.jiedu'/'state'))
     for manifest_path,manifest in manifests:
         metadata=manifest_path.parent;archive=metadata.parent if metadata.name=='03_元数据' else metadata
-        registered_roots.append(archive.resolve())
+        registered_roots.append(archive)
         reason=exclusion_reason(manifest,blocked,metadata)
         if reason:
             if reason!='no_public_messages':audit['manifest_explicitly_excluded']+=1
             audit['manifest_excluded_'+reason]+=1
             for path in (archive/'01_对话'/'conversation.md',archive/'02_标准化对话'/'conversation.md',archive/'conversation.md'):
+                if 'conversation.md' not in dir_files.get(path.parent,()):continue
                 try:
-                    stat=path.stat();excluded_digests.add(_content_digest(str(path),stat.st_size,stat.st_mtime_ns))
+                    st=path.stat();excluded_digests.add(_content_digest(str(path),st.st_size,st.st_mtime_ns))
                 except OSError:pass
             continue
         identity=str(manifest.get('session_key') or manifest.get('session_id') or manifest.get('source_session_id') or '')
-        if not identity:identity=hashlib.sha256(str(archive.relative_to(root)).encode('utf-8')).hexdigest()
+        if not identity:identity=hashlib.sha256(str(archive.relative_to(resolved_root)).encode('utf-8')).hexdigest()
         candidates=(archive/'01_对话'/'conversation.md',archive/'02_标准化对话'/'conversation.md',archive/'conversation.md')
-        conversation=next((path for path in candidates if path.is_file()),None)
+        conversation=next((path for path in candidates if 'conversation.md' in dir_files.get(path.parent,())),None)
         if conversation:
             priority=candidates.index(conversation);current=chosen.get(identity)
             if current is None or priority<current[0]:
                 if current is not None:audit['canonical_identity_replaced']+=1
                 chosen[identity]=(priority,conversation)
             else:audit['canonical_identity_duplicate']+=1
-        ledgers=[metadata/'attachments.jsonl',metadata/'messages.jsonl']
-        for ledger in ledgers:
-            if not ledger.is_file():continue
+        meta_names=dir_files.get(metadata,())
+        for ledger_name in ('attachments.jsonl','messages.jsonl'):
+            if ledger_name not in meta_names:continue
+            ledger=metadata/ledger_name
             try:
-                stat=ledger.stat()
-                specs=_ledger_attachment_specs(str(ledger),(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns))
+                st=ledger.stat()
+                specs=_ledger_attachment_specs(str(ledger),(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns))
             except (OSError,ValueError,UnicodeError):continue
             for spec in specs:
                 if not isinstance(spec,dict) or str(spec.get('status') or 'available').casefold() not in {'available','mapped'}:continue
@@ -184,7 +229,7 @@ def _canonical_evidence_selection(context: WorkspaceContext) -> tuple[list[Path]
                 # would duplicate the canonical message projection. Markdown
                 # attachments are independently readable derived material.
                 if resolved.is_file() and resolved.suffix.casefold()=='.md':
-                    try:digest=hashlib.sha256(resolved.read_bytes()).hexdigest()
+                    try:digest=_file_sha256_cached(resolved)
                     except OSError:continue
                     previous=attachments.get(digest)
                     if previous is None or len(str(resolved))<len(str(previous)):attachments[digest]=resolved
@@ -192,12 +237,12 @@ def _canonical_evidence_selection(context: WorkspaceContext) -> tuple[list[Path]
     for _,path in sorted(chosen.values(),key=lambda item:str(item[1])):candidates.append(('canonical',path))
     for path in sorted(set(attachments.values())):candidates.append(('attachment',path))
     registered_root_set=set(registered_roots)
-    for path in sorted(root.rglob('*.md')):
-        relative=path.relative_to(context.root)
+    for path in md_paths:
+        relative=path.relative_to(resolved_ctx_root)
         if any(part in EXCLUDED_PARTS for part in relative.parts):audit['loose_hidden']+=1;continue
         if any(part in UNREGISTERED_ATTACHMENT_PARTS for part in relative.parts):
             audit['unregistered_attachment']+=1;continue
-        resolved=path.resolve()
+        resolved=path.resolve() if path.is_symlink() else path
         if resolved in registered_root_set or any(parent in registered_root_set for parent in resolved.parents):
             audit['loose_under_registered_archive']+=1;continue
         if _declared_document_role(path) in EVIDENCE_EXCLUDED_ROLES:
@@ -205,9 +250,9 @@ def _canonical_evidence_selection(context: WorkspaceContext) -> tuple[list[Path]
         candidates.append(('independent',path))
     selected=[];seen_paths=set();seen_digests=set()
     for kind,path in candidates:
-        resolved=path.resolve()
+        resolved=path.resolve() if path.is_symlink() else path
         if resolved in seen_paths:continue
-        try:digest=hashlib.sha256(path.read_bytes()).hexdigest()
+        try:digest=_file_sha256_cached(path)
         except OSError:audit['unreadable']+=1;continue
         if kind=='independent' and digest in excluded_digests:
             audit['loose_excluded_source_copy']+=1;continue
@@ -445,19 +490,104 @@ def search_scope(query: str, scope: str = "formal", limit: int = 10,
                  context: WorkspaceContext | None = None, **options) -> dict:
     context = context or active_workspace()
     if scope not in SCOPES:raise ValueError('无效检索范围')
-    from .passage_search import search
+    from .passage_search import matches_path, project_prefixes, search
+    from .passage_index import recall_candidates
     files=files_for_scope(context,scope)
     redirects=[]
     if scope=='formal' and not any(options.get(key) for key in ('folder','project','source_type')):
         files,redirects=_formal_compatibility_selection(context,files)
+    resolved_root=context.root.resolve()
+    allowed={}
+    for path in files:
+        rel=_fast_relative(path,resolved_root)
+        if rel is not None:allowed[rel]=path
     semantic=[]
     if scope in {'formal','evidence','workspace'} and options.get('vector_hits'):
         # Reorder only the already selected files. Never add stale, excluded
         # or compatibility-only documents from the vector index.
-        allowed={path.relative_to(context.root).as_posix():path for path in files}
         semantic=[allowed[row['source_path']] for row in options['vector_hits'] if row.get('source_path') in allowed]
-    if scope=='workspace':files=workspace_candidates(context,query)
-    if semantic:files=list(dict.fromkeys(semantic+files))
-    result=search(query,scope,context,files,limit=max(1,min(int(limit),50)),**options)
+
+    folder_opt=options.get('folder')
+    project_opt=options.get('project')
+    norm_folder=None
+    valid_filter=True
+    if folder_opt:
+        cleaned=str(folder_opt).replace('\\','/').strip('/')
+        if any(p in {'','..','.'} for p in cleaned.split('/')) or ':' in cleaned:
+            valid_filter=False
+        else:
+            norm_folder=cleaned
+    if project_opt and any(c in str(project_opt) for c in '/\\'):
+        valid_filter=False
+
+    q_clean=str(query or '').strip()
+    valid_query=1<=len(q_clean)<=500
+    entities_obj=options.get('entities')
+    routing={'expanded_aliases':[],'triggered_paths':[],'one_hop_paths':[]}
+    prefixes=()
+    if valid_filter and valid_query and scope=='formal':
+        if entities_obj is None:
+            from .knowledge_entities import KnowledgeEntities
+            entities_obj=KnowledgeEntities(context)
+        routing=entities_obj.expand_routing(project=project_opt,query=q_clean)
+        project_entity=entities_obj.resolve(name=project_opt) if project_opt else None
+        prefixes=project_prefixes(project_opt,project_entity,routing)
+
+    source_type_opt=options.get('source_type')
+    kind_filter=None
+    if valid_filter and (norm_folder or prefixes):
+        scoped_files=[p for rel,p in allowed.items() if matches_path(rel,norm_folder,prefixes)]
+    else:
+        scoped_files=files
+    if valid_filter and source_type_opt:
+        if source_type_opt=='formal_core':
+            scoped_files=[p for p in scoped_files if (_fast_relative(p,resolved_root) or '').startswith('00_系统/')]
+        else:
+            kind_filter=str(source_type_opt)
+
+    recall=None
+    if valid_filter and valid_query:
+        recall=recall_candidates(context,scope,q_clean,scoped_files,
+                                 extra_terms=routing.get('expanded_aliases') or (),
+                                 kind_filter=kind_filter)
+
+    call_options=dict(options)
+    if entities_obj is not None:
+        call_options['entities']=entities_obj
+
+    if recall and recall.get('used'):
+        scoped_allowed={}
+        for p in scoped_files:
+            rel=_fast_relative(p,resolved_root)
+            if rel is not None:scoped_allowed[rel]=p
+        routing_files=[]
+        if scope=='formal':
+            trig_set=set(routing.get('triggered_paths') or [])
+            one_hops=list(routing.get('one_hop_paths') or [])
+            for rel,p in scoped_allowed.items():
+                if rel in trig_set or any(rel==hp or rel.startswith(hp.rstrip('/')+'/') for hp in one_hops):
+                    routing_files.append(p)
+        fts_files=[scoped_allowed[rel] for rel in recall['fts_paths'] if rel in scoped_allowed]
+        dirty_files=list(recall['dirty_files'])
+        dirty_rel_paths=[]
+        for p in dirty_files:
+            rel=_fast_relative(p,resolved_root)
+            if rel is not None:dirty_rel_paths.append(rel)
+        scoped_path_set=set(scoped_allowed.values())
+        candidate_files=list(dict.fromkeys([
+            *(p for p in semantic if p in scoped_path_set),
+            *routing_files,
+            *fts_files,
+            *dirty_files,
+        ]))
+        result=search(query,scope,context,candidate_files,limit=max(1,min(int(limit),50)),
+                      index_meta=recall,dirty_paths=dirty_rel_paths,
+                      shell_by_path=recall.get('shell_by_path'),**call_options)
+    else:
+        fallback_files=files
+        if scope=='workspace' and valid_query:fallback_files=workspace_candidates(context,query)
+        if semantic:fallback_files=list(dict.fromkeys(semantic+fallback_files))
+        result=search(query,scope,context,fallback_files,limit=max(1,min(int(limit),50)),
+                      index_meta=recall,**call_options)
     if redirects:result['compatibility_redirects']=redirects
     return result

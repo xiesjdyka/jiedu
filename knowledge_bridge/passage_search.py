@@ -234,7 +234,57 @@ def matches_path(relative, folder, prefixes):
     return not prefixes or any(relative==p or relative.startswith(p.rstrip('/')+'/') for p in prefixes)
 
 
-def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budget=6000,folder=None,project=None,source_type=None,vector_hits=(),requested_mode='keyword',entities=None,as_of=None):
+_STRUCTURED_MSG_HEADING_RE = re.compile(r'MESSAGE\s+[^｜|\s]+\s*[｜|]\s*(?:USER|ASSISTANT)', re.I)
+_STRUCTURED_ROLE_HEADING_RE = re.compile(r'(?:USER|ASSISTANT|SYSTEM)', re.I)
+
+
+def _strip_structured_section(section_title: str) -> str:
+    """Remove trailing/structural chat message header segments so template words cannot trigger exemption."""
+    if not section_title:
+        return ''
+    kept = []
+    for part in section_title.split(' / '):
+        stripped = part.strip()
+        if not stripped:
+            continue
+        if _STRUCTURED_MSG_HEADING_RE.fullmatch(stripped) or _STRUCTURED_ROLE_HEADING_RE.fullmatch(stripped):
+            continue
+        kept.append(stripped)
+    return ' / '.join(kept)
+
+
+def _short_shell_exempt(query: str, body_folded: str, section_folded: str, title_folded: str) -> bool:
+    """Exempt short shells from 0.35x downweighting when a >=4-char query phrase matches verbatim."""
+    q = (query or '').strip().casefold()
+    if len(q) >= 4 and (q in body_folded or q in section_folded or q in title_folded):
+        return True
+    for phrase in re.findall(r'[\u3400-\u9fff0-9a-z._+-]+', q):
+        if len(phrase) >= 4 and (phrase in body_folded or phrase in section_folded or phrase in title_folded):
+            return True
+    return False
+
+
+def _evidence_is_short_shell(context, path: Path, relative: str, shell_by_path: dict | None) -> bool:
+    if shell_by_path is not None and relative in shell_by_path:
+        return bool(shell_by_path[relative])
+    if path.name.casefold() != 'conversation.md':
+        return False
+    try:
+        import json as _json
+        from .knowledge_wiki import _is_short_shell, _locate_session_metadata
+        located = _locate_session_metadata(context, path)
+        if not located:
+            return False
+        manifest_path, messages_path = located
+        manifest = _json.loads(manifest_path.read_text('utf-8-sig'))
+        if not isinstance(manifest, dict):
+            return False
+        return bool(_is_short_shell(path, manifest, messages_path))
+    except (OSError, ValueError, UnicodeError):
+        return False
+
+
+def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budget=6000,folder=None,project=None,source_type=None,vector_hits=(),requested_mode='keyword',entities=None,as_of=None,index_meta=None,dirty_paths=None,shell_by_path=None):
     started=time.perf_counter();query=query.strip()
     if not query or len(query)>500:raise ValueError('查询须为 1–500 个字符')
     if folder:
@@ -278,6 +328,7 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
             return 2
         scan_files.sort(key=_priority_key)
     documents=[];skipped=Counter();bytes_read=0;file_count=0;rows=[];source_passages={}
+    dirty_set=set(dirty_paths or ());dirty_scanned_set=set()
     for path in scan_files:
         try:
             relative=path.resolve().relative_to(resolved_root).as_posix()
@@ -294,6 +345,7 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
             stat=path.stat();version=file_version(stat)
             with path.open('rb') as handle:raw=handle.read(min(MAX_FILE_BYTES,MAX_SCAN_BYTES-bytes_read))
             bytes_read+=len(raw);file_count+=1
+            if relative in dirty_set:dirty_scanned_set.add(relative)
             if file_version(path.stat())!=version:skipped['changed_during_scan']+=1;continue
             partial=len(raw)<stat.st_size
             if partial:skipped['file_byte_budget']+=1
@@ -302,6 +354,8 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
             has_messages=any(item.get('message_id') for item in parsed)
             kind='derived_document' if meta.get('jiedu_derived')=='true' else 'raw_chat' if scope=='evidence' and has_messages else 'source_document' if scope in {'evidence','workspace'} else 'vault_document'
             if source_type and source_type not in {kind,'formal_core' if relative.startswith('00_系统/') else kind}:continue
+            is_short_shell=_evidence_is_short_shell(context,path,relative,shell_by_path) if scope=='evidence' else False
+            session_shape=('short_shell' if is_short_shell else 'normal' if (kind=='raw_chat' or path.name.casefold()=='conversation.md') else 'document') if scope=='evidence' else None
             doc_terms=set();seen=set();fallback_seen=set();doc_rows=[];fallback_candidates=[];previous_char=0;previous_byte=0
             digest=hashlib.sha256(raw).hexdigest() if not partial else None
             doc_cond=entities.evaluate_document_conditions(relative,query) if scope=='formal' else None
@@ -323,7 +377,11 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
                 temporal=resolve_temporal_status(meta,declared_role=role,scope=scope,section_title=sec,as_of=effective_as_of)
                 dates=re.findall(r'20\d{2}-\d{2}-\d{2}',sec)
                 vector_hit=vector_hits[vec_rank-1] if vec_rank else {}
-                return {**p_item,'role':p_item.get('message_role'),'source_path':relative,'document_title':path.stem,'title':path.stem,'scope':scope,'project':meta.get('project') or (Path(relative).parts[1] if relative.startswith('02_项目/') else None),'source_type':kind,'version':version,'source_version':vector_hit.get('source_version') or digest,'session_id':vector_hit.get('session_id'),'sha256':digest,'chunk_id':f'p1-{version}-{b_start}','position':{'byte_start':b_start,'byte_end':b_end,'line_start':p_item['line_start'],'line_end':p_item['line_end']},'document_date':meta.get('updated') or meta.get('date'),'section_dates':dates,'document_role':role or None,'validity':{k:meta.get(k) for k in ('valid_from','valid_until','superseded_by','supersedes','source_version') if meta.get(k)},'temporal_status':temporal,'source':{k:v for k,v in meta.items() if k.startswith('source_')},'verification':'ocr_unverified' if kind=='derived_document' and ('OCR' in text[:begin+1500] or 'ocr' in text[:begin+1500]) else 'unconfirmed_inbox' if scope=='inbox' else 'raw_evidence' if scope in {'evidence','workspace'} else 'source_statement',**cond_fields,'_present':present_terms,'_folded':folded_body,'_vector_rank':vec_rank,'_one_hop':is_one_hop,'_trigger_active':trigger_active,'_matched_triggers':list(trigger_info.get('matched_triggers') or []) if trigger_active else [],'_matched_applies_when':list(doc_cond['matched_applies_when']) if doc_cond else [],'_excluded_by_not_when':excluded_by_not_when}
+                shell_fields=({'session_shape':session_shape} if session_shape is not None else {})
+                exempt_sec=_strip_structured_section(sec).casefold()
+                exempt_title='' if path.name.casefold()=='conversation.md' else path.stem.casefold()
+                shell_exempt=bool(is_short_shell and _short_shell_exempt(query,folded_body,exempt_sec,exempt_title))
+                return {**p_item,'role':p_item.get('message_role'),'source_path':relative,'document_title':path.stem,'title':path.stem,'scope':scope,'project':meta.get('project') or (Path(relative).parts[1] if relative.startswith('02_项目/') else None),'source_type':kind,'version':version,'source_version':vector_hit.get('source_version') or digest,'session_id':vector_hit.get('session_id'),'sha256':digest,'chunk_id':f'p1-{version}-{b_start}','position':{'byte_start':b_start,'byte_end':b_end,'line_start':p_item['line_start'],'line_end':p_item['line_end']},'document_date':meta.get('updated') or meta.get('date'),'section_dates':dates,'document_role':role or None,'validity':{k:meta.get(k) for k in ('valid_from','valid_until','superseded_by','supersedes','source_version') if meta.get(k)},'temporal_status':temporal,'source':{k:v for k,v in meta.items() if k.startswith('source_')},'verification':'ocr_unverified' if kind=='derived_document' and ('OCR' in text[:begin+1500] or 'ocr' in text[:begin+1500]) else 'unconfirmed_inbox' if scope=='inbox' else 'raw_evidence' if scope in {'evidence','workspace'} else 'source_statement',**cond_fields,**shell_fields,'_present':present_terms,'_folded':folded_body,'_vector_rank':vec_rank,'_one_hop':is_one_hop,'_trigger_active':trigger_active,'_matched_triggers':list(trigger_info.get('matched_triggers') or []) if trigger_active else [],'_matched_applies_when':list(doc_cond['matched_applies_when']) if doc_cond else [],'_excluded_by_not_when':excluded_by_not_when,'_short_shell':is_short_shell,'_shell_exempt':shell_exempt}
             for p in parsed:
                 body=p['text'];folded=body.casefold();section=p['section_title'];searchable=folded+' '+section.casefold()
                 present=[t for t in qt if t in searchable]
@@ -395,16 +453,22 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
         elif r['temporal_status']=='historical_explicit':score*=1.35 if historic else .48
         if historic and any(d in query for d in r['section_dates']):score*=1.4
         if not historic and re.search('最新|当前|已确认',section):score*=1.15
+        if r.get('_short_shell') and not r.get('_shell_exempt'):
+            score*=.35
         # A vector row may have been embedded with bounded neighboring context.
         # Keep the semantic rank, but also reward evidence present in the text
         # we actually return so a short adjacent boilerplate message cannot
         # outrank an exact current decision merely because its neighbor matched.
         r['_lexical_score']=score
-        if r['_vector_rank']:score+=(100/(20+r['_vector_rank']))*(.25 if r.get('_excluded_by_not_when') else 1.0)
+        if r['_vector_rank']:
+            vec_boost=(100/(20+r['_vector_rank']))*(.25 if r.get('_excluded_by_not_when') else 1.0)
+            if r.get('_short_shell') and not r.get('_shell_exempt'):
+                vec_boost*=.35
+            score+=vec_boost
         r['score']=round(score,6);r['match_count']=r['score'];r['matched_terms']=matched[:20]
     if requested_mode=='hybrid' and any(r['_vector_rank'] for r in rows):
         # Fuse ranks, not incomparable raw lexical scores and semantic ranks.
-        # Preserve temporal weighting and not_when exclusion under RRF.
+        # Preserve temporal weighting, not_when exclusion, and short-shell downweighting under RRF.
         lexical=sorted((r for r in rows if r['_lexical_score']>0),key=lambda r:-r['_lexical_score'])
         for rank,r in enumerate(lexical,1):r['_lexical_rank']=rank
         for r in rows:
@@ -412,6 +476,7 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
             if r['temporal_status']=='current_authoritative':fused*=.6 if historic else 1.15
             elif r['temporal_status']=='historical_explicit':fused*=1.15 if historic else .6
             if r.get('_excluded_by_not_when'):fused*=.25
+            if r.get('_short_shell') and not r.get('_shell_exempt'):fused*=.35
             r['score']=round(fused,8)
             r['match_count']=r['score']
     rows.sort(key=lambda r:(bool(current_intent and r['temporal_status']=='historical_explicit'),bool(r.get('_excluded_by_not_when')),-r['score'],r['source_path'],r['start']))
@@ -460,4 +525,21 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
         if window:
             out['context']=window;context_used+=window_used
             context_candidates+=len(window.get('messages',window.get('sections',[])))
-    return {'query':query,'scope':scope,'results':selected,'returned':len(selected),'matched_files':len({r['source_path'] for r in rows}),'matched_passages':len(rows),'vector_matched_passages':sum(bool(r['_vector_rank']) for r in rows),'context_passages':context_candidates,'candidate_count':len(candidates),'boundary':'explicit','vector_used':False,'answer_supported':False,'answer_status':'candidates_require_reading' if selected else 'no_supported_match_in_scanned_content','scan':{'files':file_count,'bytes':bytes_read,'complete':not skipped,'limits':{'files':MAX_FILES,'bytes':MAX_SCAN_BYTES,'bytes_per_file':MAX_FILE_BYTES,'seconds':3},'omitted':dict(skipped)},'budgets':{'candidate_limit':candidate_budget,'result_limit':limit,'excerpt_characters_limit':excerpt_budget,'returned_characters':used,'context_characters_limit':context_limit,'context_returned_characters':context_used},'notice':'检索只定位候选出处，不代表答案已确认或完成历史审查；请展开正文核对时间与来源。','elapsed_ms':round((time.perf_counter()-started)*1000,3)}
+    scan_payload={'files':file_count,'bytes':bytes_read,'complete':not skipped,'limits':{'files':MAX_FILES,'bytes':MAX_SCAN_BYTES,'bytes_per_file':MAX_FILE_BYTES,'seconds':3},'omitted':dict(skipped)}
+    if isinstance(index_meta,dict):
+        if index_meta.get('used'):
+            dirty_scanned=len(dirty_scanned_set)
+            dirty_skipped=max(0,len(dirty_set)-dirty_scanned)
+            if dirty_skipped>0:
+                skipped['scan_budget']=max(skipped.get('scan_budget',0),dirty_skipped)
+                scan_payload['omitted']=dict(skipped)
+                scan_payload['complete']=False
+            scan_payload['index']={'state':index_meta.get('state','ready'),'covered':int(index_meta.get('covered',0)),'dirty_scanned':dirty_scanned,'dirty_skipped':dirty_skipped}
+        else:
+            total_unindexed=int(index_meta.get('total',len(scan_files)))
+            dirty_skipped=max(0,total_unindexed-file_count) if skipped.get('scan_budget') else 0
+            idx_info={'state':index_meta.get('state','missing'),'covered':0,'dirty_scanned':file_count,'dirty_skipped':dirty_skipped}
+            if index_meta.get('fallback_reason'):
+                idx_info['fallback_reason']=index_meta['fallback_reason']
+            scan_payload['index']=idx_info
+    return {'query':query,'scope':scope,'results':selected,'returned':len(selected),'matched_files':len({r['source_path'] for r in rows}),'matched_passages':len(rows),'vector_matched_passages':sum(bool(r['_vector_rank']) for r in rows),'context_passages':context_candidates,'candidate_count':len(candidates),'boundary':'explicit','vector_used':False,'answer_supported':False,'answer_status':'candidates_require_reading' if selected else 'no_supported_match_in_scanned_content','scan':scan_payload,'budgets':{'candidate_limit':candidate_budget,'result_limit':limit,'excerpt_characters_limit':excerpt_budget,'returned_characters':used,'context_characters_limit':context_limit,'context_returned_characters':context_used},'notice':'检索只定位候选出处，不代表答案已确认或完成历史审查；请展开正文核对时间与来源。','elapsed_ms':round((time.perf_counter()-started)*1000,3)}

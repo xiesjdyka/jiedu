@@ -57,19 +57,32 @@ class Handler(FileSystemEventHandler):
         if event.event_type not in {"created", "modified", "deleted", "moved"}: return
         # Register evidence before the formal-index exclusions, including folder renames.
         evidence_paths=[]
+        passage_paths=[]
         for value in (event.src_path, getattr(event,'dest_path',None)):
             if not value:continue
             try:relative=_relative(value)
             except ValueError:continue
-            if relative.parts and relative.parts[0]=='90_原始档案':
+            if not relative.parts or relative.parts[0].casefold() in INTERNAL_ROOTS:continue
+            if relative.parts[0]=='90_原始档案':
                 # Directory metadata is also modified by archive locks/manifests.
                 # Real file changes have their own events; only membership changes
                 # require a scope-wide reconciliation (plus the 5-minute fallback).
                 if event.is_directory and event.event_type in {'created','deleted','moved'}:evidence_paths.append('*')
                 elif relative.suffix.lower()=='.md':evidence_paths.append(relative.as_posix())
+            if relative.parts[0] in WATCH_ROOTS:
+                if event.is_directory and event.event_type in {'created','deleted','moved'}:
+                    passage_paths.append('*')
+                elif not event.is_directory and relative.suffix.lower()=='.md':
+                    passage_paths.append(relative.as_posix())
         if evidence_paths:
             from .evidence_updates import enqueue
             enqueue(evidence_paths,active_workspace())
+        if passage_paths:
+            try:
+                from .passage_index import enqueue as enqueue_passages
+                enqueue_passages(passage_paths,active_workspace())
+            except Exception:
+                logging.getLogger(__name__).exception('Passage index queue enqueue failed')
         if event.is_directory:return
         p=Path(event.src_path)
         try: parts=_relative(p).parts

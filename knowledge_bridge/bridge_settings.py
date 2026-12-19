@@ -23,6 +23,7 @@ DEFAULTS = {
         "extraction_sources": {"chatgpt": True, "hermes": False, "codex": False},
         "owner_trust_mode": False,
     },
+    "search": {"index_engine": "auto"},
 }
 
 
@@ -58,6 +59,9 @@ def validate_settings(data: dict, check_port: bool = False) -> None:
         if data["clients"][client].get("knowledge_access_mode","normal") not in {"normal","bridge_only"}: raise ValueError("知识访问模式无效")
     if any((not data["security"][key]) for key in ("knowledge_local_only",)) or any(data["security"][key] for key in ("public_access", "remote_mcp", "cloud_sync", "public_bind_allowed")):
         raise ValueError("安全锁定项不可关闭")
+    search_cfg = data.get("search", {})
+    if not isinstance(search_cfg, dict) or search_cfg.get("index_engine", "auto") not in {"auto", "off"}:
+        raise ValueError("检索引擎配置必须为 auto 或 off")
     if check_port:
         with socket.socket() as sock:
             try: sock.bind(("127.0.0.1", port))

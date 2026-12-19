@@ -48,6 +48,10 @@ class DirectoryRetrievalContext:
         self.root=Path(root).resolve();self.formal_roots=tuple(self.root/n for n in ('00_系统','01_当前状态','02_项目','03_知识'))
         self.raw_archive=self.root/'90_原始档案';self.inbox=self.root/'99_收件箱';self.initialized=True
         self.workspace_id=None
+    @property
+    def indices(self):return self.root/'.jiedu'/'index'
+    @property
+    def queues(self):return self.root/'.jiedu'/'queue'
     def relative(self,path):return Path(path).resolve().relative_to(self.root).as_posix()
     def index_root(self,scope):return self.root/'.jiedu'/'index'/scope
 
@@ -263,6 +267,7 @@ class RetrievalService:
         result.update(requested_mode=mode,effective_mode=effective,vector_used=effective!='keyword',embedding_used=embedding_ran,fallback_reason=reason,
                       retrieval_backend={"scope":scope,"vector_index_available":scope in {'formal','evidence','workspace'} and self.vector_backend,
                                          "model":model_state,"index_freshness":freshness,
+                                         "passage_index":(result.get('scan') or {}).get('index'),
                                          "attachments":"只检索已生成且在所选范围内的可读派生文本"})
         for row in result['results']:row.update(search_method=effective,fallback_reason=reason)
         if scope=='evidence' and freshness and not freshness.get('fresh'):

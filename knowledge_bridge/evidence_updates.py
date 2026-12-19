@@ -81,9 +81,21 @@ def run(stop_event, context=None):
         try:
             if context.initialized:
                 if time.monotonic() >= next_reconcile:
-                    # Reconcile missed events using content hashes and vector reuse.
-                    enqueue(context=context); next_reconcile = time.monotonic() + 300
+                    # Reconcile missed events using content hashes and vector reuse,
+                    # and enqueue a 4-scope passage FTS5 reconciliation (including workspace).
+                    enqueue(context=context)
+                    try:
+                        from . import passage_index
+                        passage_index.enqueue(['*'], context=context)
+                    except Exception:
+                        logging.getLogger(__name__).exception('Passage index reconcile enqueue failed')
+                    next_reconcile = time.monotonic() + 300
                 drain(context)
+                try:
+                    from . import passage_index
+                    passage_index.drain_queue(context)
+                except Exception:
+                    logging.getLogger(__name__).exception('Passage index update remains queued for retry')
         except Exception:
             logging.getLogger(__name__).exception('Evidence update remains queued for retry')
         stop_event.wait(5)
