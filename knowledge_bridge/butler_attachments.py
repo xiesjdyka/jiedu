@@ -1,4 +1,4 @@
-"""Conversation-local image originals. No OCR, knowledge import, or remote fetch."""
+"""Conversation-local image and document originals. Top-level imports stay stdlib-only."""
 import base64
 import hashlib
 import json
@@ -17,10 +17,65 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_IMAGES = 4
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
 MAX_DIMENSION = 8192
+MAX_EXTRACT_BYTES = 480 * 1024
 DRAFT_RETENTION_HOURS = 24
+_IMAGE_EXTENSIONS = frozenset({'png', 'jpg', 'jpeg', 'gif', 'webp'})
+_DOCUMENT_EXTENSIONS = frozenset({
+    'md', 'markdown', 'txt', 'text', 'log', 'csv', 'tsv',
+    'json', 'jsonl', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf',
+    'xml', 'html', 'htm', 'css', 'scss', 'sql',
+    'py', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'vue',
+    'java', 'kt', 'go', 'rs', 'c', 'h', 'cc', 'cpp', 'hpp',
+    'cs', 'php', 'rb', 'swift', 'lua', 'r', 'sh', 'bat', 'cmd', 'ps1',
+    'pdf', 'docx', 'xlsx', 'pptx',
+})
 _ID = re.compile(r'^[a-f0-9]{32}$')
 _STORE_LOCKS = {}
 _STORE_LOCK_GUARD = threading.Lock()
+
+
+def _has_image_header(data):
+    return isinstance(data, bytes) and (
+        data.startswith(b'\x89PNG\r\n\x1a\n')
+        or data.startswith(b'\xff\xd8')
+        or data[:6] in {b'GIF87a', b'GIF89a'}
+        or (len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WEBP')
+    )
+
+
+def _file_extension(filename):
+    name = str(filename or '').replace('\\', '/').split('/')[-1].strip()
+    if not name or '.' not in name:
+        return ''
+    stem, _, ext = name.rpartition('.')
+    return ext.casefold() if stem else ''
+
+
+def _truncate_filename(full_name, fallback):
+    if not full_name:
+        return fallback
+    if len(full_name) <= 160:
+        return full_name
+    ext = _file_extension(full_name)
+    if ext and len(ext) + 1 < 160:
+        suffix = '.' + ext
+        keep = 160 - len(suffix)
+        stem = full_name[:-len(suffix)][:keep].rstrip() or fallback
+        return stem[:keep] + suffix
+    return full_name[:160].strip() or fallback
+
+
+def _document_budget():
+    return {
+        'max_count': MAX_IMAGES,
+        'max_bytes': MAX_IMAGE_BYTES,
+        'max_total_bytes': MAX_TOTAL_BYTES,
+        'max_extract_bytes': MAX_EXTRACT_BYTES,
+        'local_chars': 4000,
+        'hermes_bytes': 30 * 1024,
+        'external_input_ratio': 0.6,
+        'supported_formats': sorted(_DOCUMENT_EXTENSIONS),
+    }
 
 
 def image_info(data):
@@ -198,7 +253,7 @@ def image_info(data):
 
 
 class AttachmentStore:
-    def __init__(self, context, *, clock=None):
+    def __init__(self, context, *, clock=None, requeue_pending=True):
         self.root = context.state / 'local-butler' / 'attachments'
         self.root.mkdir(parents=True, exist_ok=True)
         # Refresh/reopen can construct another store in the same service process.
@@ -208,7 +263,55 @@ class AttachmentStore:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._sweep_directories = self._sweep_files = None
         self._sweep_sid = None
+        self._extractor = None
         self.cleanup_expired()
+        if requeue_pending:
+            self._requeue_pending_documents()
+
+    def _ensure_extractor(self):
+        with self.lock:
+            if self._extractor is None:
+                from .butler_documents import DocumentExtractor
+                self._extractor = DocumentExtractor(self)
+            return self._extractor
+
+    def _requeue_pending_documents(self):
+        pending = []
+        with self.lock:
+            try:
+                with os.scandir(self.root) as root_it:
+                    session_names = [
+                        entry.name for entry in root_it
+                        if _ID.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False)
+                    ]
+            except OSError:
+                return
+            for sid in session_names:
+                try:
+                    directory = self._directory(sid)
+                    with os.scandir(directory) as dir_it:
+                        for item in dir_it:
+                            match = re.fullmatch(r'([a-f0-9]{32})\.json', item.name)
+                            if not match or not item.is_file(follow_symlinks=False):
+                                continue
+                            attachment_id = match[1]
+                            try:
+                                value, _ = self._load(sid, attachment_id)
+                            except ValueError:
+                                continue
+                            if value.get('kind') == 'document' and (value.get('extract') or {}).get('state') == 'pending':
+                                pending.append((sid, attachment_id))
+                except (OSError, ValueError):
+                    continue
+        if pending:
+            extractor = self._ensure_extractor()
+            for sid, attachment_id in pending:
+                extractor.enqueue(sid, attachment_id)
+
+    def wait_for_extractions(self, timeout=10.0):
+        with self.lock:
+            extractor = self._extractor
+        return True if extractor is None else extractor.wait_idle(timeout=timeout)
 
     @staticmethod
     def _timestamp(value):
@@ -376,14 +479,24 @@ class AttachmentStore:
 
     def close(self):
         with self.lock:
+            extractor = self._extractor
+            self._extractor = None
             for name in ('_sweep_files', '_sweep_directories'):
                 iterator = getattr(self, name, None)
                 if iterator is not None:
                     iterator.close()
                     setattr(self, name, None)
             self._sweep_sid = None
+        if extractor is not None:
+            extractor.close()
 
     def __del__(self):
+        extractor = getattr(self, '_extractor', None)
+        if extractor is not None:
+            try:
+                extractor.close(timeout=0.5)
+            except Exception:
+                pass
         for name in ('_sweep_files', '_sweep_directories'):
             iterator = getattr(self, name, None)
             if iterator is not None:
@@ -402,7 +515,8 @@ class AttachmentStore:
                     'retained_unknown': {'count': len(unknown), 'bytes': unknown_bytes,
                                          'message': '有无法核验的附件原件已保留并计入草稿额度；未自动删除，请核对后处理该对话。' if unknown else ''},
                     'quota': {'count': count, 'bytes': size, 'max_count': MAX_IMAGES, 'max_bytes': MAX_TOTAL_BYTES},
-                    'retention_hours': DRAFT_RETENTION_HOURS}
+                    'retention_hours': DRAFT_RETENTION_HOURS,
+                    'document_budget': _document_budget()}
 
     def _directory(self, sid, *, create=False):
         if not isinstance(sid, str) or not _ID.fullmatch(sid):
@@ -428,6 +542,17 @@ class AttachmentStore:
 
     @staticmethod
     def _public(value):
+        if value.get('kind') == 'document':
+            extract = value.get('extract') or {}
+            public_extract = {
+                'state': extract.get('state'),
+                'chars': extract.get('chars', 0),
+                'sha256': extract.get('sha256'),
+                'reason': extract.get('reason'),
+            }
+            result = {key: value[key] for key in ('id', 'session', 'filename', 'mime', 'bytes', 'sha256', 'url', 'kind', 'format')}
+            result['extract'] = public_extract
+            return result
         return {key: value[key] for key in ('id', 'session', 'filename', 'mime', 'bytes', 'width', 'height', 'sha256', 'url')}
 
     @staticmethod
@@ -441,21 +566,37 @@ class AttachmentStore:
             temporary.unlink(missing_ok=True)
 
     def save(self, sid, filename, data):
-        info = image_info(data)
         if not isinstance(filename, str):
-            raise ValueError('图片名称无效')
-        filename = filename.replace('\\', '/').split('/')[-1]
-        filename = ''.join(char for char in filename if char >= ' ' and char not in '\x7f').strip()[:160] or 'image'
+            raise ValueError('文件名称无效')
+        raw_name = filename.replace('\\', '/').split('/')[-1]
+        full_name = ''.join(char for char in raw_name if char >= ' ' and char not in '\x7f').strip()
+        ext = _file_extension(full_name)
+        is_image_candidate = _has_image_header(data) or ext in _IMAGE_EXTENSIONS
+        if is_image_candidate:
+            info = image_info(data)
+            final_name = _truncate_filename(full_name, 'image')
+            is_doc = False
+        else:
+            if not isinstance(data, bytes) or not data or len(data) > MAX_IMAGE_BYTES:
+                raise ValueError('文件为空或超过单个8MiB上限')
+            from . import butler_documents as docs
+            info = docs.classify_document(full_name, data)
+            final_name = _truncate_filename(full_name, 'document')
+            if docs.is_secret_filename(final_name):
+                raise ValueError('可能包含密码或密钥的敏感文件（如 .env/.pem/.key/.pfx 等）禁止作为附件读取')
+            is_doc = True
         with self.lock:
-            directory = self._directory(sid, create=True)
+            self._directory(sid, create=True)
             capacity = self.drafts(sid)['quota']
             if capacity['count'] >= MAX_IMAGES or capacity['bytes'] + len(data) > MAX_TOTAL_BYTES:
-                raise ValueError('本对话未发送图片最多4张、合计16MiB；请发送或移除草稿后再添加。无法核验的保留原件也计入额度。')
+                raise ValueError('本对话未发送附件最多4个、合计16MiB；请发送或移除草稿后再添加。无法核验的保留原件也计入额度。')
             attachment_id = uuid.uuid4().hex
-            value = {'id': attachment_id, 'session': sid, 'filename': filename, **info,
+            value = {'id': attachment_id, 'session': sid, 'filename': final_name, **info,
                      'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
                      'created_at': self._clock().isoformat(), 'job_ids': [],
                      'url': f'/api/butler/sessions/{sid}/attachments/{attachment_id}'}
+            if is_doc:
+                value['extract'] = {'state': 'pending', 'chars': 0, 'sha256': None, 'text': '', 'reason': None}
             blob, metadata = self._paths(sid, attachment_id)
             try:
                 with blob.open('xb') as stream:
@@ -464,7 +605,10 @@ class AttachmentStore:
             except Exception:
                 blob.unlink(missing_ok=True)
                 raise
-            return self._public(value)
+            public_value = self._public(value)
+        if is_doc:
+            self._ensure_extractor().enqueue(sid, attachment_id)
+        return public_value
 
     def _load(self, sid, attachment_id):
         blob, metadata = self._paths(sid, attachment_id)
@@ -477,9 +621,38 @@ class AttachmentStore:
             data = blob.read_bytes()
             if len(data) != value['bytes'] or hashlib.sha256(data).hexdigest() != value['sha256']:
                 raise ValueError()
-            info = image_info(data)
-            if any(value.get(key) != expected for key, expected in info.items()):
-                raise ValueError()
+            if value.get('kind') == 'document':
+                fmt = value.get('format')
+                if (not isinstance(fmt, str) or fmt not in _DOCUMENT_EXTENSIONS
+                        or value.get('mime') != 'application/octet-stream'):
+                    raise ValueError()
+                extract = value.get('extract')
+                if not isinstance(extract, dict):
+                    raise ValueError()
+                state = extract.get('state')
+                text = extract.get('text')
+                chars = extract.get('chars')
+                reason = extract.get('reason')
+                text_sha = extract.get('sha256')
+                if (state not in {'pending', 'ready', 'partial', 'failed'}
+                        or not isinstance(text, str)
+                        or len(text.encode('utf-8')) > MAX_EXTRACT_BYTES
+                        or type(chars) is not int or chars < 0
+                        or (reason is not None and not isinstance(reason, str))):
+                    raise ValueError()
+                if state in {'ready', 'partial'}:
+                    if (not isinstance(text_sha, str)
+                            or hashlib.sha256(text.encode('utf-8')).hexdigest() != text_sha
+                            or chars != len(text)):
+                        raise ValueError()
+                elif text_sha is not None and not isinstance(text_sha, str):
+                    raise ValueError()
+            else:
+                if 'kind' in value:
+                    raise ValueError()
+                info = image_info(data)
+                if any(value.get(key) != expected for key, expected in info.items()):
+                    raise ValueError()
             if value.get('url') != f'/api/butler/sessions/{sid}/attachments/{attachment_id}':
                 raise ValueError()
             filename = value.get('filename')
@@ -503,13 +676,13 @@ class AttachmentStore:
 
     def select(self, sid, attachment_ids):
         if not isinstance(attachment_ids, (list, tuple)) or len(attachment_ids) > MAX_IMAGES:
-            raise ValueError('每轮最多选择4张图片')
+            raise ValueError('每轮最多选择4个附件')
         if any(not isinstance(value, str) for value in attachment_ids) or len(set(attachment_ids)) != len(attachment_ids):
             raise ValueError('附件标识重复或无效')
         with self.lock:
             values = [self.get(sid, value) for value in attachment_ids]
             if sum(value['bytes'] for value in values) > MAX_TOTAL_BYTES:
-                raise ValueError('每轮图片合计不能超过16MiB')
+                raise ValueError('每轮附件合计不能超过16MiB')
             return values
 
     def image_parts(self, sid, attachment_ids):
@@ -518,6 +691,8 @@ class AttachmentStore:
             parts = []
             for attachment_id in attachment_ids:
                 value, data = self._load(sid, attachment_id)
+                if value.get('kind') == 'document':
+                    raise ValueError('附件不是受支持的图片')
                 url = 'data:' + value['mime'] + ';base64,' + base64.b64encode(data).decode('ascii')
                 parts.append({'type': 'image_url', 'image_url': {'url': url}})
             return parts
@@ -537,15 +712,19 @@ class AttachmentStore:
             value, _ = self._load(sid, attachment_id)
             sent = self._sent_ids(sid)
             if value.get('job_ids') or (sent is not None and attachment_id in sent):
-                raise ValueError('已发送的图片原件随对话保留；可在核对后永久删除该对话')
+                raise ValueError('已发送的附件原件随对话保留；可在核对后永久删除该对话')
             if sent is None:
-                raise ValueError('暂时无法核对图片是否已发送，原件已保留；请恢复会话记录后再处理')
+                raise ValueError('暂时无法核对附件是否已发送，原件已保留；请恢复会话记录后再处理')
+            if self._extractor is not None:
+                self._extractor.cancel(sid, attachment_id)
             for path in self._paths(sid, attachment_id):
                 path.unlink()
             return {'id': attachment_id, 'removed': True}
 
     def delete_session(self, sid):
         with self.lock:
+            if self._extractor is not None:
+                self._extractor.cancel_session(sid)
             directory = self._directory(sid)
             if not directory.exists():
                 return

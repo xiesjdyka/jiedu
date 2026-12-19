@@ -141,14 +141,16 @@ class ProductTools:
         self.add('folder_recover','从变更记录恢复文件，拒绝覆盖后续修改','folders',{'change_id':key},lambda args,check:self.folders.recover(args['change_id'],validate=check),'selected_folders',True)
 
     def _register_product(self):
-        from .product_help import catalog
+        from .product_help import model_catalog
         from .knowledge_wiki import KnowledgeWiki
         from .search_scopes import scope_status,rebuild_scope_stable
         self.wiki=KnowledgeWiki(self.context)
         text=lambda limit=4000:Field(...,min_length=1,max_length=limit)
         key=(str,Field(...,pattern=r'^[a-zA-Z0-9_.:-]{1,128}$'))
         scope=Literal['formal','evidence','inbox']
-        self.add('product_capabilities','查看界渡实际功能和边界','product',{},lambda args,check:catalog())
+        self.add('product_capabilities','查看界渡实际功能和边界，可按 topic 精确查询单个主题','product',
+                 {'topic':(str|None,Field(default=None,max_length=64))},
+                 lambda args,check:model_catalog(topic_id=args['topic']))
         from .product_status import product_status,source_archive_progress
         self.add('product_status','查看脱敏的版本、连接、权限和更新实时状态','product',{},
                  lambda args,check:product_status(getattr(self,'permissions',None)))
@@ -326,26 +328,32 @@ class ProductTools:
         # verified snapshot, not a local path that could change before copying.
         image_bytes=sum(item.get('bytes',0) for row in messages for item in row.get('attachments',[]))
         if image_bytes>ARCHIVE_IMAGE_BUDGET:raise ValueError('本次显式归档图片超过128MiB预算，未执行归档；原件保持不变')
-        attachment_store=AttachmentStore(self.context)
+        attachment_store=AttachmentStore(self.context,requeue_pending=False)
         prepared=[];attachment_count=0
-        for row in messages:
-            specs=[];seen=set()
-            for frozen in row.get('attachments',[]):
-                check()
-                attachment_id=frozen.get('id')
-                if (row['role']!='user' or frozen.get('session')!=check.session or
-                        attachment_id in seen or not row.get('job')):
-                    raise ValueError('消息附件的会话或绑定关系无效，未完成归档')
-                with attachment_store.lock:
-                    actual,data=attachment_store._load(check.session,attachment_id)
-                if (row['job'] not in actual['job_ids'] or any(actual.get(key)!=frozen.get(key)
-                        for key in ('id','session','filename','mime','bytes','width','height','sha256')) or
-                        hashlib.sha256(data).hexdigest()!=frozen.get('sha256') or len(data)!=frozen.get('bytes')):
-                    raise ValueError('消息附件原件与已发送记录不一致，未完成归档')
-                seen.add(attachment_id)
-                specs.append(NormalizedAttachment(reference='butler-attachment:'+attachment_id,
-                    original_name=frozen['filename'],mime_type=frozen['mime'],media_type='image',inline_data=data))
-            prepared.append((row,tuple(specs)));attachment_count+=len(specs)
+        try:
+            for row in messages:
+                specs=[];seen=set()
+                for frozen in row.get('attachments',[]):
+                    check()
+                    attachment_id=frozen.get('id')
+                    if (row['role']!='user' or frozen.get('session')!=check.session or
+                            attachment_id in seen or not row.get('job')):
+                        raise ValueError('消息附件的会话或绑定关系无效，未完成归档')
+                    with attachment_store.lock:
+                        actual,data=attachment_store._load(check.session,attachment_id)
+                    is_doc=frozen.get('kind')=='document'
+                    keys=('id','session','filename','mime','bytes','sha256','kind','format') if is_doc else ('id','session','filename','mime','bytes','width','height','sha256')
+                    if (row['job'] not in actual['job_ids'] or actual.get('kind')!=frozen.get('kind') or
+                            any(actual.get(key)!=frozen.get(key) for key in keys) or
+                            hashlib.sha256(data).hexdigest()!=frozen.get('sha256') or len(data)!=frozen.get('bytes')):
+                        raise ValueError('消息附件原件与已发送记录不一致，未完成归档')
+                    seen.add(attachment_id)
+                    specs.append(NormalizedAttachment(reference='butler-attachment:'+attachment_id,
+                        original_name=frozen['filename'],mime_type=frozen['mime'],
+                        media_type='document' if is_doc else 'image',inline_data=data))
+                prepared.append((row,tuple(specs)));attachment_count+=len(specs)
+        finally:
+            attachment_store.close()
         store=ArchiveStore(self.context)
         with archive_transaction(self.context):
             check()

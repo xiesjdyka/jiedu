@@ -1,7 +1,34 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "authored_at": "2026-12-13",
   "purpose": "1.2.26 产品能力说明；实现目录与历史验收边界，不含实时状态或用户私人资料。证据文件变化时旧正文隐藏并要求核对。",
+  "groups": [
+    {
+      "id": "read",
+      "title": "查找与导入资料",
+      "note": "导入、搜索、阅读原文"
+    },
+    {
+      "id": "archive",
+      "title": "保存与回看对话",
+      "note": "自动保存、按来源回看"
+    },
+    {
+      "id": "organize",
+      "title": "整理与积累知识",
+      "note": "整理建议、版本撤销"
+    },
+    {
+      "id": "ai",
+      "title": "使用与连接 AI",
+      "note": "管家、模型、权限"
+    },
+    {
+      "id": "workspace",
+      "title": "管理知识库",
+      "note": "文件夹、密码、更新"
+    }
+  ],
   "topics": [
     {
       "id": "workspace",
@@ -48,7 +75,18 @@
           "sha256": "eaeb7cdee33285f2391ce78b05cda474311120ed1ba1cbade393ac509e3f85a5",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "知识库与搬家",
+        "what": "你的资料就放在一个普通文件夹里，界渡负责认出它、管好它。",
+        "how": "在「知识库」选一个文件夹，先看一眼再新建或连接；整个文件夹搬了位置，回来重新连接一次就行。",
+        "note": "搬家前先看预览里的冲突提示；目前还不能一键还原整个知识库。",
+        "group": "workspace",
+        "route": {
+          "page": "workspace",
+          "label": "打开知识库"
+        }
+      }
     },
     {
       "id": "overview",
@@ -95,7 +133,18 @@
           "sha256": "7e6fe744cf11a29d0f3256524b40b28aea46883e19f2718686798b26c3744378",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "首页总览",
+        "what": "打开就能看到有多少资料能被搜到、最近新增了什么、各个 AI 连没连上。",
+        "how": "直接看首页；想找东西按 Ctrl K，输入关键词或页面名就能跳过去。",
+        "note": "首页的大数字是能被搜到的段落数，一篇长文会拆成好几段，所以会比文件数多。",
+        "group": "read",
+        "route": {
+          "page": "overview",
+          "label": "查看首页"
+        }
+      }
     },
     {
       "id": "objects",
@@ -139,7 +188,18 @@
           "sha256": "c37872a97d98473c471e46e9ee035755513b4a527b16eff2957e842bea13a79f",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "导入与浏览资料",
+        "what": "把 Word、PDF、表格、文本等资料导进来，在「知识」页像文件夹一样浏览。",
+        "how": "「知识」→「导入资料」，选一个文件夹，先扫描看清楚有哪些文件，再开始导入，过程中随时可以取消。",
+        "note": "导入失败或格式不支持的文件，原件也会留着，并写明原因。",
+        "group": "read",
+        "route": {
+          "page": "files",
+          "label": "打开知识资料"
+        }
+      }
     },
     {
       "id": "conversion",
@@ -182,7 +242,18 @@
           "sha256": "7b610182678718b7709b443d626618cd8c3feca6e20ab3f12847d2f3a3fd8d82",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "把文档转成可阅读文字",
+        "what": "导入的 Word、表格、网页等文档，会在你的电脑上转成能读、能搜的文字。",
+        "how": "导入后自动转换；在「知识」页打开就能读，随时可以回到原件对照。",
+        "note": "排版复杂、带公式或图片的文档，转出来可能和原件有出入，以原件为准。",
+        "group": "read",
+        "route": {
+          "page": "files",
+          "label": "前往知识 · 导入资料"
+        }
+      }
     },
     {
       "id": "ocr",
@@ -224,7 +295,18 @@
           "sha256": "2715919fe9104e4f352b09299da995857d83ae3a889be9da8b6d9ceb6cff2e2b",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "识别图片和 PDF 里的字",
+        "what": "截图、照片、扫描版 PDF 里的字，也能在本机识别出来，文件不会上传。",
+        "how": "和普通资料一样从「知识」→「导入资料」放进来，识别好后打开就能看到文字，还能对照原图。",
+        "note": "手写、表格、公式可能认不准；单个文件最多 20 页。",
+        "group": "read",
+        "route": {
+          "page": "files",
+          "label": "前往知识 · 导入资料"
+        }
+      }
     },
     {
       "id": "search",
@@ -280,7 +362,18 @@
           "sha256": "705e3ef362c6b5c0a41ffae73e5f16ec325f84d5a18b6a7ee9f01421dd7302c9",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "查找资料与查看出处",
+        "what": "按「已确认的知识」「聊天原文」「待你确认」分开搜，每条结果都能点开看原文和前后文。",
+        "how": "在搜索框输入问题或关键词，选好范围，点开结果继续往下读原文。",
+        "note": "",
+        "group": "read",
+        "route": {
+          "page": "files",
+          "label": "打开知识资料"
+        }
+      }
     },
     {
       "id": "codex",
@@ -328,7 +421,18 @@
           "sha256": "e625b3b6984917f9ad0f6c177c474a340eca2c45a92401532f071c6a6e1a3172",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "保存与回看 Codex 对话",
+        "what": "自动把你和 Codex 的对话存到本机，旧历史分批补齐，新消息随时跟上。",
+        "how": "在「聊天记录」回看对话；保存进度、暂停和继续在「故障排查」里。",
+        "note": "源头已经删掉的记录和附件没法补回来。",
+        "group": "archive",
+        "route": {
+          "page": "archives",
+          "label": "查看聊天记录"
+        }
+      }
     },
     {
       "id": "hermes",
@@ -375,7 +479,18 @@
           "sha256": "38670ba98204ad2a91cdb2e14416571e0cc970af0eb28c7c2c4ac5cb935154d2",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "保存与回看 Hermes 对话",
+        "what": "自动保存 Hermes 里你能看到的对话，后补的附件和改过的消息也会跟上。",
+        "how": "先在「连接 AI」确认 Hermes 已连上，再到「聊天记录」查看。",
+        "note": "存下来的聊天是原始记录，不会自动变成「已确认的知识」。",
+        "group": "archive",
+        "route": {
+          "page": "archives",
+          "label": "查看聊天记录"
+        }
+      }
     },
     {
       "id": "sources",
@@ -491,7 +606,18 @@
           "sha256": "9d597f4de4722809e20f216cbe648e89d5b5c3ab75f40fb99b9c340372345982",
           "kind": "isolated_test_executed"
         }
-      ]
+      ],
+      "display": {
+        "title": "接收其他 AI 的对话",
+        "what": "Codex、Hermes、Claude、Cursor 等常用 AI 都有现成的接入方式，聊过的内容可以存进界渡。",
+        "how": "在「连接 AI」选中这个 AI，按提示连好；之后到「聊天记录」按来源查看。",
+        "note": "连上之后，以前的聊天要慢慢补存，进度看每个来源下面的显示。",
+        "group": "archive",
+        "route": {
+          "page": "archives",
+          "label": "查看聊天记录"
+        }
+      }
     },
     {
       "id": "paused",
@@ -547,7 +673,18 @@
           "sha256": "d071b104045836f4d96bb12601a53d4879034f4f8f3266c6fc37791426b7aa1c",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "豆包与 ChatGPT 的保存范围",
+        "what": "豆包工作版能保存本机缓存里核对过的对话；ChatGPT 网页聊天要由客户端主动发过来才会保存。",
+        "how": "在「连接 AI」查看这两个来源的状态，是否正在保存以页面显示为准。",
+        "note": "没核对过的缓存、没发过来的网页聊天，都不算已保存。",
+        "group": "archive",
+        "route": {
+          "page": "archives",
+          "label": "查看已存的聊天"
+        }
+      }
     },
     {
       "id": "access",
@@ -617,7 +754,18 @@
           "sha256": "09cd94647e34ec1d7c2ab1cd560ab880d578928d2eba282ed5d426456ba66423",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "连接 AI 与权限",
+        "what": "每个接入的 AI 能读什么、能不能存聊天、能不能动手操作，都可以单独开关。",
+        "how": "在「连接 AI」添加一个 AI，检查设置后应用，再按需要打开或关闭各项权限。",
+        "note": "收回权限不会删掉它以前留下的聊天记录。",
+        "group": "ai",
+        "route": {
+          "page": "access",
+          "label": "打开 AI 连接"
+        }
+      }
     },
     {
       "id": "core",
@@ -665,7 +813,18 @@
           "sha256": "b9e64c21a417bb4a85e470ac1ad1f78b415ac65595c1450bd73e54e46b702fed",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "让 AI 了解你的背景",
+        "what": "挑几份关于你的核心资料，新接入的 AI 一开始就能读到，不用每次重新介绍自己。",
+        "how": "「知识库」→「核心背景」，勾选文件后保存；开新对话时，AI 会按权限先读这些。",
+        "note": "这只是背景，不是全部记忆；聊天记录也不会自动变成你的画像。",
+        "group": "ai",
+        "route": {
+          "page": "weight",
+          "label": "提醒 AI 重温背景"
+        }
+      }
     },
     {
       "id": "candidates",
@@ -714,7 +873,18 @@
           "sha256": "cfacb68046356790db4c42306370ab6e916ad5f37934b9a35813fc772c6978d4",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "把对话与资料整理成知识",
+        "what": "AI 先给出整理建议，你看过、点头之后，才会真正写进知识库。",
+        "how": "在「整理知识」→「待你核对的建议」里逐条打开，对照来源和改动，确认后保存。",
+        "note": "收到建议还没保存；有出处的内容也要你看一眼再确认。",
+        "group": "organize",
+        "route": {
+          "page": "memory",
+          "label": "打开整理知识"
+        }
+      }
     },
     {
       "id": "undo",
@@ -755,7 +925,18 @@
           "sha256": "cfacb68046356790db4c42306370ab6e916ad5f37934b9a35813fc772c6978d4",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "查看版本与撤销改动",
+        "what": "每次写入都留有版本，写错了可以撤回，不会冲掉你后来自己改的内容。",
+        "how": "在对应的写入记录里查看版本，先看撤销预览，再确认撤销。",
+        "note": "撤销针对的是单次写入，不能把整个知识库退回到某一天。",
+        "group": "organize",
+        "route": {
+          "page": "memory",
+          "label": "打开整理知识"
+        }
+      }
     },
     {
       "id": "projects",
@@ -792,7 +973,18 @@
           "basis": "implementation_inspected"
         }
       ],
-      "verification_records": []
+      "verification_records": [],
+      "display": {
+        "title": "项目与相关对话",
+        "what": "每个项目都能一键找到和它有关的历史对话。",
+        "how": "打开项目卡片，展开关联列表，点进去就是原始对话。",
+        "note": "找到关联只是线索，项目进展要你确认后才会更新。",
+        "group": "organize",
+        "route": {
+          "page": "memory",
+          "label": "打开整理知识"
+        }
+      }
     },
     {
       "id": "continuous",
@@ -835,7 +1027,18 @@
           "sha256": "2b948a20e344eff85e51fb522b573d3d1d39530f60899c7c50434fdf55a89b0e",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "让 AI 持续整理资料",
+        "what": "在你划定的范围内，外部 AI 分批把资料完整读一遍，并记住读到了哪里。",
+        "how": "先划定允许整理的范围，再让外部 AI 领取任务；进度在「整理知识」里查看。",
+        "note": "读完不等于理解对了，整理结果仍需你核对。",
+        "group": "organize",
+        "route": {
+          "page": "memory",
+          "label": "打开整理知识"
+        }
+      }
     },
     {
       "id": "wiki",
@@ -893,7 +1096,18 @@
           "sha256": "8b16c67ff8c2a1fc394a42db2e25e5b21e1d935a671cb7446e6812ed50bbed97",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "知识 Wiki 与每日整理",
+        "what": "沿着现有的知识目录，把资料一步步整理成有出处可查的 Wiki。",
+        "how": "在知识 Wiki 页查看批次、待处理和进度，可随时暂停或继续。",
+        "note": "每天自动整理需要另外设定时任务，开启 Wiki 不会自动安排。",
+        "group": "organize",
+        "route": {
+          "page": "wiki",
+          "label": "打开知识百科"
+        }
+      }
     },
     {
       "id": "butler",
@@ -984,7 +1198,18 @@
           "sha256": "963a8578459b1bd84e201f032220cb4221d8b1910653b359b776263be3b59855",
           "kind": "13_targeted_tests_passed_2026-09-30"
         }
-      ]
+      ],
+      "display": {
+        "title": "管家能帮你做什么",
+        "what": "管家可以用本机模型、外部服务或本机 Hermes 回答问题，也能在你允许后帮你操作界渡。",
+        "how": "在管家「设置」里选好模型和可用资料；需要它动手时打开工具，并把每项操作设为禁止、每次确认或允许。",
+        "note": "没打开或没授权的事，它不会去做；外部模型可能按用量收费。",
+        "group": "ai",
+        "route": {
+          "page": "butler",
+          "label": "回到管家问答"
+        }
+      }
     },
     {
       "id": "protection",
@@ -1038,7 +1263,18 @@
           "sha256": "de507705fa2c13283388e6d29a6960b49afd804c578ed8fa095cadb86dc779aa",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "密码保护",
+        "what": "默认像普通文件夹一样直接用；需要时，可以给资料加上密码保护。",
+        "how": "「设置」→「需要时设置密码保护」，设好新密码即可启用，之后按需解锁或锁定。",
+        "note": "导出的明文和外部原件不在保护范围内。",
+        "group": "workspace",
+        "route": {
+          "page": "protection",
+          "label": "打开设置"
+        }
+      }
     },
     {
       "id": "export",
@@ -1094,7 +1330,18 @@
           "sha256": "de507705fa2c13283388e6d29a6960b49afd804c578ed8fa095cadb86dc779aa",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "打开原件与解除保护",
+        "what": "有权限时可以直接打开原件；不再需要保护时，可以把加密资料还原成普通文件。",
+        "how": "在「知识」里打开原件；解除保护在「设置」里进行，过程中会提示同名冲突。",
+        "note": "这不是恢复已删除的资料，也不会上传到任何地方。",
+        "group": "workspace",
+        "route": {
+          "page": "protection",
+          "label": "查看保护设置"
+        }
+      }
     },
     {
       "id": "resources",
@@ -1149,7 +1396,18 @@
           "sha256": "c1e3461e9f824c0c6161c5080c56d8c897f5ebc719b48a3baf632edf9ebd56fc",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "后台做搜索准备",
+        "what": "新资料会在后台慢慢做好搜索准备；你在聊天时，它会自动让路不抢资源。",
+        "how": "首页能看到搜索准备的进度；需要时可以手动重做或取消。",
+        "note": "搜索准备还没跟上时，最新的资料可能暂时搜不到。",
+        "group": "workspace",
+        "route": {
+          "page": "overview",
+          "label": "查看首页搜索情况"
+        }
+      }
     },
     {
       "id": "package",
@@ -1217,7 +1475,18 @@
           "sha256": "44a0644c0503f80b04f0c8fe8312def44a22d935ffa357a3dbbb1c13b8f1c283",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "启动与运行",
+        "what": "程序和运行需要的文件都集中放好，用界渡自己的入口启动和关闭。",
+        "how": "平时从界渡入口打开；遇到问题到「故障排查」查看运行状态，也可以在那里重启。",
+        "note": "",
+        "group": "workspace",
+        "route": {
+          "page": "protection",
+          "label": "打开设置"
+        }
+      }
     },
     {
       "id": "unfinished",
@@ -1255,7 +1524,18 @@
           "basis": "implementation_inspected"
         }
       ],
-      "verification_records": []
+      "verification_records": [],
+      "display": {
+        "title": "还没做完的功能",
+        "what": "一键还原整个知识库、任意格式无损转换、所有 AI 全部历史自动保存、无人值守整理全库，目前都还没做完。",
+        "how": "碰到这类需求先缩小范围，原件和已有的恢复记录都会保留。",
+        "note": "",
+        "group": "workspace",
+        "route": {
+          "page": "workspace",
+          "label": "查看知识库"
+        }
+      }
     },
     {
       "id": "packages",
@@ -1291,7 +1571,18 @@
           "sha256": "9aab4248f4aeb6f1cdd694ad6f5bb3eab7bcc29a736c196d5f4cff38690ef6cc",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "交给外部 AI 整理",
+        "what": "把选中的对话打成整理包，交给任意 AI 处理，再把结果导回来变成整理建议。",
+        "how": "「整理知识」→「交给外部 AI 整理」：选资料、生成并下载整理包；拿到结果后点「导入外部 AI 返回结果」。",
+        "note": "整理包导出后就离开了你的电脑，发给谁由你决定；导回来的结果仍需你核对。",
+        "group": "organize",
+        "route": {
+          "page": "memory",
+          "label": "打开整理知识"
+        }
+      }
     },
     {
       "id": "provider",
@@ -1345,7 +1636,18 @@
           "sha256": "6c64180b6900eb340b9ea3d218410fdf5a67988cae70deccebb73b79fcfac914",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "选择外部模型服务",
+        "what": "管家可以接入兼容的外部模型服务，地址和密钥单独填写、单独保存。",
+        "how": "管家「设置」→「模型」→「外部服务」：选服务商、填地址和密钥，读取可选模型后保存。",
+        "note": "网页搜索默认关闭，需要单独开启；外部服务可能按用量收费。",
+        "group": "ai",
+        "route": {
+          "page": "butler",
+          "label": "回到管家问答"
+        }
+      }
     },
     {
       "id": "analysis",
@@ -1382,7 +1684,18 @@
           "sha256": "705e3ef362c6b5c0a41ffae73e5f16ec325f84d5a18b6a7ee9f01421dd7302c9",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
-      ]
+      ],
+      "display": {
+        "title": "知识关系分析",
+        "what": "可以看看哪些资料意思相近，帮你发现关联。",
+        "how": "目前还没有完整的入口，只适合需要时辅助查看。",
+        "note": "相似和连线只是线索，不能当作事实。",
+        "group": "read",
+        "route": {
+          "page": "map",
+          "label": "查看知识地图"
+        }
+      }
     },
     {
       "id": "hermes_chat",
@@ -1433,7 +1746,18 @@
           "sha256": "6890a86e7f88d674b25b02ef60c22813e58d4cda016098ce8ee396387ae3f33b",
           "kind": "test_source_not_full_coverage"
         }
-      ]
+      ],
+      "display": {
+        "title": "用本机 Hermes 聊天",
+        "what": "电脑上装好了 Hermes，就能直接让它在管家里回答问题。",
+        "how": "管家「设置」→「模型」→「Hermes」→「检测并使用」，然后回到管家提问。",
+        "note": "不会带上 Hermes 原来的会话和记忆；Hermes 用的模型服务可能收费。",
+        "group": "ai",
+        "route": {
+          "page": "butler",
+          "label": "回到管家"
+        }
+      }
     },
     {
       "id": "software_update",
@@ -1489,7 +1813,18 @@
           "sha256": "3f4c3ec2fb5b6b529658e865cc88cdacc3341dff847317b64d0a0d5b5f25b9b2",
           "kind": "test_source_not_full_coverage"
         }
-      ]
+      ],
+      "display": {
+        "title": "安装与检查更新",
+        "what": "Windows 版有安装包，装好后可以在设置里检查更新。",
+        "how": "「设置」→「关于界渡与更新」→「检查更新」。",
+        "note": "安装包暂时没有微软发布者签名，安装时 Windows 可能提示「未知发布者」。",
+        "group": "workspace",
+        "route": {
+          "page": "protection",
+          "label": "打开设置"
+        }
+      }
     }
   ],
   "release_version": "1.2.28",

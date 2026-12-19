@@ -432,12 +432,18 @@ def butler_attachment_drafts(sid:str,request:Request):
 
 async def butler_attachment_upload(sid:str,request:Request,filename:str='image'):
     from .. import web as w
+    import asyncio
     service=w._butler(request)
     conversation=w._butler_call(lambda:service.conversation(sid))
-    if conversation['session'].get('archived_at'):raise HTTPException(400,'此对话已归档，请恢复后再添加图片')
-    if len(filename)>512:raise HTTPException(400,'图片名称过长')
+    if conversation['session'].get('archived_at'):raise HTTPException(400,'此对话已归档，请恢复后再添加附件')
+    if len(filename)>512:raise HTTPException(400,'文件名称过长')
     data=await request.body()
-    return w._butler_call(lambda:service.attachments.save(sid,filename,data))
+    try:
+        return await asyncio.to_thread(service.attachments.save,sid,filename,data)
+    except ValueError as error:
+        raise HTTPException(400,str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403,str(error)) from error
 
 
 def butler_attachment_original(sid:str,attachment_id:str,request:Request):
@@ -446,8 +452,9 @@ def butler_attachment_original(sid:str,attachment_id:str,request:Request):
     w._butler_call(lambda:service.conversation(sid))
     metadata=w._butler_call(lambda:service.attachments.get(sid,attachment_id))
     path=w._butler_call(lambda:service.attachments.original(sid,attachment_id))
-    return FileResponse(path,media_type=metadata['mime'],filename=metadata['filename'],
-                        content_disposition_type='inline',
+    is_doc=metadata.get('kind')=='document'
+    return FileResponse(path,media_type='application/octet-stream' if is_doc else metadata['mime'],filename=metadata['filename'],
+                        content_disposition_type='attachment' if is_doc else 'inline',
                         headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
 

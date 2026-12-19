@@ -30,7 +30,7 @@ MAX_ERROR_BODY_BYTES = 8 * 1024
 
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _SECRET_LIKE_TOKEN_RE = re.compile(
-    r"(?:^(?:sk[-_]|pk[-_]|rk[-_]|ak[-_]|aiza|bearer|gh[pousr]_|glpat-|xox[bpas]-|ya29\.)|secret)",
+    r"(?:^(?:sk[-_]|pk[-_]|rk[-_]|ak[-_]|aiza|akia|eyj|bearer|gh[pousr]_|glpat-|xox[bpas]-|ya29\.)|secret)",
     re.IGNORECASE,
 )
 _GEMINI_MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,200}$")

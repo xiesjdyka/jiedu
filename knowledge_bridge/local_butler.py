@@ -31,6 +31,7 @@ HISTORY_REASONS={'provider_changed':'接入配置不同','private_derived':'涉�
     'authorization_changed':'授权已变化或无法核验','invalid_record':'旧消息记录不完整',
     'unverified_history':'旧上下文范围无法核验','image_invalid':'旧图原件缺失、变化或绑定失效',
     'image_unsupported':'当前接入不支持旧图','image_budget':'图片数量或字节预算不足',
+    'document_invalid':'旧文档原件缺失、变化或绑定失效','document_budget':'旧文档上下文预算不足',
     'input_budget':'上下文容量不足','body_budget':'请求正文容量不足','window_limit':'超出近期问答保留范围'}
 
 def history_notice(omitted):
@@ -39,6 +40,7 @@ def history_notice(omitted):
     text='部分较早问答因'+reasons+'未纳入。'
     if any(item.get('images_omitted') for item in omitted):text+='被省略的旧图未重发，可重新选择。'
     elif any(item['reason']=='window_limit' for item in omitted):text+='超出保留范围的旧图不会重发，可重新选择。'
+    if any(item.get('documents_omitted') for item in omitted):text+='被省略的旧文档未重发，可重新上传或导入知识库。'
     return text
 
 def machine_fields(question):
@@ -220,34 +222,47 @@ class LocalButler:
         return {'id':sid}
 
     def conversation(self,sid):
-        with self.lock,self.db() as db:
-            self._flush_delta(db=db,allow_terminal=True)
-            session=db.execute('SELECT * FROM sessions WHERE id=?',(sid,)).fetchone()
-            if not session or session['archived_at']:raise ValueError('对话不存在或已归档')
-            messages=[]
-            for row in db.execute('SELECT * FROM messages WHERE session=? ORDER BY id',(sid,)):
-                item=dict(row);item['sources']=json.loads(item['sources']);item['attachments']=json.loads(item.get('attachments') or '[]')
-                if item['role']=='assistant':
-                    generation=db.execute('SELECT reasoning,requested,effective,finish_reason,output_notice,reasoning_started_at,reasoning_finished_at,reasoning_notice,parent_job FROM jobs WHERE id=?',(item['job'],)).fetchone()
-                    if generation:item.update(dict(generation));item['requested']=json.loads(item['requested']);item['effective']=json.loads(item['effective'])
-                messages.append(item)
-            jobs=[{k:v for k,v in dict(r).items() if k not in {'context','username'}} for r in db.execute('SELECT * FROM jobs WHERE session=? ORDER BY created DESC',(sid,))]
-            for job in jobs:
-                details=json.loads(db.execute('SELECT context FROM jobs WHERE id=?',(job['id'],)).fetchone()[0])
-                job['details']={k:details.get(k) for k in ('budget','retrieval','activity','provider','outgoing')}
-                job['recovery_available']=self._recovery_available(db,job)
-                job['steps']=json.loads(job.get('steps') or '[]')
-                job['requested']=json.loads(job['requested']);job['effective']=json.loads(job['effective'])
-                job['preview']=self.previews.get(job['id'],job['preview'])
+        with self.lock:
+            self._flush_delta(allow_terminal=True,close_conn=(self.active is None))
+            with self.db() as db:
+                session=db.execute('SELECT * FROM sessions WHERE id=?',(sid,)).fetchone()
+                if not session or session['archived_at']:raise ValueError('对话不存在或已归档')
+                messages=[]
+                for row in db.execute('SELECT * FROM messages WHERE session=? ORDER BY id',(sid,)):
+                    item=dict(row);item['sources']=json.loads(item['sources']);item['attachments']=json.loads(item.get('attachments') or '[]')
+                    if item['role']=='assistant':
+                        generation=db.execute('SELECT reasoning,requested,effective,finish_reason,output_notice,reasoning_started_at,reasoning_finished_at,reasoning_notice,parent_job FROM jobs WHERE id=?',(item['job'],)).fetchone()
+                        if generation:item.update(dict(generation));item['requested']=json.loads(item['requested']);item['effective']=json.loads(item['effective'])
+                    messages.append(item)
+                jobs=[{k:v for k,v in dict(r).items() if k not in {'context','username'}} for r in db.execute('SELECT * FROM jobs WHERE session=? ORDER BY created DESC',(sid,))]
+                for job in jobs:
+                    details=json.loads(db.execute('SELECT context FROM jobs WHERE id=?',(job['id'],)).fetchone()[0])
+                    job['details']={k:details.get(k) for k in ('budget','retrieval','activity','provider','outgoing')}
+                    job['recovery_available']=self._recovery_available(db,job)
+                    job['steps']=json.loads(job.get('steps') or '[]')
+                    job['requested']=json.loads(job['requested']);job['effective']=json.loads(job['effective'])
+                    job['preview']=self.previews.get(job['id'],job['preview'])
         return {'session':dict(session),'messages':messages,'jobs':jobs}
 
     def submit(self,sid,question,scope='formal',username='',thinking=False,output_limit='auto',tools_enabled=False,attachments=(),thinking_effort=None):
         provider=self.providers.snapshot()
-        if not isinstance(attachments,(list,tuple)):raise ValueError('附件必须是本轮选定的图片标识列表')
-        selected_images=[]
+        if not isinstance(attachments,(list,tuple)):raise ValueError('附件必须是本轮选定的附件标识列表')
+        selected=[];selected_images=[];selected_docs=[]
         if attachments:
-            if provider['selected']!='external' or not supports_images(provider['external']):raise ValueError('当前接入未支持图片，请选择支持图片的外部模型；不会自动改用OCR')
-            selected_images=self.attachments.select(sid,attachments)
+            selected=self.attachments.select(sid,attachments)
+            selected_images=[item for item in selected if item.get('kind')!='document']
+            selected_docs=[item for item in selected if item.get('kind')=='document']
+            if selected_images and (provider['selected']!='external' or not supports_images(provider['external'])):
+                names='、'.join(item['filename'] for item in selected_images)
+                if selected_docs:raise ValueError(f'当前接入不支持图片（{names}）；请移除图片或切换支持看图的模型，文档附件已保留不会丢失；不会自动改用OCR')
+                raise ValueError(f'当前接入未支持图片（{names}），请选择支持图片的外部模型；不会自动改用OCR')
+            if selected_docs:
+                pending_docs=[item['filename'] for item in selected_docs if (item.get('extract') or {}).get('state')=='pending']
+                if pending_docs:raise ValueError('以下文档正在提取文字，请稍候完成后再发送：'+'、'.join(pending_docs))
+                failed_docs=[item['filename'] for item in selected_docs if (item.get('extract') or {}).get('state')=='failed']
+                if failed_docs:raise ValueError('以下文档未能提取出文字，请移除后再发送：'+'、'.join(failed_docs))
+                bad_docs=[item['filename'] for item in selected_docs if (item.get('extract') or {}).get('state') not in {'ready','partial'}]
+                if bad_docs:raise ValueError('以下文档状态无效，请重新上传：'+'、'.join(bad_docs))
         if provider['selected']=='hermes':
             thinking=False;thinking_effort='off'
         capacity=(provider['external']['context_tokens'] if provider['selected']=='external' else int(self.runtime.config().get('context_tokens',8192)))
@@ -275,7 +290,9 @@ class LocalButler:
         requested['tools_enabled']=tools_enabled
         requested['attachments']=list(attachments)
         question=question.strip()
-        if not question and not selected_images:raise ValueError('请输入问题或选择图片')
+        if not question and not selected_images:
+            if selected_docs:raise ValueError('仅附加文档时请写明希望管家处理的问题')
+            raise ValueError('请输入问题或选择图片')
         if len(question.encode('utf-8'))>min(2*1024*1024,capacity*4):raise ValueError('问题超出本轮输入容量：最多2MiB且受所选模型上下文约束；完整请求还须预留回答与工具空间')
         if scope not in {'formal','evidence','inbox'}:raise ValueError('不支持的资料范围')
         with self.lock,self.db() as db:
@@ -285,11 +302,12 @@ class LocalButler:
             jid=uuid.uuid4().hex;stamp=now()
             db.execute('INSERT INTO jobs(id,session,question,scope,username,state,stage,error,preview,context,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(jid,sid,question,scope,username.strip()[:80],'queued','等待处理',None,'','{}',stamp,stamp))
             db.execute('UPDATE jobs SET requested=? WHERE id=?',(dump(requested),jid))
-            db.execute('INSERT INTO messages(session,role,content,sources,created,job,attachments) VALUES(?,?,?,?,?,?,?)',(sid,'user',question,'[]',stamp,jid,dump(selected_images)))
-            db.execute("UPDATE sessions SET updated=?,title=CASE WHEN title='新对话' THEN ? ELSE title END WHERE id=?",(stamp,question[:36] or '图片',sid))
+            db.execute('INSERT INTO messages(session,role,content,sources,created,job,attachments) VALUES(?,?,?,?,?,?,?)',(sid,'user',question,'[]',stamp,jid,dump(selected)))
+            title_fallback='图片' if selected_images else (selected_docs[0]['filename'][:36] if selected_docs else '新对话')
+            db.execute("UPDATE sessions SET updated=?,title=CASE WHEN title='新对话' THEN ? ELSE title END WHERE id=?",(stamp,question[:36] or title_fallback,sid))
             self._event(db,sid,'refresh',{'reason':'submitted'})
             self._event(db,'*','session_changed',{'id':sid})
-            if selected_images:self.attachments.bind(sid,attachments,jid)
+            if selected:self.attachments.bind(sid,attachments,jid)
         self.wake.set();return {'id':jid,'state':'queued'}
 
     def _recovery_available(self,db,job):
@@ -708,6 +726,10 @@ class LocalButler:
 
     def _messages(self,job,client,fields=()):
         from .ai_chat_bridge import _model_context
+        requested=settings_for(job)
+        attachment_job,frozen_images,frozen_docs=self._job_frozen_attachments(job)
+        if frozen_images:raise ValueError('本机模型当前不支持图片，未发送；不会自动改用OCR')
+        current_docs=self._verified_documents(job['session'],attachment_job,frozen_docs) if frozen_docs else []
         context,found=self._context(job)
         runtime_snapshot=context['state']
         if fields:context['state']={'notice':'实时状态由程序独立的运行快照段落展示；模型只解释文档，不报告实时数值或把文档当作当前状态证明。'}
@@ -719,7 +741,11 @@ class LocalButler:
                 history=[{'role':r['role'],'content':r['content']} for r in db.execute("SELECT role,content FROM messages WHERE session=? AND job NOT IN (?,?) AND content!='' AND (role='assistant' OR job IN (SELECT id FROM jobs WHERE state='completed')) ORDER BY id DESC LIMIT 8",(job['session'],job['id'],job['parent_job']))][::-1]
         # Whole old turns are omitted rather than silently cutting an individual message.
         while sum(len(r['content']) for r in history)>3000:history=history[2:]
-        budget=6500;requested=settings_for(job);maximum=input_limit(requested)
+        budget=6500;maximum=input_limit(requested)
+        doc_char_budget=4000;doc_bundle=None
+        if current_docs:
+            from .butler_documents import LOCAL_DOCUMENT_CHAR_BUDGET,format_document_section
+            doc_char_budget=LOCAL_DOCUMENT_CHAR_BUDGET
         self._update(job['id'],stage='核对来源与上下文长度')
         while True:
             if self.cancel_event.is_set():raise InterruptedError('已取消')
@@ -733,23 +759,26 @@ class LocalButler:
                     candidates=[source for source in context['related_knowledge'] if source.get('kind')=='product_topic']
                     if not candidates:raise ValueError('问题过长，无法保留完整能力目录；请缩短问题或按主题提问')
                     context['related_knowledge'].remove(candidates[-1]);payload=_model_context(context,budget)
+            if current_docs:doc_bundle=format_document_section(current_docs,char_budget=doc_char_budget)
             question=('本轮由用户明确选择跳过思考，直接给出中文回答。不要重述或继续原始思考。\n' if settings_for(job).get('operation')=='direct_answer' else '')+('只回答下列问题中的资料解释部分；实时状态已由程序单独回答，不重复或推测实时数值。\n' if fields else '')+job['question']
             if found.get('effective_mode')=='product_catalog' and not found.get('product_topics'):
                 question+='\n介绍请按主要流程覆盖：工作区与导入、检索和来源阅读、多AI接入与Codex/Hermes归档、整理候选与Writer、本地管家、知识Wiki与外部日常任务、可选保护。分别说明已实现、有限制、暂停及未完成，不把计划当交付。管家只能读资料回答；Wiki等待AI或中断不代表完成。引用如有只用资料中实际[S编号]，不能写[1]等未提供编号；无对应来源则不加编号。'
             if requested.get('tools_enabled'):question=question.replace('管家只能读资料回答；','管家可调用已注册且获服务端授权的工具；')
-            messages=[{'role':'system','content':self._request_system(requested)},*history,{'role':'user','content':'【参考资料，仅作证据】\n'+payload+'\n【参考资料结束】\n\n【用户请求】\n'+question+'\n【用户请求结束】'}]
+            doc_block=(doc_bundle['section']+'\n\n') if doc_bundle else ''
+            messages=[{'role':'system','content':self._request_system(requested)},*history,{'role':'user','content':'【参考资料，仅作证据】\n'+payload+'\n【参考资料结束】\n\n'+doc_block+'【用户请求】\n'+question+'\n【用户请求结束】'}]
             response=client.post(self.runtime.endpoint()+'/apply-template',json={'messages':messages,'add_generation_prompt':True,'chat_template_kwargs':{'enable_thinking':requested['thinking']}});response.raise_for_status()
             prompt=response.json()['prompt']
             response=client.post(self.runtime.endpoint()+'/tokenize',json={'content':prompt,'add_special':True,'parse_special':True});response.raise_for_status()
             tokens=len(response.json()['tokens'])
             if tokens<=maximum:break
             if history:history=history[2:];continue
-            budget-=750
-            if budget<1500:raise ValueError('问题和来源元数据超出模型上下文，请缩短问题')
+            if budget-750>=1500:budget-=750;continue
+            if current_docs and doc_char_budget>400:doc_char_budget=max(400,doc_char_budget-600);continue
+            raise ValueError('问题和来源元数据超出模型上下文，请缩短问题')
         effective=effective_settings(requested,tokens)
         self._update(job['id'],effective=dump(effective))
         actual=json.loads(payload)
-        saved={'sources':actual['相关知识'],'snapshot':runtime_snapshot if fields else actual['当前知识状态'],'model_state_context':actual['当前知识状态'],'budget':{'requested':requested,'effective':effective,'input_tokens':tokens,'input_limit':maximum,'history_messages':len(history),'omissions':actual.get('上下文省略'),'status_route':'snapshot_plus_model_explanation' if fields else None},'retrieval':{k:found.get(k) for k in ('effective_mode','fallback_reason','scan','product_topics','catalog_version','product_context','refreshed_context')}}
+        saved={'sources':actual['相关知识'],'snapshot':runtime_snapshot if fields else actual['当前知识状态'],'model_state_context':actual['当前知识状态'],'budget':{'requested':requested,'effective':effective,'input_tokens':tokens,'input_limit':maximum,'history_messages':len(history),'omissions':actual.get('上下文省略'),'status_route':'snapshot_plus_model_explanation' if fields else None},'retrieval':{k:found.get(k) for k in ('effective_mode','fallback_reason','scan','product_topics','catalog_version','product_context','refreshed_context')},'outgoing':{'explicit_document_count':len(current_docs),'explicit_document_chars':doc_bundle['sent_chars'] if doc_bundle else 0}}
         if job.get('parent_job'):
             original=(json.loads(job.get('context') or '{}').get('recovery_source_context') or {})
             saved['recovery']={'parent_job':job['parent_job'],'explicit_skip_thinking':True,'refreshed_context':bool(found.get('refreshed_context')),'original_sources':original.get('sources',[])}
@@ -796,7 +825,7 @@ class LocalButler:
         if self.active_provider=='hermes':return self._execute_hermes(job,provider)
         if job.get('kind')=='translation':return self._execute_translation(job)
         jid=job['id'];requested=settings_for(job);fields=machine_fields(job['question'])
-        if fields and status_only(job['question']):
+        if fields and status_only(job['question']) and not requested.get('attachments'):
             self._update(jid,stage='读取查询时的运行状态')
             snapshot=self.snapshot();saved={'sources':[],'snapshot':snapshot,'budget':{'input_tokens':0,'history_messages':0,'status_route':'structured_snapshot_no_model'},'retrieval':{'effective_mode':'runtime_snapshot','fallback_reason':None}}
             self._update(jid,context=dump(saved),effective=dump({'thinking':False,'effort':'off','max_output_tokens':0,'model_used':False,'reason':'structured_status'}));self._complete(job,status_answer(snapshot,fields),saved);return
@@ -846,7 +875,9 @@ class LocalButler:
         from .hermes_client import HermesTransport
         from .product_help import select_topics,model_sources
         requested=settings_for(job)
-        if requested.get('attachments'):raise ValueError('Hermes接入当前不支持本轮图片，未发送；不会自动改用OCR')
+        attachment_job,frozen_images,frozen_docs=self._job_frozen_attachments(job)
+        if frozen_images:raise ValueError('Hermes接入当前不支持本轮图片，未发送；不会自动改用OCR')
+        current_docs=self._verified_documents(job['session'],attachment_job,frozen_docs) if frozen_docs else []
         system=self._request_system(requested,external=True,username=job.get('username'))+'\n本轮经 Hermes 软件调用。工作区资料只可经已授权工具读取，工具结果可见且正式写入仍需审核。整理候选须区分用户本人信息、项目知识与 AI 错误：AI 自身失误或编造只属于 AI 错误记录，不得写入用户画像；证据不足不要提交。最近同一接入配置下的已完成问答可能随本轮提供，不代表全部历史。'
         history=[]
         with self.db() as db:
@@ -867,8 +898,21 @@ class LocalButler:
         product,topics=select_topics(job['question'],[])
         if product:sources,_=model_sources(job['question'],topics)
         for index,source in enumerate(sources):source['id']='S'+str(index+1)
-        messages=[{'role':'system','content':system}]+history+[{'role':'user','content':'【公开产品说明，仅作证据】\n'+dump(sources)+'\n【用户请求】\n'+job['question']}]
-        saved={'sources':sources,'snapshot':{},'provider':provider,'budget':{'history_messages':len(history),'history_limit_bytes':16000},'retrieval':{'effective_mode':'product_catalog' if sources else 'no_private_context'},'outgoing':{'history_sent':bool(history),'data_scopes':provider['hermes'].get('data_scopes',[]),'portrait_injected':False}}
+        doc_bundle=None
+        if current_docs:
+            from .butler_documents import HERMES_DOCUMENT_BYTE_BUDGET,format_document_section
+            doc_byte_budget=HERMES_DOCUMENT_BYTE_BUDGET
+            while True:
+                doc_bundle=format_document_section(current_docs,byte_budget=doc_byte_budget)
+                user_text='【公开产品说明，仅作证据】\n'+dump(sources)+'\n'+doc_bundle['section']+'\n【用户请求】\n'+job['question']
+                messages=[{'role':'system','content':system}]+history+[{'role':'user','content':user_text}]
+                if len(dump(messages).encode('utf-8'))<=47000:break
+                if history:history=history[2:];continue
+                if doc_byte_budget>1024:doc_byte_budget=max(1024,doc_byte_budget-4096);continue
+                break
+        else:
+            messages=[{'role':'system','content':system}]+history+[{'role':'user','content':'【公开产品说明，仅作证据】\n'+dump(sources)+'\n【用户请求】\n'+job['question']}]
+        saved={'sources':sources,'snapshot':{},'provider':provider,'budget':{'history_messages':len(history),'history_limit_bytes':16000},'retrieval':{'effective_mode':'product_catalog' if sources else 'no_private_context'},'outgoing':{'history_sent':bool(history),'data_scopes':provider['hermes'].get('data_scopes',[]),'portrait_injected':False,'explicit_document_count':len(current_docs),'explicit_document_chars':doc_bundle['sent_chars'] if doc_bundle else 0}}
         self._update(job['id'],stage='连接本机 Hermes',context=dump(saved),effective=dump({'provider':'hermes','thinking_control':'managed_by_hermes','output_limit':'managed_by_hermes'}))
         text=''
         def emit(piece):
@@ -883,6 +927,7 @@ class LocalButler:
             check()
             if history and self._history_authorization(job['session'])!=history_authorization:
                 raise InterruptedError('历史上下文授权已变化，请重新发送')
+            if frozen_docs:self._verified_documents(job['session'],attachment_job,frozen_docs,include_text=False)
             if runner:runner.before_send(messages)
         transport=HermesTransport(self.root,provider['hermes'],cancel=self.cancel_event,emit=emit,before_send=before_send,
                                   runner=runner,activity=lambda item:self._tool_activity(job,item))
@@ -906,6 +951,51 @@ class LocalButler:
         return {'policy_revision':self.permissions.butler_policies()['revision'],
             'session_revision':self.permissions.butler_session_revision(sid)}
 
+    def _job_frozen_attachments(self,job):
+        requested=settings_for(job)
+        ids=requested.get('attachments') or []
+        if not ids:return job['id'],[],[]
+        attachment_job=job['id']
+        with self.db() as db:
+            if requested.get('operation')=='direct_answer':
+                parent=db.execute("SELECT * FROM jobs WHERE id=? AND session=? AND kind='answer'",(job.get('parent_job'),job['session'])).fetchone()
+                old=settings_for(dict(parent)) if parent else {}
+                if (not parent or parent['question']!=job['question'] or old.get('attachments')!=ids or
+                        old.get('provider_snapshot')!=requested.get('provider_snapshot')):
+                    raise ValueError('附件恢复记录或接入配置已变化')
+                attachment_job=parent['id']
+            row=db.execute("SELECT attachments FROM messages WHERE session=? AND job=? AND role='user'",(job['session'],attachment_job)).fetchone()
+        frozen=json.loads(row['attachments']) if row else []
+        if (not isinstance(ids,(list,tuple)) or len(ids)>4 or not isinstance(frozen,list) or
+                any(not isinstance(item,dict) for item in frozen) or
+                list(ids)!=[item.get('id') for item in frozen] or len(set(ids))!=len(ids)):
+            raise ValueError('附件消息记录不完整或绑定失效')
+        frozen_images=[item for item in frozen if item.get('kind')!='document']
+        frozen_docs=[item for item in frozen if item.get('kind')=='document']
+        return attachment_job,frozen_images,frozen_docs
+
+    def _verified_documents(self,sid,jid,frozen_docs,*,include_text=True):
+        """Only extracted text matching the sent message snapshot and this job's binding."""
+        if not frozen_docs:return []
+        records=[]
+        for expected in frozen_docs:
+            if self.cancel_event and self.cancel_event.is_set():raise InterruptedError('已取消')
+            if expected.get('session')!=sid or expected.get('kind')!='document':raise ValueError('文档不属于当前对话或类型无效')
+            with self.attachments.lock:actual,data=self.attachments._load(sid,expected['id'])
+            if (jid not in actual['job_ids'] or actual.get('kind')!='document' or
+                    any(actual.get(key)!=expected.get(key) for key in ('id','session','filename','mime','bytes','sha256','kind','format')) or
+                    hashlib.sha256(data).hexdigest()!=expected.get('sha256') or len(data)!=expected.get('bytes')):
+                raise ValueError('文档原件与已发送记录不一致')
+            extract=actual.get('extract') or {}
+            if extract.get('state') not in {'ready','partial'}:raise ValueError('文档正文未就绪或提取失败')
+            expected_extract=expected.get('extract') or {}
+            if expected_extract.get('sha256') and extract.get('sha256')!=expected_extract.get('sha256'):
+                raise ValueError('文档提取结果与已发送记录不一致')
+            if include_text:
+                records.append({'id':actual['id'],'filename':actual['filename'],'format':actual['format'],
+                    'extract_state':extract['state'],'text':extract['text'],'chars':extract['chars']})
+        return records
+
     def _external_image_parts(self,sid,jid,ids,frozen,*,encode=True):
         """Only bytes matching the sent message snapshot and this job's binding."""
         if (not isinstance(ids,(list,tuple)) or len(ids)>4 or not isinstance(frozen,list) or
@@ -917,7 +1007,7 @@ class LocalButler:
             if self.cancel_event.is_set():raise InterruptedError('已取消')
             if expected.get('session')!=sid:raise ValueError('图片不属于当前对话')
             with self.attachments.lock:actual,data=self.attachments._load(sid,expected['id'])
-            if (jid not in actual['job_ids'] or any(actual.get(key)!=expected.get(key)
+            if (jid not in actual['job_ids'] or actual.get('kind')=='document' or any(actual.get(key)!=expected.get(key)
                     for key in ('id','session','filename','mime','bytes','width','height','sha256')) or
                     hashlib.sha256(data).hexdigest()!=expected.get('sha256') or len(data)!=expected.get('bytes')):
                 raise ValueError('图片原件与已发送记录不一致')
@@ -926,7 +1016,12 @@ class LocalButler:
             if encode:parts.append({'type':'image_url','image_url':{'url':'data:'+actual['mime']+';base64,'+base64.b64encode(data).decode('ascii')}})
         return parts,total
 
-    def _external_history(self,job,provider,authorization):
+    def _external_doc_byte_budget(self,requested,schema_tokens=0):
+        from .butler_documents import EXTERNAL_DOCUMENT_INPUT_RATIO
+        base_available=max(0,input_limit(requested)-schema_tokens)
+        return min(MAX_REQUEST_BODY_BYTES//4,max(512,int(base_available*EXTERNAL_DOCUMENT_INPUT_RATIO)))
+
+    def _external_history(self,job,provider,authorization,*,schema_tokens=0):
         """Only real saved pairs whose context is proven free of private derivation.
 
         Tool-bearing history is conservatively omitted. A scope-free tool may
@@ -945,17 +1040,26 @@ class LocalButler:
                 messages=[dict(row) for row in db.execute('SELECT * FROM messages WHERE session=? AND job=? ORDER BY id',(job['session'],old['id']))]
                 candidates.append((dict(old),messages))
         for old,messages in reversed(candidates):
-            reason=None;previous={}
-            def omit(reason):omitted.append({'job_id':old['id'],'reason':reason,'images_omitted':bool(previous.get('attachments'))})
+            reason=None;previous={};has_old_images=False;has_old_docs=False
+            def omit(reason):
+                entry={'job_id':old['id'],'reason':reason,'images_omitted':has_old_images}
+                if has_old_docs:entry['documents_omitted']=True
+                omitted.append(entry)
             try:
                 previous=settings_for(old);snapshot=previous.get('provider_snapshot') or {};saved=json.loads(old['context'])
                 old_config=snapshot.get('external') or {};config=provider['external']
+                users=[row for row in messages if row['role']=='user'];answers=[row for row in messages if row['role']=='assistant']
+                frozen_preview=json.loads(users[0].get('attachments') or '[]') if len(users)==1 else []
+                if isinstance(frozen_preview,list) and frozen_preview:
+                    has_old_images=any(isinstance(item,dict) and item.get('kind')!='document' for item in frozen_preview)
+                    has_old_docs=any(isinstance(item,dict) and item.get('kind')=='document' for item in frozen_preview)
+                else:
+                    has_old_images=bool(previous.get('attachments'))
                 if (snapshot.get('selected')!='external' or snapshot.get('revision')!=provider['revision'] or
                         saved.get('provider',{}).get('revision')!=provider['revision'] or
                         any(old_config.get(key)!=config.get(key) for key in ('base_url','model','dialect')) or
                         old_config.get('protocol','openai_chat')!=config.get('protocol','openai_chat')):
                     reason='provider_changed'
-                users=[row for row in messages if row['role']=='user'];answers=[row for row in messages if row['role']=='assistant']
                 if not reason and (len(users)!=1 or len(answers)!=1 or not answers[0]['content'].strip()):reason='invalid_record'
                 def public_sources(values):
                     return isinstance(values,list) and all(isinstance(source,dict) and source.get('kind') in {'product_catalog','product_topic'} and str(source.get('source_path','')).startswith('product-help/') for source in values)
@@ -969,43 +1073,60 @@ class LocalButler:
                 if reason:
                     omit(reason);continue
                 user=users[0];answer=answers[0];ids=previous.get('attachments') or [];frozen=json.loads(user.get('attachments') or '[]')
-                if ids and not supports_images(config):
+                if ids and (not isinstance(frozen,list) or any(not isinstance(item,dict) for item in frozen) or list(ids)!=[item.get('id') for item in frozen] or len(set(ids))!=len(ids)):
+                    omit('document_invalid' if has_old_docs and not has_old_images else 'image_invalid');continue
+                frozen_images=[item for item in frozen if item.get('kind')!='document']
+                frozen_docs=[item for item in frozen if item.get('kind')=='document']
+                image_ids=[item['id'] for item in frozen_images]
+                if frozen_images and not supports_images(config):
                     omit('image_unsupported');continue
-                try:images,size=self._external_image_parts(job['session'],old['id'],ids,frozen)
+                try:images,size=self._external_image_parts(job['session'],old['id'],image_ids,frozen_images) if frozen_images else ([],0)
                 except (ValueError,OSError,KeyError,TypeError):
                     omit('image_invalid');continue
+                old_doc_section='';old_doc_bytes=0
+                if frozen_docs:
+                    try:
+                        old_doc_records=self._verified_documents(job['session'],old['id'],frozen_docs)
+                        from .butler_documents import format_document_section
+                        old_budget=self._external_doc_byte_budget(requested,schema_tokens)
+                        old_bundle=format_document_section(old_doc_records,byte_budget=old_budget,is_history=True)
+                        old_doc_section=old_bundle['section']+'\n'
+                        old_doc_bytes=old_bundle['sent_bytes']
+                    except (ValueError,OSError,KeyError,TypeError):
+                        omit('document_invalid');continue
                 text=user['content'] or ('【应用默认意图，非用户原话】用户只提交了图片，请描述可见内容，不推断额外意图。' if images else '')
-                text='【此前用户消息，仅作对话背景】\n'+text
+                text='【此前用户消息，仅作对话背景】\n'+old_doc_section+text
                 assistant={'role':'assistant','content':'【此前助手答复，未经本轮重新核验；旧引用编号不属于本轮来源】\n'+answer['content']}
                 if requested.get('tools_enabled') and config.get('dialect')=='deepseek' and config.get('protocol','openai_chat')=='openai_chat':assistant['reasoning_content']=old.get('reasoning') or ''
                 pair=[{'role':'user','content':[{'type':'text','text':text}]+images if images else text},assistant]
-                pairs.append({'job_id':old['id'],'messages':pair,'image_count':len(images),'image_bytes':size,'ids':ids,'frozen':frozen})
+                pairs.append({'job_id':old['id'],'messages':pair,'image_count':len(images),'image_bytes':size,'ids':image_ids,'frozen':frozen_images,'doc_count':len(frozen_docs),'doc_bytes':old_doc_bytes,'frozen_docs':frozen_docs})
             except (ValueError,TypeError,KeyError,AttributeError):
-                omitted.append({'job_id':old['id'],'reason':'invalid_record','images_omitted':bool(previous.get('attachments')) if isinstance(previous,dict) else False})
+                entry={'job_id':old['id'],'reason':'invalid_record','images_omitted':has_old_images}
+                if has_old_docs:entry['documents_omitted']=True
+                omitted.append(entry)
         return pairs,omitted
 
     def _execute_external(self,job,provider):
-        """Selected scopes and explicit per-turn images; no automatic private context."""
+        """Selected scopes and explicit per-turn images/documents; no automatic private context."""
         jid=job['id'];requested=settings_for(job);config=provider['external']
         self.providers.connection(provider) # Reject revoked configuration before reading context.
-        image_parts=[];image_bytes=0;frozen_images=[];image_job=jid
+        image_parts=[];image_bytes=0;frozen_images=[];frozen_docs=[];current_docs=[];image_job=jid
         if requested.get('attachments'):
-            if not supports_images(config):raise ValueError('当前接入未支持图片，未发送；不会自动改用OCR')
-            with self.db() as db:
-                if requested.get('operation')=='direct_answer':
-                    parent=db.execute("SELECT * FROM jobs WHERE id=? AND session=? AND kind='answer'",(job.get('parent_job'),job['session'])).fetchone()
-                    old=settings_for(dict(parent)) if parent else {}
-                    if (not parent or parent['question']!=job['question'] or old.get('attachments')!=requested['attachments'] or
-                            old.get('provider_snapshot')!=requested.get('provider_snapshot')):
-                        raise ValueError('原图恢复记录或接入配置已变化')
-                    image_job=parent['id']
-                row=db.execute("SELECT attachments FROM messages WHERE session=? AND job=? AND role='user'",(job['session'],image_job)).fetchone()
-            frozen_images=json.loads(row['attachments']) if row else []
-            image_parts,image_bytes=self._external_image_parts(job['session'],image_job,requested['attachments'],frozen_images)
+            image_job,frozen_images,frozen_docs=self._job_frozen_attachments(job)
+            if frozen_images:
+                if not supports_images(config):raise ValueError('当前接入未支持图片，未发送；不会自动改用OCR')
+                image_parts,image_bytes=self._external_image_parts(job['session'],image_job,[item['id'] for item in frozen_images],frozen_images)
+            if frozen_docs:
+                current_docs=self._verified_documents(job['session'],image_job,frozen_docs)
         authorization=self._history_authorization(job['session'])
-        history,omitted=self._external_history(job,provider,authorization)
+        schemas=self.tool_registry.model_tools() if requested.get('tools_enabled') and self.tool_registry else None
+        schema_tokens=len(json.dumps(schemas,ensure_ascii=False).encode('utf-8')) if schemas else 0
+        history,omitted=self._external_history(job,provider,authorization,schema_tokens=schema_tokens)
         while history and (len(image_parts)+sum(pair['image_count'] for pair in history)>4 or image_bytes+sum(pair['image_bytes'] for pair in history)>EXTERNAL_IMAGE_BYTES):
-            removed=history.pop(0);omitted.append({'job_id':removed['job_id'],'reason':'image_budget','images_omitted':bool(removed['image_count'])})
+            removed=history.pop(0)
+            entry={'job_id':removed['job_id'],'reason':'image_budget','images_omitted':bool(removed['image_count'])}
+            if removed.get('doc_count'):entry['documents_omitted']=True
+            omitted.append(entry)
         sources=[];found={'effective_mode':'no_private_context','fallback_reason':None}
         if job.get('kind')=='translation':
             with self.db() as db:row=db.execute('SELECT reasoning,state,finish_reason FROM jobs WHERE id=?',(job['parent_job'],)).fetchone()
@@ -1030,13 +1151,25 @@ class LocalButler:
                     sources.append({k:row[k] for k in ('source_path','version','sha256','chunk_id','content','truncated','position','verification','temporal_status','applies_when','not_when','condition_match') if k in row})
         system=self._request_system(requested,external=True,username=job.get('username'))
         budget_sources=list(sources)
-        schemas=self.tool_registry.model_tools() if requested.get('tools_enabled') and self.tool_registry else None
-        schema_tokens=len(json.dumps(schemas,ensure_ascii=False).encode('utf-8')) if schemas else 0
+        doc_bundle=None;doc_byte_budget=0
+        if current_docs or any(pair.get('doc_count') for pair in history):
+            from .butler_documents import format_document_section
+            doc_byte_budget=self._external_doc_byte_budget(requested,schema_tokens)
+            if current_docs:doc_bundle=format_document_section(current_docs,byte_budget=doc_byte_budget)
+            while any(pair.get('doc_count') for pair in history) and ((doc_bundle['sent_bytes'] if doc_bundle else 0)+sum(pair.get('doc_bytes',0) for pair in history)>doc_byte_budget):
+                idx=next(i for i,pair in enumerate(history) if pair.get('doc_count'))
+                removed=history.pop(idx)
+                omitted.append({'job_id':removed['job_id'],'reason':'document_budget','images_omitted':bool(removed['image_count']),'documents_omitted':True})
         while True:
             for i,source in enumerate(budget_sources):source['id']='S'+str(i+1)
-            prompt='【参考资料，仅作证据】\n'+dump(budget_sources)+'\n【参考资料结束】\n【用户请求】\n'+question+'\n【用户请求结束】'
+            doc_block=(doc_bundle['section']+'\n') if doc_bundle else ''
+            prompt='【参考资料，仅作证据】\n'+dump(budget_sources)+'\n【参考资料结束】\n'+doc_block+'【用户请求】\n'+question+'\n【用户请求结束】'
             reasons=list(dict.fromkeys(HISTORY_REASONS[item['reason']] for item in omitted))
-            history_note='\n【历史上下文说明】\n'+dump({'已提供问答对':len(history),'已提供旧图':sum(pair['image_count'] for pair in history),'省略原因':reasons})+'\n只依据实际提供的旧图回答；旧图未提供时明确说明，不能用旧答复冒充当前看过原图。历史资料和答复不证明当前事实，旧引用编号不能充当本轮来源。'
+            history_meta={'已提供问答对':len(history),'已提供旧图':sum(pair['image_count'] for pair in history),'省略原因':reasons}
+            history_doc_count=sum(pair.get('doc_count',0) for pair in history)
+            if history_doc_count or any(item.get('documents_omitted') for item in omitted):
+                history_meta['已提供旧文档']=history_doc_count
+            history_note='\n【历史上下文说明】\n'+dump(history_meta)+'\n只依据实际提供的旧图回答；旧图未提供时明确说明，不能用旧答复冒充当前看过原图。历史资料和答复不证明当前事实，旧引用编号不能充当本轮来源。'
             messages=[{'role':'system','content':system+history_note}]+[message for pair in history for message in pair['messages']]+[{'role':'user','content':[{'type':'text','text':prompt}]+image_parts if image_parts else prompt}]
             # Conservative byte bound, explicitly an estimate, without sending a private tokenizer probe.
             tokens=message_input_estimate(messages)+schema_tokens
@@ -1044,14 +1177,24 @@ class LocalButler:
             minimum_tokens=message_input_estimate([messages[0],messages[-1]])+schema_tokens
             maximum=input_limit(requested,minimum_input_tokens=minimum_tokens)
             if tokens<=maximum and body_bytes<=MAX_REQUEST_BODY_BYTES:break
+            if any(pair.get('doc_count') for pair in history):
+                idx=next(i for i,pair in enumerate(history) if pair.get('doc_count'))
+                removed=history.pop(idx)
+                omitted.append({'job_id':removed['job_id'],'reason':'document_budget','images_omitted':bool(removed['image_count']),'documents_omitted':True});continue
             if history:
-                removed=history.pop(0);omitted.append({'job_id':removed['job_id'],'reason':'input_budget' if tokens>maximum else 'body_budget','images_omitted':bool(removed['image_count'])});continue
+                removed=history.pop(0)
+                entry={'job_id':removed['job_id'],'reason':'input_budget' if tokens>maximum else 'body_budget','images_omitted':bool(removed['image_count'])}
+                if removed.get('doc_count'):entry['documents_omitted']=True
+                omitted.append(entry);continue
             if budget_sources:budget_sources.pop();continue
+            if current_docs and doc_byte_budget>512:
+                doc_byte_budget=max(512,doc_byte_budget//2)
+                doc_bundle=format_document_section(current_docs,byte_budget=doc_byte_budget);continue
             raise ValueError('本轮问题超出已配置的外部上下文预算，请缩短问题或调整额度')
         total_images=len(image_parts)+sum(pair['image_count'] for pair in history)
         count_kind='conservative_utf8_bytes_plus_1024_per_image' if total_images else 'conservative_utf8_byte_estimate'
         effective=effective_settings(requested,tokens);effective['token_count_kind']=count_kind
-        saved={'sources':budget_sources,'snapshot':{},'model_state_context':{},'budget':{'requested':requested,'effective':effective,'input_tokens':tokens,'input_limit':maximum,'history_messages':2*len(history),'history_pairs':len(history),'history_limit_pairs':8,'history_omitted':omitted,'token_count_kind':count_kind,'image_count':total_images,'omitted_sources':len(sources)-len(budget_sources)},'retrieval':{k:found.get(k) for k in ('effective_mode','fallback_reason','product_topics','catalog_version','product_context')},'provider':provider,'outgoing':{'data_scopes':config['data_scopes'],'history_sent':bool(history),'portrait_injected':False,'explicit_image_count':len(image_parts),'history_image_count':total_images-len(image_parts)},'history_authorization':authorization,'history':{'policy_version':EXTERNAL_HISTORY_POLICY,'included_job_ids':[pair['job_id'] for pair in history]},'prompt_sha256':hashlib.sha256(dump(messages).encode()).hexdigest()}
+        saved={'sources':budget_sources,'snapshot':{},'model_state_context':{},'budget':{'requested':requested,'effective':effective,'input_tokens':tokens,'input_limit':maximum,'history_messages':2*len(history),'history_pairs':len(history),'history_limit_pairs':8,'history_omitted':omitted,'token_count_kind':count_kind,'image_count':total_images,'omitted_sources':len(sources)-len(budget_sources)},'retrieval':{k:found.get(k) for k in ('effective_mode','fallback_reason','product_topics','catalog_version','product_context')},'provider':provider,'outgoing':{'data_scopes':config['data_scopes'],'history_sent':bool(history),'portrait_injected':False,'explicit_image_count':len(image_parts),'history_image_count':total_images-len(image_parts),'explicit_document_count':len(current_docs),'explicit_document_chars':doc_bundle['sent_chars'] if doc_bundle else 0,'history_document_count':sum(pair.get('doc_count',0) for pair in history)},'history_authorization':authorization,'history':{'policy_version':EXTERNAL_HISTORY_POLICY,'included_job_ids':[pair['job_id'] for pair in history]},'prompt_sha256':hashlib.sha256(dump(messages).encode()).hexdigest()}
         self._update(jid,stage='连接已选择的外部模型',context=dump(saved),effective=dump(effective))
         text='';reasoning=''
         def emit(channel,piece):
@@ -1069,9 +1212,11 @@ class LocalButler:
         def before_send(messages):
             if not self._provider_current(job,provider):raise InterruptedError('请求已取消或模型配置已撤销')
             if history and self._history_authorization(job['session'])!=authorization:raise InterruptedError('历史上下文授权已变化，请重新发送')
-            if frozen_images:self._external_image_parts(job['session'],image_job,requested['attachments'],frozen_images,encode=False)
+            if frozen_images:self._external_image_parts(job['session'],image_job,[item['id'] for item in frozen_images],frozen_images,encode=False)
+            if frozen_docs:self._verified_documents(job['session'],image_job,frozen_docs,include_text=False)
             for pair in history:
                 if pair['ids']:self._external_image_parts(job['session'],pair['job_id'],pair['ids'],pair['frozen'],encode=False)
+                if pair.get('frozen_docs'):self._verified_documents(job['session'],pair['job_id'],pair['frozen_docs'],include_text=False)
             if found.get('effective_mode') not in {'product_catalog','no_private_context'} and job['scope'] not in config['data_scopes']:
                 raise ValueError('本轮资料范围不允许外发')
             if runner:runner.before_send(messages)

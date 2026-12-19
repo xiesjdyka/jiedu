@@ -547,10 +547,10 @@ async def workspace_boundary(request:Request,call_next):
         limit=(8 if image_upload else 3)*1024*1024
         try:declared=int(request.headers.get('content-length','0'))
         except ValueError:return JSONResponse(status_code=400,content={'detail':'请求长度无效'})
-        if declared>limit:return JSONResponse(status_code=413,content={'detail':'图片超过单张8MiB上限' if image_upload else '请求超过3MiB，请缩短本轮输入；模型上下文容量不等于单次HTTP上传大小'})
+        if declared>limit:return JSONResponse(status_code=413,content={'detail':'文件超过单个8MiB上限' if image_upload else '请求超过3MiB，请缩短本轮输入；模型上下文容量不等于单次HTTP上传大小'})
         body=bytearray()
         async for chunk in request.stream():
-            if len(body)+len(chunk)>limit:return JSONResponse(status_code=413,content={'detail':'图片超过单张8MiB上限' if image_upload else '请求超过3MiB，请缩短本轮输入'})
+            if len(body)+len(chunk)>limit:return JSONResponse(status_code=413,content={'detail':'文件超过单个8MiB上限' if image_upload else '请求超过3MiB，请缩短本轮输入'})
             body.extend(chunk)
         request._body=bytes(body)
 

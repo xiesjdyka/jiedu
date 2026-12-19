@@ -7,6 +7,7 @@ as needing recheck. HTTP/MCP inventory coverage is a separate audit artifact.
 import hashlib
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 from . import durable_state
@@ -14,10 +15,30 @@ from . import durable_state
 ROOT = Path(__file__).resolve().parents[1]
 DATA_PATH = Path(__file__).with_name('product_capabilities.json')
 LABELS = {'implemented':'已实现','limited':'有限制','paused':'已暂停','unfinished':'未完成'}
-STALE_NOTICE = ('此主题的实现文件与编写说明时的证据不一致，原有功能描述尚未复核，'
-                '不能据此断言当前功能、入口或运行状态。请按需查询 product_status、'
-                'source_archive_progress 等已注册的实时状态操作，或在界渡设置及对应页面核对；'
-                '工具未注册或未授权时，请明确说明当前状态未知。')
+STALE_NOTICE = '实现文件此后有变动，实时状态请用工具核对。'
+_PROSE_TOPIC_KEYS = ('id', 'title', 'status', 'summary', 'usage', 'details', 'limits', 'verification', 'keywords', 'display')
+_REVIEW_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
+def _drift_notice(release_version: str | None = None) -> str:
+    ver = str(release_version or '').strip()
+    prefix = f'说明按 {ver} 编写，' if ver else ''
+    return f'{prefix}实现文件此后有变动，实时状态请用工具核对。'
+
+
+def _prose_version(data: dict) -> str:
+    static = {
+        'schema_version': data.get('schema_version'),
+        'release_version': data.get('release_version'),
+        'authored_at': data.get('authored_at'),
+        'purpose': data.get('purpose'),
+        'groups': data.get('groups'),
+        'topics': [
+            {key: topic.get(key) for key in _PROSE_TOPIC_KEYS if key in topic}
+            for topic in data.get('topics', [])
+        ],
+    }
+    return hashlib.sha256(json.dumps(static, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
 
 
 def _resolve_evidence_path(base: Path, rel: str) -> Path:
@@ -53,33 +74,80 @@ def catalog():
     data = json.loads(DATA_PATH.read_text('utf-8'))
     for topic in data['topics']:
         topic['status_label'] = LABELS[topic['status']]
+        missing = False
+        drifted = False
         for evidence in topic['evidence']:
             path = _resolve_evidence_path(ROOT, evidence['path'])
             current = _evidence_sha256(path) if path.is_file() else None
             evidence['current_sha256'] = current
             evidence['changed'] = current != evidence['sha256']
-        topic['needs_recheck'] = any(e['changed'] for e in topic['evidence'])
-        if topic['needs_recheck']:
-            # catalog() is also exposed as a model tool result. Never send
-            # potentially obsolete prose as if it were a current product fact.
-            topic['status'] = 'needs_recheck'
-            topic['status_label'] = '待复核'
-            topic['summary'] = STALE_NOTICE
-            topic['usage'] = '先核对当前实现和实时状态，再给出操作步骤。'
-            topic['details'] = '该主题的历史说明暂不作为当前实现依据。'
-            topic['limits'] = '不能从旧说明推断功能已启用、归档已完成或升级必定成功。'
-            topic['verification'] = '实现文件变化；等待重新审查证据。'
-    # Both authoring version and current evidence identity are captured in replies.
-    data['version'] = hashlib.sha256(json.dumps(data,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+            if current is None:
+                missing = True
+            elif evidence['changed']:
+                drifted = True
+        state = 'missing' if missing else 'drifted' if drifted else 'current'
+        topic['evidence_state'] = state
+        topic['needs_recheck'] = (state != 'current')
+    # Version tracks authored prose only so evidence file edits do not invalidate old citations.
+    data['version'] = _prose_version(data)
     return data
 
 
-def topic_text(topic):
-    if topic['needs_recheck']:
-        return topic['title']+' · 待复核\n'+STALE_NOTICE
-    return '\n'.join([topic['title']+' · '+topic['status_label'],topic['summary'],
-        '使用：'+topic['usage'],'详情：'+topic['details'],'边界：'+topic['limits'],
-        '核对：'+topic['verification']+('；实现文件已变化，需重新核对。' if topic['needs_recheck'] else '')])
+def topic_text(topic, *, release_version=None):
+    lines = [
+        topic['title'] + ' · ' + topic['status_label'],
+        topic['summary'],
+        '使用：' + topic['usage'],
+        '详情：' + topic['details'],
+        '边界：' + topic['limits'],
+        '核对：' + topic['verification'],
+    ]
+    if topic.get('evidence_state') in {'drifted', 'missing'} or topic.get('needs_recheck'):
+        lines.append(_drift_notice(release_version))
+    return '\n'.join(lines)
+
+
+def model_catalog(topic_id: str | None = None) -> dict:
+    """Slimmed product catalog for model tool calls without evidence hash payloads."""
+    data = catalog()
+    release_version = data.get('release_version')
+    notice = _drift_notice(release_version)
+
+    def slim(topic: dict) -> dict:
+        item = {
+            'id': topic['id'],
+            'title': topic['title'],
+            'status': topic['status'],
+            'status_label': topic['status_label'],
+            'summary': topic['summary'],
+            'usage': topic['usage'],
+            'details': topic['details'],
+            'limits': topic['limits'],
+            'verification': topic['verification'],
+            'evidence_state': topic['evidence_state'],
+            'needs_recheck': topic['needs_recheck'],
+        }
+        if topic['evidence_state'] in {'drifted', 'missing'}:
+            item['notice'] = notice
+        return item
+
+    if topic_id is not None and str(topic_id).strip():
+        wanted = str(topic_id).strip()
+        match = next((t for t in data['topics'] if t['id'] == wanted), None)
+        if match is None:
+            raise ValueError(f'产品说明主题不存在：{wanted}')
+        return {
+            'schema_version': data.get('schema_version'),
+            'release_version': release_version,
+            'version': data['version'],
+            'topic': slim(match),
+        }
+    return {
+        'schema_version': data.get('schema_version'),
+        'release_version': release_version,
+        'version': data['version'],
+        'topics': [slim(t) for t in data['topics']],
+    }
 
 
 def select_topics(question, previous=()):
@@ -127,15 +195,18 @@ def request_identity(*,external=False,tools_enabled=False,registered_operations=
 
 def model_sources(question, selected):
     data=catalog()
+    release_version=data.get('release_version')
     index='界渡是本地个人知识工作区和多AI桥梁。以下是产品主题目录，不是实时运行状态；归档、整理、正式写入是不同进度。\n'
-    index+='\n'.join(t['title']+'（'+t['status_label']+('；需重新核对' if t['needs_recheck'] else '')+'）：'+t['summary'] for t in data['topics'])
-    index+='\n待复核主题的旧说明已隐藏；请查询已注册的实时状态操作或在界渡页面核对。接口存在不代表当前已启用或已完成验收；不能声称任意格式、全历史或全库整理完整。'
+    index+='\n'.join(t['title']+'（'+t['status_label']+('；实现文件有变动' if t['needs_recheck'] else '')+'）：'+t['summary'] for t in data['topics'])
+    index+='\n若某主题标记实现文件有变动，请结合已注册的实时状态操作或在界渡页面核对。接口存在不代表当前已启用或已完成验收；不能声称任意格式、全历史或全库整理完整。'
     if not selected:selected=['workspace','wiki','butler']
     sources=[{'source_path':'product-help/能力目录','kind':'product_catalog','version':data['version'],'content':index,'truncated':False,'reading':'complete_catalog_index'}]
     for topic in data['topics']:
         if topic['id'] in selected:
             sources.append({'source_path':'product-help/'+topic['id'],'kind':'product_topic','version':data['version'],
-                'content':topic_text(topic),'topic_id':topic['id'],'needs_recheck':topic['needs_recheck'],'truncated':False,'reading':'complete_topic'})
+                'content':topic_text(topic,release_version=release_version),'topic_id':topic['id'],
+                'evidence_state':topic['evidence_state'],'needs_recheck':topic['needs_recheck'],
+                'truncated':False,'reading':'complete_topic'})
     return sources,data
 
 
@@ -146,7 +217,7 @@ def current_source(path):
     else:
         topic=next((t for t in data['topics'] if t['id']==key),None)
         if topic is None:raise ValueError('产品说明主题不存在')
-        content=topic_text(topic)
+        content=topic_text(topic,release_version=data.get('release_version'))
     return {'content':content,'version':data['version'],'complete':True,'next_cursor':None}
 
 
@@ -167,19 +238,46 @@ def check_stale_topics(data_path: Path | None = None, root: Path | None = None) 
     return stale
 
 
+def _validate_reviewed_at(value: str | None) -> str:
+    if not isinstance(value, str) or not _REVIEW_DATE_RE.fullmatch(value.strip()):
+        raise ValueError('--reviewed-at 必须为 YYYY-MM-DD 格式日期')
+    cleaned = value.strip()
+    try:
+        datetime.strptime(cleaned, '%Y-%m-%d')
+    except ValueError as exc:
+        raise ValueError(f'--reviewed-at 日期无效：{cleaned}') from exc
+    return cleaned
+
+
 def refresh_evidence_hashes(
     data_path: Path | None = None,
     root: Path | None = None,
     *,
+    topics: list[str] | tuple[str, ...] | None = None,
+    reviewed_at: str | None = None,
     release_version: str | None = None,
     authored_at: str | None = None,
 ) -> dict:
+    if not topics:
+        raise ValueError('刷新证据哈希必须显式指定至少一个 --topic，禁止无复核全量刷新')
+    reviewed = _validate_reviewed_at(reviewed_at)
+    requested_topics = [str(item).strip() for item in topics if str(item).strip()]
+    if not requested_topics:
+        raise ValueError('刷新证据哈希必须显式指定至少一个 --topic')
     base = Path(root) if root is not None else ROOT
     target = Path(data_path) if data_path is not None else DATA_PATH
     data = json.loads(target.read_text('utf-8'))
+    known_ids = {topic.get('id') for topic in data.get('topics', [])}
+    unknown = [tid for tid in requested_topics if tid not in known_ids]
+    if unknown:
+        raise ValueError(f"未知的产品说明主题：{', '.join(unknown)}")
+    selected = set(requested_topics)
     updated_evidence = 0
     updated_records = 0
+    refreshed_topics = []
     for topic in data.get('topics', []):
+        if topic.get('id') not in selected:
+            continue
         for item in topic.get('evidence', []):
             path = _resolve_evidence_path(base, item['path'])
             if not path.is_file():
@@ -196,6 +294,8 @@ def refresh_evidence_hashes(
             if record.get('sha256') != digest:
                 record['sha256'] = digest
                 updated_records += 1
+        topic['reviewed_at'] = reviewed
+        refreshed_topics.append(topic['id'])
     if release_version:
         data['release_version'] = release_version.strip()
     elif (base / 'VERSION').is_file():
@@ -208,6 +308,8 @@ def refresh_evidence_hashes(
     )
     return {
         'topics': len(data.get('topics', [])),
+        'refreshed_topics': refreshed_topics,
+        'reviewed_at': reviewed,
         'updated_evidence': updated_evidence,
         'updated_verification_records': updated_records,
         'release_version': data.get('release_version'),
@@ -219,7 +321,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='Check or refresh product_capabilities.json evidence hashes.')
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--check', action='store_true', help='Report stale topics; exit 1 if any topic needs recheck.')
-    group.add_argument('--refresh-hashes', action='store_true', help='Refresh evidence and verification_records SHA-256 hashes.')
+    group.add_argument('--refresh-hashes', action='store_true', help='Refresh evidence hashes for explicitly reviewed topics.')
+    parser.add_argument('--topic', action='append', dest='topics', default=[], help='Topic id reviewed during --refresh-hashes (repeatable).')
+    parser.add_argument('--reviewed-at', default=None, help='Review date (YYYY-MM-DD) required by --refresh-hashes.')
     parser.add_argument('--release-version', default=None, help='Override release_version during --refresh-hashes.')
     parser.add_argument('--authored-at', default=None, help='Override authored_at during --refresh-hashes.')
     args = parser.parse_args(argv)
@@ -227,7 +331,17 @@ def main(argv: list[str] | None = None) -> int:
         stale = check_stale_topics()
         print(json.dumps({'stale_count': len(stale), 'stale_topics': stale}, ensure_ascii=False, indent=2))
         return 1 if stale else 0
-    summary = refresh_evidence_hashes(release_version=args.release_version, authored_at=args.authored_at)
+    if not args.topics or not args.reviewed_at:
+        parser.error('--refresh-hashes 必须同时提供至少一个 --topic 与 --reviewed-at YYYY-MM-DD')
+    try:
+        summary = refresh_evidence_hashes(
+            topics=args.topics,
+            reviewed_at=args.reviewed_at,
+            release_version=args.release_version,
+            authored_at=args.authored_at,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        parser.error(str(exc))
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 

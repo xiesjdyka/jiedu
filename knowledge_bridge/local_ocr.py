@@ -81,7 +81,7 @@ class WorkerJob:
         if self.handle:self.k.CloseHandle(self.handle);self.handle=None
 
 
-def recognize_document(data, suffix, *, progress=None, cancel=None, preview_page=None):
+def recognize_document(data, suffix, *, progress=None, cancel=None, preview_page=None, plain_text=False):
     from .document_converter import ConversionResult
     engine='rapidocr-3.9.2-onnx-1.29.0-pdfium-5.13.0'
     def result(status,reason,markdown=None,metadata=None):
@@ -169,6 +169,16 @@ def recognize_document(data, suffix, *, progress=None, cancel=None, preview_page
     summary={'automatic_ocr':used_ocr,'warning':warning,'pages_total':total,'pages_processed':len(pages),
         'coverage_complete':completed and not issues,'failure':failure,'engine':engine,
         'models':MODEL_HASHES,'pages':[{k:v for k,v in p.items() if k not in {'kind','regions'}} for p in pages]}
+    if plain_text:
+        plain_pages = []
+        for p in pages:
+            lines = [str(r.get('text') or '').strip() for r in p.get('regions', []) if str(r.get('text') or '').strip()]
+            if p.get('reason'):
+                lines.append('本页未完成：' + str(p['reason']))
+            if lines:
+                plain_pages.append('## 第 ' + str(p['page']) + ' 页\n' + '\n'.join(lines))
+        return result(state, '本地识别完成，仍需核对原件' if state=='converted' else '识别不完整或无正文；原件保留（'+str(failure or state)+'）',
+                      '\n\n'.join(plain_pages) if valid and plain_pages else None,summary)
     body=['> '+warning,'','识别状态：'+state+'；处理页数：'+str(len(pages))+'/'+str(total or '未知'),
           '位置为原页左上角起算的归一化四边形；分数为引擎原始返回值，原文提取没有 OCR 分数。','']
     for p in pages:
