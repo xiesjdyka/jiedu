@@ -7,25 +7,29 @@ Console 启动后提供 OpenAPI 文档：`http://127.0.0.1:8765/api/docs`。以�
 - `GET /api/health`：Console、Watcher、LanceDB、模型和 MCP 状态。
 - `GET /api/overview`：Markdown、Chunk、Vector 和项目指标。
 - `GET /api/knowledge-base`：当前知识库连接与扫描状态。
+- `POST /api/knowledge-base/switch`（`202 Accepted` 异步启动已有工作区 7 阶段无重启热切换，接收 `path`、`owner_confirmed`、`on_busy='wait'|'cancel'|'abort'`；冷启动未初始化、便携模式、维护更新期或不可中断任务时按边界返回 `409`；`COMMIT` 窗口其他接口返回 `503 workspace_switching`）。
+- `GET /api/knowledge-base/switch/{operation_id}`（查询热切换进度与结果，如 `requires_unlock`、`reconnect_clients`、`restart_required`；128-bit 能力令牌，`no-store`）。
+- `GET /api/protection/status?verify_manifests=false`（受保护存储状态，默认走热路径对象计数缓存；传入 `verify_manifests=true` 逐对象核对并返回单损坏容错的 `corrupt_object_count`）。
 - `POST /api/knowledge-base/import-diagnostic`：只读统计待导入目录的文件类型、重复项和无法判断文件，不移动资料。
 - `GET /api/bridge/status`：桥接服务和最近真实请求。
 
-## 管家对话、图片与生成选项
+## 管家对话、四协议预设、图片/文档附件与思考分档
 
-以下为本机 Console 的管家接口，不是供任意远端客户端使用的公开图片服务。需要已初始化并加载的工作区和已启动的管家服务。写请求沿用本机界面的同源 Origin、浏览器会话及 `X-Jiedu-CSRF`；前端同时发送 `X-Jiedu-Local-Action: 1`。该标记不能替代浏览身份或操作确认。读取遵循当前保护设置，启用保护时须有有效浏览会话。
+以下为本机 Console 的管家接口，不是供任意远端客户端使用的公开文件服务。需要已初始化并加载的工作区和已启动的管家服务。写请求沿用本机界面的同源 Origin、浏览器会话及 `X-Jiedu-CSRF`；前端同时发送 `X-Jiedu-Local-Action: 1`。该标记不能替代浏览身份或操作确认。读取遵循当前保护设置，启用保护时须有有效浏览会话。
 
-### 对话与提问
+### 协议预设与对话提问
 
+- `GET /api/butler/provider-presets`：读取内置的 7 项官方 API 预设（`openai`、`anthropic`、`gemini`、`deepseek`、`dashscope`、`qwen_template`、`custom`）及 4 种协议适配信息（`openai_chat`、`openai_responses`、`anthropic_messages`、`gemini_generate_content`）与主流模型能力表。
 - `POST /api/butler/sessions`：创建对话，取得后续使用的 `sid`。
-- `GET /api/butler/sessions/{sid}`：读取对话、消息与任务；已发送消息的 `attachments` 是冻结的附件元数据，不是未发送草稿。
-- `POST /api/butler/sessions/{sid}/ask`：JSON 请求，提交问题与本会话已上传的图片标识。
+- `GET /api/butler/sessions/{sid}`：读取对话、消息与任务；已发送消息的 `attachments` 是冻结的附件元数据，不是未发送草稿；SSE 事件流在热切换工作区时推送 `event: workspace_switching`。
+- `POST /api/butler/sessions/{sid}/ask`：JSON 请求，提交问题与本会话已上传的图片或文档附件标识。
 
 | 字段 | 当前合约 |
 | --- | --- |
-| `question` | 字符串，缺省 `""`；去除首尾空白后，至少有文字或一张有效图片。图片单独提问保留空问题，不虚构用户文字。问题另受 UTF-8 2 MiB 和模型上下文限制。 |
-| `attachments` | 本会话上传返回的 `id` 列表，缺省 `[]`，最多 4 个；不能重复，不接受文件路径、外部 URL 或原图 base64。 |
-| `thinking` | 严格布尔，接口缺省 `false`；界面在未保存偏好且模型可切换思考时默认开启，已有 `false` 保留。不支持/未验证的能力在界面保持关闭，必须思考的模型由服务端规范为开启。 |
-| `output_limit` | 缺省 `"auto"`；也可用正整数 JSON 数字或 `"max"`，不把数字字符串或布尔值当整数。外部自动目标为思考开启 8192、关闭 4096 词元；实际受服务输出上限和剩余上下文约束。明确整数或 `max` 保留，思考与回答共用额度。 |
+| `question` | 字符串，缺省 `""`；去除首尾空白后，至少有文字或一张/一份有效附件。图片单独提问保留空问题，不虚构用户文字。问题另受 UTF-8 2 MiB 和模型上下文限制。 |
+| `attachments` | 本会话上传返回的 `id` 列表，缺省 `[]`，图片与文档合计最多 4 个、总计 16 MiB；不能重复，不接受文件路径、外部 URL 或原图 base64。 |
+| `thinking` / `thinking_effort` | `thinking` 为布尔兼容字段，`thinking_effort` 支持 `"auto" | "off" | "low" | "medium" | "high"`（用户档位 `low`/`medium`/`high` 与旧布尔双向同步；必开思考模型请求 `off` 时降档至 `low`/`auto` 并附 `effort_note`）。 |
+| `output_limit` | 缺省 `"auto"`（按已核实模型容量与剩余上下文自动计算，未知服务由服务端决定）；也可用正整数 JSON 数字或 `"max"`，思考与回答共用额度。 |
 | `tools_enabled` | 严格布尔，缺省 `false`；开启仍须已有工具能力、逐项授权和实际回执，不因模型声称调用就算完成。 |
 | `scope` | 缺省 `"formal"`，也可为 `"evidence"` / `"inbox"`。范围选择不等于授予外发权限。 |
 | `username` | 可选显示名，缺省空字符串，最多 80 字符。 |
@@ -36,31 +40,29 @@ Console 启动后提供 OpenAPI 文档：`http://127.0.0.1:8765/api/docs`。以�
 {
   "question": "",
   "attachments": ["0123456789abcdef0123456789abcdef"],
-  "thinking": true,
+  "thinking_effort": "medium",
   "output_limit": "auto",
   "tools_enabled": false,
   "scope": "formal"
 }
 ```
 
-本接口返回任务记录，结果沿用对话与事件接口读取。只有确认支持图片的外部模型可使用图片；本机模型、Hermes 和未确认支持的外部型号会拒绝，不自动改用 OCR。外部模式最多使用同一对话、同一接入配置下 8 对已完成问答及其可核验图片，按预算整对省略并提示；旧本地/其他配置、工作区或工具派生历史、全库和画像不自动加入。
+本接口返回任务记录，结果沿用对话与事件接口读取。图片仅支持已确认具备图片能力的外部模型（本机模型与 Hermes 拒绝且绝不自动改用 OCR）；文档附件提取后的纯文本在模型上下文预算内以隔离围栏注入本轮对话（本机 4000 字、Hermes 30 KiB、外部模型 60% 注水分配），均不自动导入知识库或写入正式知识。外部模式最多使用同一对话、同一接入配置下 8 对已完成问答及其可核验原图，按预算整对省略并提示；旧本地/其他配置、工作区或工具派生历史、全库和画像不自动加入。
 
-### 图片原件与草稿
+### 图片与文档附件草稿
 
-先创建 `sid`，再上传原件。应用限额为单张 8 MiB、单边最多 8192 像素、每轮最多 4 张且合计 16 MiB；未发送草稿每会话同为 4 张/16 MiB。这些是界渡的保守应用上限，不是服务商 API 的上限。
+先创建 `sid`，再上传原件。支持 5 种图片（PNG/JPEG/GIF/WebP 等，单边最多 8192 像素）与 **47 种文档**（PDF、DOCX/XLSX/PPTX 及 43 种文本/代码/配置/Markdown；硬拦截 `.env`/`.pem`/`.key`/`.pfx` 等敏感凭据文件名）。应用限额为单文件 8 MiB，图片与文档共享每会话/每轮最多 4 个且合计 16 MiB；文档文本提取缓存上限 480 KiB，PDF 优先调用本机离线 `local_ocr`（最多 20 页 / 180 秒，不可用时回退文字层提取）。
 
 | 接口 | 请求与返回 |
 | --- | --- |
-| `POST /api/butler/sessions/{sid}/attachments?filename=<encodeURIComponent(name)>` | 请求体为原始 File/Blob 二进制，不是 multipart、JSON 或 base64。`Content-Type` 使用 PNG/JPEG/GIF/WebP 对应 MIME，或 `application/octet-stream`；服务按原件内容校验格式。返回单个附件元数据。已归档对话不能新增图片。 |
-| `GET /api/butler/sessions/{sid}/attachments` | 返回 `attachments` 未发送草稿列表，以及 `retained_unknown`、`quota`、`retention_hours`；不是 `items`，已发送或有消息引用的图片不列回草稿。 |
-| `GET /api/butler/sessions/{sid}/attachments/{attachment_id}` | 读取核验后的原件。上传元数据中的 `url` 指向此本机路径，可用于同源预览；响应为实际 MIME，带 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff` 与 inline 文件名，不是公开外链。 |
+| `POST /api/butler/sessions/{sid}/attachments?filename=<encodeURIComponent(name)>` | 请求体为原始 File/Blob 二进制，不是 multipart、JSON 或 base64。服务按原件内容校验格式并异步启动文档文本提取。返回单个附件元数据。已归档对话不能新增附件。 |
+| `GET /api/butler/sessions/{sid}/attachments` | 返回 `attachments` 未发送草稿列表，以及 `retained_unknown`、`quota`、`document_budget`、`retention_hours`；已发送或有消息引用的附件不列回草稿。 |
+| `GET /api/butler/sessions/{sid}/attachments/{attachment_id}` | 读取核验后的原件。图片返回实际 MIME 并 inline 预览，文档返回 `application/octet-stream` 与 `Content-Disposition: attachment`；均带 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`。 |
 | `POST /api/butler/sessions/{sid}/attachments/{attachment_id}/remove` | 使用本机 JSON 写请求（正文可为 `{}`）移除未发送草稿，成功返回 `{id, removed: true}`。已发送或状态无法核对的原件拒绝移除并保留。 |
 
-附件元数据字段为 `id`、`session`、`filename`、`mime`、`bytes`、`width`、`height`、`sha256`、`url`。型号能力、发送选择、读取与移除都按会话核对，文件后缀或请求 MIME 不能代替原件校验。
+附件元数据字段按类型包含 `id`、`session`、`filename`、`mime`、`bytes`、`sha256`、`url`（图片另含 `width`/`height`，文档另含提取状态）。`retention_hours` 当前为 24，仅回收未绑定且过期的草稿；已发送原件由任务/消息引用保护。图片绝不自动 OCR，图片与文档草稿均不自动导入或形成正式知识。
 
-草稿列表的 `retained_unknown` 包含 `count`、`bytes`、`message`；`quota` 包含 `count`、`bytes`、`max_count`、`max_bytes`，计入未知或损坏的保留原件，无法有界核验时保守阻止新增。未知项不能当作可发送附件。`retention_hours` 当前为 24，仅回收未绑定且过期的草稿；已发送原件由任务/消息引用保护，不适用此过期规则。图片不自动 OCR、导入或形成正式知识。
-
-管家 JSON 写请求另受整体 3 MiB 上限；原图上传分支为 8 MiB。超出 HTTP 长度上限会返回 413，同源/会话/确认失败可返回 403，媒体类型不合要求可返回 415，管家服务未启动为 503；其他具体校验错误以响应正文为准。上述导览不表示这些示例已经在当前安装包逐一实测。
+管家 JSON 写请求另受整体 3 MiB 上限；附件上传分支为 8 MiB。超出 HTTP 长度上限会返回 413，同源/会话/确认失败可返回 403，媒体类型不合要求可返回 415，管家服务未启动或工作区切换 COMMIT 窗口返回 503；其他具体校验错误以响应正文为准。
 
 ## 统一 Bridge Context
 
@@ -80,7 +82,7 @@ Console 启动后提供 OpenAPI 文档：`http://127.0.0.1:8765/api/docs`。以�
 
 ## 检索
 
-- `GET /api/search?q=...&mode=hybrid&limit=10`（命中 `03_知识/` 条件方法卡时随结果返回 `triggers`/`applies_when`/`not_when`/`condition_match`，并在 `ontology_routing` 中透出 `one_hop_paths`/`triggered_paths`/`triggered_docs`/`suppressed_triggers`）
+- `GET /api/search?q=...&mode=hybrid&limit=10`（支持可选 `as_of=YYYY-MM-DD` 校验纯日期闭区间有效性；默认启用 SQLite FTS5 2-gram 倒排召回并在 `scan.index` 与 `retrieval_backend.passage_index` 汇报状态；命中极短会话空壳标 `session_shape` 并按 `0.35x` 降权；命中 `03_知识/` 条件方法卡时随结果返回 `triggers`/`applies_when`/`not_when`/`condition_match`，并在 `ontology_routing` 中透出 `one_hop_paths`/`triggered_paths`/`triggered_docs`/`suppressed_triggers`）
 - `GET /api/search/context/{message_id}`
 - `GET /api/document?path=...`
 - `GET /api/map`、`GET /api/graph`
@@ -89,8 +91,11 @@ Console 启动后提供 OpenAPI 文档：`http://127.0.0.1:8765/api/docs`。以�
 
 - `GET /api/original-archives`
 - `POST /api/original-archives/refresh`
-- `POST /api/original-archives/official-export/preview`（ChatGPT / Claude 官方 `.zip` 导出包零写入扫描预览，支持 JSON 本地路径或 `multipart/form-data` / `zip` 上传，256 MiB 限额返回 413）
-- `POST /api/original-archives/official-export/import`（幂等无损落盘至 `90_原始档案`，防 Zip Slip / 符号链接 / Zip Bomb）
+- `POST /api/original-archives/official-export/preview`（ChatGPT / Claude 官方 `.zip` 导出包零写入扫描预览，支持 JSON 本地路径或 `multipart/form-data` / `zip` 上传，256 MiB 限额返回 413，含 Claude 原位补洞统计 `patchable_sessions` / `patchable_attachments`）
+- `POST /api/original-archives/official-export/import`（幂等无损落盘至 `90_原始档案`，防 Zip Slip / 符号链接 / Zip Bomb，支持 Claude 同 UUID 会话原位附件补洞与 50 MiB 策略校验）
+- `GET /api/original-archives/large-attachments`（查询超过 50 MiB 常规自动归档上限、待主人决定的大文件冷仓队列，已脱敏不泄露本机原始路径）
+- `POST /api/original-archives/large-attachments/{item_id}/confirm`（核验指纹未变并通过安全护栏后单实体流式归档至 `.jiedu/cold-blobs/`）
+- `POST /api/original-archives/large-attachments/{item_id}/ignore`（仅保留原引用并擦除本机定位信息）
 - `GET /api/local-sources/status`（全量本机来源状态与只读结构化 `diagnostics` 诊断字段）
 - `POST /api/local-sources/{source_id}/retry`（按来源触发安全同步重试，暂停或未启用时如实返回原因）
 - `GET /api/session-archives`
@@ -194,4 +199,4 @@ Owner 接口：POST /api/client-access/clients 接受 client_type=custom、trans
 - **`full` 档位**：暴露全部 43 项注册工具（含 11 项默认隐藏的历史兼容工具：`context_state`、`keyword_search`、`vector_search`、`hybrid_search`、`search_memory`、`create_memory_candidate`、`session_start`、`session_append`、`session_status`、`session_end`、`refresh_memory_context`；其中 `session_status`、`session_end`、`refresh_memory_context` 均已纳入权限与审计闭环）。
 - **受保护对象工具动态可见性**：`request_access_confirmation`、`read_protected_object`、`list_authorized_objects`、`read_authorized_object`、`read_authorized_text` 共 5 项工具，仅在客户端持有有效的 `protected` 作用域 `ASK` 授权策略时才会出现在 `core` / `organizer` 可见列表中。
 
-`knowledge_search` 默认使用混合检索，并与受控 Console 检索路径共用按需启停的独立向量编码进程，避免每个 MCP 进程各自加载模型；Console 或向量服务暂时不可用时，语义请求会诚实回退至有界段落检索并附带 `fallback_reason`。
+`knowledge_search` 默认使用 SQLite FTS5 2-gram + 语义向量混合检索，并与受控 Console 检索路径共用按需启停的独立向量编码进程，避免每个 MCP 进程各自加载模型；Console 或向量服务暂时不可用时，语义请求会诚实回退并附带 `fallback_reason`。外部 MCP 检索返回统一经 `redaction.redact_search_result` 幂等脱敏敏感凭据；当界渡热切换工作区后，全量 MCP 工具入口均经 `_check_workspace_bound()` 拦截旧会话并提示重连。

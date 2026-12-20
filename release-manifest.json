@@ -23,8 +23,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 36806,
-      "sha256": "b3de6d10d9c2bb0fd5d27d52a509ccd42f76ee2f18b10fa2fbab2ce6a4d9bd7b"
+      "bytes": 37600,
+      "sha256": "188e7e94669120370b35c8631e26a71ad0996270d8c2eecc909a301d35e22436"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -38,18 +38,18 @@
     },
     {
       "path": "QUICK_START.md",
-      "bytes": 5401,
-      "sha256": "ae570a8b9473eaba0cb557442cc7f8db62db1f1d8d45121a054012c4f9bb1ef7"
+      "bytes": 5965,
+      "sha256": "2543be06c983ef56871a9c73fd04633306a958a7660f210dba8eb380732d1144"
     },
     {
       "path": "README.md",
-      "bytes": 20066,
-      "sha256": "5578f85adc72f29b6576bca1c691e6be2d722fb5418b7e4ec6c04553ca254873"
+      "bytes": 22281,
+      "sha256": "4a17232b941eccd19a9ee08976c3df1d05b11fcbe80b0d6e032efe7149b48aed"
     },
     {
       "path": "RELEASE_NOTES.md",
-      "bytes": 13196,
-      "sha256": "97426875aa7e0df1dcbbdc8ca4131fa973d45afadf3ba2f2ddc7fabbc58d499e"
+      "bytes": 13226,
+      "sha256": "f456281f1861b294c22ba8ddba1600dc59fdfd1851f648a8bb9bbfa3bb77a21d"
     },
     {
       "path": "SECURITY.md",
@@ -168,13 +168,13 @@
     },
     {
       "path": "docs/api.md",
-      "bytes": 20215,
-      "sha256": "54a92e5abb66c8a21921876a2f55fcf5a1ee57e4d79d2c5172077d4b1addbd08"
+      "bytes": 22562,
+      "sha256": "e817ba9860cdc491574bbf96f20165a425024169617b3d1901c0a244f1ce656a"
     },
     {
       "path": "docs/architecture.md",
-      "bytes": 27533,
-      "sha256": "d6eed0426949592f9242565c65758de4eb3a54769abcc84bdf14c17a4f77754b"
+      "bytes": 33610,
+      "sha256": "3db3b620643ca8bcce18c78cd4795295852bfd3d92d3220bbb689399eb063ba9"
     },
     {
       "path": "docs/archive-recovery.md",
@@ -343,13 +343,13 @@
     },
     {
       "path": "docs/design-philosophy.md",
-      "bytes": 11025,
-      "sha256": "a96e351694fd0f7daa73ee18602e13edcbf7f442cf96a8088e99812494abcef7"
+      "bytes": 11710,
+      "sha256": "3d52cf7411001d3bc67aacf149b43c2ff85abf29c572d7580cd5db1c91ac61c4"
     },
     {
       "path": "docs/development.md",
-      "bytes": 3641,
-      "sha256": "01b9315dd87a711d64d4558051e6a15bc5b5f83b46d25ee994f247b59df92638"
+      "bytes": 4670,
+      "sha256": "c29bb47a4ec62beb86fb87c80502e42471517565726068044a4eeb5a5cef5cc9"
     },
     {
       "path": "docs/device-access.md",
@@ -373,8 +373,8 @@
     },
     {
       "path": "docs/release-status.md",
-      "bytes": 17648,
-      "sha256": "4733d2d21bd15ab4d9ec1f052761a5dcd2487b31411b661f8d9fe9b6fb85c92c"
+      "bytes": 18731,
+      "sha256": "90a0e09eedd86b80775dbf5fa2653b896f4a025d50a914b1ae9d4156acf2d10f"
     },
     {
       "path": "docs/release-version.md",
@@ -393,8 +393,8 @@
     },
     {
       "path": "docs/user-guide.md",
-      "bytes": 12978,
-      "sha256": "2fc2d5a72a5a33e05a5f2ad844e2e0a6eae134598a36da6ba3b0316e0d381031"
+      "bytes": 13611,
+      "sha256": "9ae01335afc41855639bed673bd1bdad9113b78a1e3dc8a33cdc000ef23ea97d"
     },
     {
       "path": "docs/validation.json",
@@ -959,7 +959,7 @@
     {
       "path": "knowledge_bridge/product_capabilities.json",
       "bytes": 91250,
-      "sha256": "32808f440ff921499ebf1f33b3ca648cc0d844779f0e3578840d147dafd0c3f7"
+      "sha256": "47b1fe558c19ae9fa18d2a9a253b6539e1c2ed27cb9ddca149bcfe5174549320"
     },
     {
       "path": "knowledge_bridge/product_help.py",
@@ -1198,8 +1198,8 @@
     },
     {
       "path": "llms.txt",
-      "bytes": 8457,
-      "sha256": "67a2343d678358caf8ec463be8406b8e1add2c031934d8fcc59351a9ea7f1978"
+      "bytes": 10111,
+      "sha256": "d40be84aee3d7f895fd1ddc85213eca9f155e4ffc7cf8914fde6b0abebbceecd"
     },
     {
       "path": "memory_compiler/__init__.py",
