@@ -92,6 +92,7 @@ knowledge_bridge/antigravity_source.py
 knowledge_bridge/archive_store.py
 knowledge_bridge/attachment_cache.py
 knowledge_bridge/attachment_integrity.py
+knowledge_bridge/attachment_policy.py
 knowledge_bridge/attachment_reference_review.py
 knowledge_bridge/attachment_reference_stats.py
 knowledge_bridge/attachment_repair.py
@@ -100,12 +101,15 @@ knowledge_bridge/bounded_files.py
 knowledge_bridge/bridge_launcher.py
 knowledge_bridge/bridge_settings.py
 knowledge_bridge/butler_attachments.py
+knowledge_bridge/butler_documents.py
 knowledge_bridge/butler_generation.py
 knowledge_bridge/butler_import.py
 knowledge_bridge/butler_model_manager.py
 knowledge_bridge/butler_models.json
 knowledge_bridge/butler_network.py
+knowledge_bridge/butler_protocols.py
 knowledge_bridge/butler_provider.py
+knowledge_bridge/butler_provider_presets.json
 knowledge_bridge/butler_runtime.py
 knowledge_bridge/butler_tools.py
 knowledge_bridge/candidate_reorganization.py
@@ -181,6 +185,7 @@ knowledge_bridge/organization_review.py
 knowledge_bridge/organizer.py
 knowledge_bridge/original_archive_import.py
 knowledge_bridge/package_layout.py
+knowledge_bridge/passage_index.py
 knowledge_bridge/passage_search.py
 knowledge_bridge/portable_entry.py
 knowledge_bridge/process_runtime.py
@@ -229,6 +234,7 @@ knowledge_bridge/wiki_reverification.py
 knowledge_bridge/wiki_snapshots.py
 knowledge_bridge/windows_trust.py
 knowledge_bridge/workspace.py
+knowledge_bridge/workspace_switch.py
 knowledge_bridge/workspace_vector.py
 knowledge_bridge/writer_core.py
 llms.txt
@@ -303,6 +309,7 @@ static/wiki.js
 static/workspace-shell.js
 stop.bat
 tests/fixture_documents.py
+tests/retrieval_eval.py
 tests/test_active_association_routing.py
 tests/test_active_index_generation.py
 tests/test_ai_access.py
@@ -315,6 +322,7 @@ tests/test_archive_concurrency.py
 tests/test_archive_notice_listing.py
 tests/test_archive_repairs.py
 tests/test_archive_title_sync.py
+tests/test_attachment_archive_upgrade.py
 tests/test_attachment_cache_repair.py
 tests/test_attachment_reference_review.py
 tests/test_attachment_selection_cache.py
@@ -323,6 +331,7 @@ tests/test_branded_connect.py
 tests/test_butler_attachment_archive.py
 tests/test_butler_attachments.py
 tests/test_butler_default_budget.py
+tests/test_butler_documents_and_product_help_v2.py
 tests/test_butler_external_history.py
 tests/test_butler_generation.py
 tests/test_butler_identity_scope.py
@@ -332,6 +341,7 @@ tests/test_butler_output_controls.py
 tests/test_butler_permissions.py
 tests/test_butler_product_repair.py
 tests/test_butler_product_status.py
+tests/test_butler_protocols_and_hotpaths.py
 tests/test_butler_provider.py
 tests/test_butler_request_context.py
 tests/test_butler_session_archive.py
@@ -417,6 +427,7 @@ tests/test_organize_loading.py
 tests/test_organizer.py
 tests/test_original_archive_import.py
 tests/test_passage_context_integrity.py
+tests/test_passage_index_fts5.py
 tests/test_passage_retrieval.py
 tests/test_performance_shell.py
 tests/test_phase1_b_line.py
@@ -457,7 +468,10 @@ tests/test_update_workflow.py
 tests/test_wiki_daily_runs.py
 tests/test_wiki_history_snapshots.py
 tests/test_wiki_schedule_timezone.py
+tests/test_wo006a_collectors_and_protection.py
+tests/test_wo006b_state_isolation.py
 tests/test_workspace_foundation.py
+tests/test_workspace_hot_switch.py
 tests/test_workspace_refresh_recovery.py
 tests/test_workspace_scope.py
 启动界渡.cmd

@@ -51,10 +51,10 @@ def sync(source,scope='full'):
     for name,pattern,replacement in updates:
         path=root/name;old=path.read_text('utf-8');new,count=re.subn(pattern,replacement,old,count=1)
         if count!=1:raise ValueError('Expected one version field: '+name)
-        if new!=old:path.write_text(new,'utf-8');changed.append(name)
+        if new!=old:path.write_text(new,'utf-8',newline='\n');changed.append(name)
     path=root/'desktop/tauri.conf.json';old=json.loads(path.read_text('utf-8'))
     if scope=='full' and old['version']!=info['version']:
-        old['version']=info['version'];path.write_text(json.dumps(old,ensure_ascii=False,indent=2)+'\n','utf-8');changed.append('desktop/tauri.conf.json')
+        old['version']=info['version'];path.write_text(json.dumps(old,ensure_ascii=False,indent=2)+'\n','utf-8',newline='\n');changed.append('desktop/tauri.conf.json')
     return {**check(root,scope),'changed':changed}
 
 

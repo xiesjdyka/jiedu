@@ -34,6 +34,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./.venv312/Scripts/python.exe -X utf8 -m unittest tests.test_phase1_b_line tests.test_phase2_b_line tests.test_phase3_wiki_automation tests.test_passage_context_integrity tests.test_mcp_audit tests.test_hermes_worker_recovery tests.test_product_help_current tests.test_prompt_templates tests.test_archive_repairs tests.test_workspace_scope tests.test_import_retrieval_archive tests.test_chatgpt_adapter tests.test_continuous_organization tests.test_evidence_storage tests.test_wiki_daily_runs tests.test_official_export_import tests.test_import_time_paths_guard tests.test_active_association_routing
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./.venv312/Scripts/python.exe -X utf8 -m unittest tests.test_attachment_archive_upgrade tests.test_butler_protocols_and_hotpaths tests.test_butler_documents_and_product_help_v2 tests.test_passage_index_fts5 tests.test_wo006a_collectors_and_protection tests.test_wo006b_state_isolation tests.test_workspace_hot_switch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PYTHONPATH = "$PWD/tests"
+          try {
+            ./.venv312/Scripts/python.exe -X utf8 -m unittest tests.test_passage_retrieval tests.test_protected_storage tests.test_protection_control tests.test_local_butler tests.test_index_consistency tests.test_retrieval_contention tests.test_compatibility_search tests.test_ai_access tests.test_workspace_foundation tests.test_hermes_session_adapter tests.test_antigravity_collector tests.test_codex_source_adapter
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+          }
+          ./.venv312/Scripts/python.exe -B -X utf8 -m knowledge_bridge.product_help --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/test_client_status_frontend.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./.venv312/Scripts/python.exe -B -X utf8 -m unittest tests.test_claude_extension
@@ -66,6 +77,8 @@ jobs:
             [System.IO.File]::WriteAllText($versionPath, "$($metadata.native_build_version)`n", [System.Text.UTF8Encoding]::new($false))
             cargo build --release --locked
             if ($LASTEXITCODE -ne 0) { throw "Native compilation failed with exit code $LASTEXITCODE" }
+            cargo test --locked
+            if ($LASTEXITCODE -ne 0) { throw "Native tests failed with exit code $LASTEXITCODE" }
           } finally {
             [System.IO.File]::WriteAllBytes($versionPath, $originalVersion)
           }

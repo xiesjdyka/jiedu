@@ -1,12 +1,22 @@
 # 界渡全历史真实演进编年史（CHANGELOG）
 
-> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.2.28`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
+> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.3.0`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
 >
 > 第二部分记录的是 `v1.1.0` 首次剥离私人资料开源之前的本地原型孵化期（`2026-07` – `2026-10`），如实标注来源于早期本地构建与开发提交留档，不冒充公开仓库早期提交。
 
 ---
 
-## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.2.28`）
+## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.3.0`）
+
+### 里程碑九：1.3.0 全量换壳架构升级（管家多协议、无重启热切工作区、SQLite FTS5 全范围检索与附件冷仓体系）（2026-12-20）
+
+#### `v1.3.0` · `2026-12-20`（完整安装器全量换壳，刷新 Tauri 原生桌面外壳）
+- **GitHub 核验**：[Release `1.3.0`](https://github.com/xiesjdyka/jiedu/releases/tag/1.3.0) · 桌面壳改造 [`002cea8`](https://github.com/xiesjdyka/jiedu/commit/002cea8) · 无重启热切工作区 [`a97186a`](https://github.com/xiesjdyka/jiedu/commit/a97186a) / [`8542e0f`](https://github.com/xiesjdyka/jiedu/commit/8542e0f) · FTS5 检索与后台止血 [`3521793`](https://github.com/xiesjdyka/jiedu/commit/3521793) / [`7712f31`](https://github.com/xiesjdyka/jiedu/commit/7712f31) · 管家多协议与文档附件 [`958896e`](https://github.com/xiesjdyka/jiedu/commit/958896e) / [`fa4f1fd`](https://github.com/xiesjdyka/jiedu/commit/fa4f1fd) · 附件冷仓与采集器根治 [`c3ecfc6`](https://github.com/xiesjdyka/jiedu/commit/c3ecfc6) / [`93b06ba`](https://github.com/xiesjdyka/jiedu/commit/93b06ba) / [`3f62cec`](https://github.com/xiesjdyka/jiedu/commit/3f62cec) / [`f6a12cc`](https://github.com/xiesjdyka/jiedu/commit/f6a12cc) / [`f4665c3`](https://github.com/xiesjdyka/jiedu/commit/f4665c3) · 前端 Wave 1+2 [`ddd5424`](https://github.com/xiesjdyka/jiedu/commit/ddd5424)
+- **智能管家多协议预设、思考强度分档与文档拖拽附件**：新增 `butler_protocols.py`、`butler_provider_presets.json` 与 `butler_documents.py`，支持 OpenAI 兼容、Anthropic、Gemini 与 Responses 四协议适配、思考强度分档（low/medium/high）及 PDF/DOCX/TXT/MD 等本地文档拖拽解析发送；优化 `_delta` 批量刷盘与向量子进程退出等待；落地产品能力单一来源 v2（漂移时保留正文并附带复核提醒）。
+- **无重启工作区热切换与跨工作区严格隔离**：新增 `workspace_switch.py` 热切换协调器、运行态生命周期隔离钩子、写入互斥锁与 Watcher 握手切换协议，支持已有工作区之间不重启服务平滑切换且确保前后端状态零串台（全仓 HTTP 路由扩展至 `269` 项，导入期静态路径 AST 三表允许名单保持 `0/0/0`）。
+- **SQLite FTS5 全范围检索、短空壳降权与检索热路径止血**：新增 `passage_index.py` 实现 SQLite FTS5 2-gram 全范围召回索引与极短对话空壳自动降权；修复 RRF 融合、停用词、重定位、选集 `O(N²)` 与纯日期闭区间校验，加固外部 MCP 脱敏与切库拦截。
+- **独立知识库附件 CAS 硬链接池、大文件冷仓待确认与三大采集器止血**：新增 `attachment_policy.py` 升级四道安全护栏、CAS 硬链接去重池与超过 50 MiB 大文件冷仓待确认队列，并补齐 Claude 官方导出原位补洞；根治 Antigravity 热 WAL 与子代理噪音并打通 `@[文件]` 与外链单文件实体归档；实现 Claude 本机日志自动定位与写放大抑制、Codex 锚点去重及采集器确定性冲突写放大止血。
+- **后台指数退避、保护存储优化与 Tauri 桌面壳全量换壳（WO-007）**：落地后台采集指数退避唤醒、Hermes 未安装静默降噪、自动锁定精准休眠等待及受保护存储热路径计数缓存与单损坏对象容错；全面刷新 Tauri 原生桌面外壳（`1.2.23` → `1.3.0`），取消托盘还原强最大化、新增 Rust 原生版本校验并恢复 WebView2 网页拖拽（配合前端全站空白区防跳转兜底），CI 同步扩充至 **75 个 Python 测试模块 + `product_help --check` + `cargo test --locked`**。
 
 ### 里程碑八：官方导出包无损导入、隐私与 MCP 纵深加固、`03_知识` 条件路由与全仓路径动态化收官（2026-12-13 – 2026-12-15）
 

@@ -249,9 +249,9 @@ class ProtectionControlWebTests(unittest.TestCase):
         script = (project_root / "static" / "app.js").read_text("utf-8")
         self.assertIn("我已安全保存，继续", script)
         self.assertNotIn("id=\"recoverySaved\"", script)
-        self.assertIn("系统没有保存此前的恢复密钥确认记录", script)
-        self.assertIn("我确认此前的恢复密钥已安全保存", script)
-        self.assertIn("保护层已配置，但当前锁定。解锁后可以配对客户端或修改权限。", script)
+        self.assertIn("没找到你之前确认保存备用钥匙的记录", script)
+        self.assertIn("我确认备用钥匙已经存好了", script)
+        self.assertIn("密码保护已上锁。解锁后才能连接新的 AI 或改权限。", script)
         self.assertIn("data-go-protection", script)
 
 
