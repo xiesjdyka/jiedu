@@ -21,10 +21,20 @@
   function icon(name){const span=document.createElement('span');span.className='butler-icon';span.setAttribute('aria-hidden','true');if(iconNames.has(name))span.style.maskImage=`url('/static/vendor/heroicons/${name}.svg')`;return span;}
   document.querySelectorAll('#butler [data-butler-icon]').forEach(node=>{const name=node.dataset.butlerIcon;if(node.tagName==='SPAN'){node.style.maskImage=`url('/static/vendor/heroicons/${name}.svg')`;node.setAttribute('aria-hidden','true')}else node.replaceChildren(icon(name))});
   const imageDrafts=new Map(),MAX_IMAGES=4,MAX_IMAGE_BYTES=8*1024*1024,MAX_IMAGE_TOTAL=16*1024*1024;
+  /* 附件分两类：图片沿用原路径；文档一律按 application/octet-stream 上传，由后台读出文字（返回项带 kind/format/extract）。 */
+  const IMAGE_TYPES=new Set(['image/png','image/jpeg','image/gif','image/webp']),IMAGE_EXTENSIONS=new Set(['png','jpg','jpeg','gif','webp']);
+  const DOCUMENT_EXTENSIONS=new Set('md markdown txt text log csv tsv json jsonl yaml yml toml ini cfg conf xml html htm css scss sql py js mjs cjs ts tsx jsx vue java kt go rs c h cc cpp hpp cs php rb swift lua r sh bat cmd ps1 pdf docx xlsx pptx'.split(' '));
+  const SECRET_EXTENSIONS=new Set(['env','pem','key','pfx','p12']),ATTACHMENT_LIMIT='最多 4 个，每个不超过 8 MB，合计不超过 16 MB。';
+  const EXTRACT_TRIES=90;let documentSupport=null,extractTimer=0,extractTries=0;
+  const fileExtension=name=>/\.([^.\\/]+)$/.exec(String(name||''))?.[1].toLowerCase()||'';
+  function fileKind(file){const extension=fileExtension(file.name);if(IMAGE_TYPES.has(file.type)||(!file.type&&IMAGE_EXTENSIONS.has(extension)))return 'image';if(SECRET_EXTENSIONS.has(extension)||/^\.env(\.|$)/i.test(file.name))return 'secret';return DOCUMENT_EXTENSIONS.has(extension)?'document':''}
+  const isDocument=row=>row.metadata?.kind==='document'||row.kind==='document',extractState=row=>isDocument(row)&&row.state==='ready'?row.metadata?.extract?.state||'':'';
+  const countText=n=>n>=10000?(n/10000).toFixed(1).replace(/\.0$/,'')+' 万字':Number(n).toLocaleString('zh-CN')+' 字';
+  const nameList=rows=>rows.map(imageName).join('、');
   let imageSessionPromise=null,imageRestoreSequence=0;
   const imageRestoreRequests=new Map(),imageDraftInfo=new Map(),imageRemovedIds=new Map();
   function attachmentRows(key=draftKey()){if(!imageDrafts.has(key))imageDrafts.set(key,[]);return imageDrafts.get(key)}
-  function imageName(row){return row.file?.name||row.metadata?.filename||'图片'}
+  function imageName(row){return row.file?.name||row.metadata?.filename||(isDocument(row)?'文档':'图片')}
   function imageBytes(row){return Number(row.file?.size??row.metadata?.bytes)||0}
   function imageRestoring(key=draftKey()){return imageRestoreRequests.has(key)}
   function imageLocked(){return submitting||!!(job&&!terminal.has(job.state))}
@@ -37,29 +47,78 @@
   imagePreview.addEventListener('close',()=>$('#butlerPreviewImage').removeAttribute('src'));
   function showImage(url,name){const img=$('#butlerPreviewImage');img.src=url;img.alt=name||'已选择的图片';$('#butlerPreviewName').textContent=name||'图片预览';if(!imagePreview.open)imagePreview.showModal()}
   function storedImageURL(value){try{const url=new URL(value,location.origin);return url.origin===location.origin&&url.pathname.startsWith('/api/butler/sessions/')?url.pathname+url.search:null}catch(_){return null}}
+  /* 附件现在能不能发：返回 null，或一句原因（images=true 时给「移除图片」按钮） */
+  function attachmentIssue(rows=attachmentRows()){
+    if(!rows.length)return null;const documents=rows.filter(isDocument),images=rows.filter(row=>!isDocument(row)),failed=rows.filter(row=>row.state==='failed'),unread=documents.filter(row=>extractState(row)==='failed');
+    if(failed.length)return {text:nameList(failed)+' 没传上去，请重试或移除。'};
+    if(rows.some(row=>row.state==='uploading'))return {text:'正在保存附件，完成后就能发送。'};
+    if(rows.some(row=>row.state!=='ready'))return {text:'正在处理附件，请稍候。'};
+    if(images.length&&!visionSupported())return {text:'当前模型看不了图片（'+nameList(images)+'）。换一个能看图的模型，或者移除图片'+(documents.length?'；文档会留着，移除后照样能发。':'。'),images:true};
+    if(unread.length)return {text:nameList(unread)+' 没读出文字，请移除后再发送。'};
+    if(documents.some(row=>extractState(row)==='pending'))return {text:extractTries>=EXTRACT_TRIES?'文档读取比平时久。可以再等等，或者先移除它。':'正在读取文档里的文字，读完就能发送。'};
+    if(documents.length&&!$('#butlerQuestion').value.trim())return {text:'写一句想让管家拿这些文件做什么，再发送。'};
+    return null;
+  }
   function imageControls(){
     const rows=attachmentRows(),locked=imageMutationLocked(),supported=visionSupported(),help=$('#butlerAttachmentHelp'),info=imageDraftInfo.get(draftKey());
-    $('#butlerAttach').disabled=locked||!supported;$('#butlerImageInput').disabled=locked||!supported;
-    $('#butlerAttach').title=supported?'添加图片 · 界渡应用上限：4张、每张8 MiB、总计16 MiB':'当前模型未确认支持图片；请选择支持图片的外部模型';
+    const unavailable=!supported&&documentSupport===false&&window.ButlerControls?.modernContract?.()!==true;
+    $('#butlerAttach').disabled=locked||unavailable;$('#butlerImageInput').disabled=locked||unavailable;
+    $('#butlerAttach').title=unavailable?'当前模型看不了图片，这个版本的界渡也还不能读取文档':'添加图片或文档 · '+ATTACHMENT_LIMIT;
     for(const b of $('#butlerAttachmentDrafts').querySelectorAll('[data-image-mutation]'))b.disabled=locked;
-    const notes=[];
-    if(imageRestoring())notes.push('正在恢复本对话未发送的图片…');
-    else if(info?.error)notes.push('图片草稿读取失败，请重新打开本对话或刷新后重试。');
-    if(rows.length)notes.push(rows.some(r=>r.state==='failed')?'图片上传失败，请重试或移除。':rows.some(r=>r.state==='uploading')?'正在上传图片，完成后即可发送。':!supported?'当前模型不支持这些图片，请切换模型或移除图片。':!$('#butlerQuestion').value.trim()?'只发送图片时，管家将描述图片内容。':'按原图发送，不自动OCR。');
-    if(info?.extraCount)notes.push(`另有 ${info.extraCount} 个附件的状态暂未确认，原件已保留并计入容量，不能自动发送。`);
-    if(rows.length||info?.extraCount)notes.push(`界渡应用上限：4张、每张8 MiB、总计16 MiB。未发送的图片草稿保留${info?.retentionHours||24}小时，已发送原图不受此规则影响。`);
-    help.textContent=notes.join(' ');
-    help.hidden=!help.textContent;
+    const route=window.ButlerControls?.destination?.()||'选好模型后再决定交给谁';
+    for(const line of $('#butlerAttachmentDrafts').querySelectorAll('.butler-attachment-route'))if(line.textContent!==route){line.textContent=route;line.title=route}
+    for(const card of $('#butlerAttachmentDrafts').querySelectorAll('[data-kind=image]'))card.toggleAttribute('data-blocked',!supported);
+    const notes=[],issue=attachmentIssue(rows),documents=rows.filter(isDocument);
+    if(imageRestoring())notes.push('正在恢复本对话没发出去的附件…');
+    else if(info?.error)notes.push('没能读到之前的附件，请重新打开本对话或刷新后重试。');
+    if(issue)notes.push(issue.text);
+    else if(documents.length)notes.push('管家会读文档里的文字；内容太长时只带上一部分。');
+    else if(rows.length)notes.push($('#butlerQuestion').value.trim()?'图片按原图发送。':'只发图片时，管家会描述图片内容。');
+    if(info?.extraCount)notes.push(`另有 ${info.extraCount} 个附件暂时核对不了，原件已保留并计入数量，不会自动发送。`);
+    if(rows.length||info?.extraCount)notes.push(ATTACHMENT_LIMIT+`没发出去的附件保留 ${info?.retentionHours||24} 小时。`);
+    const text=notes.join(' '),signature=text+(issue?.images?'|images':'');
+    if(help.dataset.signature!==signature){help.dataset.signature=signature;help.textContent=text;if(issue?.images){const clear=button('移除图片',removeBlockedImages);clear.dataset.imageMutation='true';help.append(' ',clear)}}
+    help.querySelectorAll('button').forEach(b=>{b.disabled=locked});
+    help.hidden=!text;
+  }
+  async function removeBlockedImages(){const key=draftKey();for(const row of attachmentRows(key).filter(row=>!isDocument(row)))await removeImage(row,key);if(draftKey()===key)$('#butlerQuestion').focus()}
+  function attachmentStatus(row){
+    if(row.state==='uploading')return '正在保存…';if(row.state==='removing')return '正在移除…';
+    if(row.state==='failed')return row.file?'没传上去':'请重新选择原文件';
+    if(!isDocument(row)){const bytes=imageBytes(row);return (bytes>=104858?(bytes/1048576).toFixed(1)+' MB':Math.max(1,Math.round(bytes/1024))+' KB')+' · 已添加'}
+    const extract=row.metadata?.extract||{},format=String(row.metadata?.format||fileExtension(imageName(row))||'文档').toUpperCase(),chars=Number(extract.chars)||0;
+    const states={pending:'正在读取文字…',ready:'已读取'+(chars?' '+countText(chars):''),partial:chars?'只读到 '+countText(chars):'只读到一部分',failed:'没读出文字'};
+    return format+' · '+(states[extract.state]||'已添加');
+  }
+  /* 后台给的原因是中文就直接说；是代码就只放进悬停提示，界面上说人话 */
+  function extractReason(row){
+    const extract=row.metadata?.extract||{},reason=String(extract.reason||'').trim();if(!['partial','failed'].includes(extractState(row)))return '';
+    if(/[一-鿿]/.test(reason))return reason;return extract.state==='partial'?'内容太长，后面的没有读进来':'可能是扫描件、加密文件或文件已损坏';
   }
   function renderAttachmentDrafts(){
     const host=$('#butlerAttachmentDrafts');host.replaceChildren();const rows=attachmentRows();host.hidden=!rows.length;
     for(const row of rows){
-      const card=document.createElement('div');card.className='butler-attachment-card';card.dataset.state=row.state;
-      const filename=imageName(row),thumb=button('',()=>showImage(row.preview,filename),'butler-attachment-thumb');thumb.setAttribute('aria-label','预览 '+filename);const img=document.createElement('img');img.src=row.preview;img.alt=filename;thumb.append(img);
-      const copy=document.createElement('div');copy.className='butler-attachment-copy';const name=document.createElement('strong');name.textContent=filename;name.title=filename;const status=document.createElement('small');status.textContent=row.state==='uploading'?'正在上传…':row.state==='removing'?'正在移除…':row.state==='failed'?(row.file?'上传失败':'请重新选择原图'):`${(imageBytes(row)/1024/1024).toFixed(1)} MiB · 已上传`;if(row.error)status.title=row.error;copy.append(name,status);
-      if(row.state==='failed'&&row.file){const retry=button('重试上传',()=>uploadImage(row,row.key));retry.dataset.imageMutation='true';copy.append(retry)}
-      const remove=button('',()=>removeImage(row,row.key),'butler-attachment-remove');remove.append(icon('x-mark'));remove.dataset.imageMutation='true';remove.setAttribute('aria-label','移除 '+filename);remove.title='移除图片';remove.disabled=imageMutationLocked();card.append(thumb,copy,remove);host.append(card);
+      const card=document.createElement('div'),documentRow=isDocument(row);card.className='butler-attachment-card';card.dataset.state=row.state;card.dataset.kind=documentRow?'document':'image';if(extractState(row))card.dataset.extract=extractState(row);
+      const filename=imageName(row);let thumb;
+      if(documentRow){thumb=document.createElement('span');thumb.className='butler-attachment-thumb';thumb.setAttribute('aria-hidden','true');thumb.append(icon('document-text'))}
+      else{thumb=button('',()=>showImage(row.preview,filename),'butler-attachment-thumb');thumb.setAttribute('aria-label','预览 '+filename);const img=document.createElement('img');img.src=row.preview;img.alt=filename;thumb.append(img)}
+      const copy=document.createElement('div');copy.className='butler-attachment-copy';const name=document.createElement('strong');name.textContent=filename;name.title=filename;const status=document.createElement('small');status.textContent=attachmentStatus(row);if(row.error)status.title=row.error;copy.append(name,status);
+      const reason=row.state==='failed'?row.error:extractReason(row);if(reason){const why=document.createElement('span');why.className='butler-attachment-reason';why.textContent=reason;why.title=row.metadata?.extract?.reason||reason;copy.append(why)}
+      if(row.state==='failed'&&row.file){const retry=button('重试',()=>uploadImage(row,row.key));retry.dataset.imageMutation='true';copy.append(retry)}
+      if(extractState(row)==='pending'&&extractTries>=EXTRACT_TRIES)copy.append(button('再查一次',()=>{pollExtracts(true);renderAttachmentDrafts()}));
+      const remove=button('',()=>removeImage(row,row.key),'butler-attachment-remove');remove.append(icon('x-mark'));remove.dataset.imageMutation='true';const verb=row.state==='uploading'||extractState(row)==='pending'?'取消并移除 ':'移除 ';remove.setAttribute('aria-label',verb+filename);remove.title=verb.trim();remove.disabled=imageMutationLocked();
+      const route=document.createElement('p');route.className='butler-attachment-route';card.append(thumb,copy,remove,route);host.append(card);
     }imageControls();
+  }
+  function readDraftContract(data){if(data&&typeof data==='object')documentSupport=data.document_budget!=null||data.attachments?.some(item=>item?.kind==='document')?true:documentSupport===true}
+  /* 文档文字由后台慢慢读：只在本对话还有「正在读取」的文档时轮询，离开或切换对话即停 */
+  function pollExtracts(reset=false){
+    clearTimeout(extractTimer);if(reset)extractTries=0;const sid=selected,key=draftKey(),workspace=memoryKey();
+    const current=()=>selected===sid&&memoryKey()===workspace&&activePage==='butler',waiting=()=>attachmentRows(key).some(row=>extractState(row)==='pending');
+    if(!sid||!current()||!waiting())return;if(extractTries>=EXTRACT_TRIES){renderAttachmentDrafts();return}
+    extractTimer=setTimeout(async()=>{if(!current()||!waiting())return;extractTries++;
+      try{const data=await api(`/api/butler/sessions/${sid}/attachments`,{ttl:0,force:true});if(!current())return;let changed=false;for(const metadata of data.attachments||[]){const row=attachmentRows(key).find(item=>item.metadata?.id===metadata?.id);if(!row||metadata.kind!=='document')continue;const before=JSON.stringify(row.metadata.extract||null);row.metadata=metadata;changed||=before!==JSON.stringify(metadata.extract||null)}if(changed){renderAttachmentDrafts();busy()}}catch(_){}
+      if(current())pollExtracts()},Math.min(4000,900+extractTries*250));
   }
   function forgetImage(row,key){const rows=attachmentRows(key),index=rows.indexOf(row);if(index>=0)rows.splice(index,1);releaseImagePreview(row);if(draftKey()===key){renderAttachmentDrafts();busy()}}
   async function restoreAttachmentDrafts(sid){
@@ -68,19 +127,19 @@
     const current=()=>imageRestoreRequests.get(key)===version&&memoryKey()===workspace&&selected===sid&&activePage==='butler';
     try{
       const data=await api(`/api/butler/sessions/${sid}/attachments`,{ttl:0,force:true});if(!current())return;
-      if(!Array.isArray(data.attachments))throw Error('图片草稿返回格式无效');
+      if(!Array.isArray(data.attachments))throw Error('附件草稿返回格式无效');readDraftContract(data);
       const rows=attachmentRows(key),byId=new Map(rows.filter(row=>row.metadata?.id).map(row=>[row.metadata.id,row])),removed=imageRemovedIds.get(key)||new Set(),listed=[],seen=new Set();
       for(const metadata of data.attachments){
-        const preview=storedImageURL(metadata?.url);if(!metadata?.id||metadata.session!==sid||!preview||!Number.isFinite(metadata.bytes)||metadata.bytes<=0||metadata.bytes>MAX_IMAGE_BYTES||seen.has(metadata.id))continue;
+        const preview=storedImageURL(metadata?.url);if(!metadata?.id||metadata.session!==sid||(!preview&&metadata.kind!=='document')||!Number.isFinite(metadata.bytes)||metadata.bytes<=0||metadata.bytes>MAX_IMAGE_BYTES||seen.has(metadata.id))continue;
         seen.add(metadata.id);if(removed.has(metadata.id))continue;const old=byId.get(metadata.id);if(old?.cancelled||old?.state==='removing')continue;
-        listed.push(old?Object.assign(old,{metadata}):{file:null,key,sid,metadata,preview,state:'ready',error:'',cancelled:false});
+        listed.push(old?Object.assign(old,{metadata}):{file:null,key,sid,metadata,preview:metadata.kind==='document'?'':preview,state:'ready',error:'',cancelled:false});
       }
       const keep=new Set(listed);for(const row of rows)if(!startRows.has(row)||pendingRows.has(row)||row.state!=='ready')keep.add(row);
       for(const row of rows)if(!keep.has(row))releaseImagePreview(row);imageDrafts.set(key,[...keep]);
       const count=Math.max(0,Number(data.quota?.count)||0),bytes=Math.max(0,Number(data.quota?.bytes)||0),knownBytes=data.attachments.filter(meta=>seen.has(meta?.id)).reduce((n,meta)=>n+(Number(meta.bytes)||0),0);
       imageDraftInfo.set(key,{extraCount:Math.max(Number(data.retained_unknown?.count)||0,count-seen.size),extraBytes:Math.max(Number(data.retained_unknown?.bytes)||0,bytes-knownBytes),retentionHours:Number(data.retention_hours)||24,error:false});
     }catch(error){if(current()&&error.name!=='AbortError')imageDraftInfo.set(key,{...imageDraftInfo.get(key),error:true})}
-    finally{if(imageRestoreRequests.get(key)===version)imageRestoreRequests.delete(key);if(memoryKey()===workspace&&draftKey()===key&&activePage==='butler'){renderAttachmentDrafts();busy()}}
+    finally{if(imageRestoreRequests.get(key)===version)imageRestoreRequests.delete(key);if(memoryKey()===workspace&&draftKey()===key&&activePage==='butler'){renderAttachmentDrafts();busy();pollExtracts(true)}}
   }
   async function removeImage(row,key){
     if(imageMutationLocked(key))return;row.cancelled=true;row.controller?.abort();
@@ -88,45 +147,55 @@
     rememberRemovedImage(key,row.metadata?.id);forgetImage(row,key);
   }
   async function uploadImage(row,key){
-    if(row.cancelled||imageMutationLocked(key))return;if(!row.file){feedback('这张图片没有可重传的本机文件，请移除后重新选择原图。');return}row.state='uploading';row.error='';row.controller=new AbortController();if(draftKey()===key){renderAttachmentDrafts();busy()}
+    if(row.cancelled||imageMutationLocked(key))return;if(!row.file){feedback('这个附件没有可重传的本机文件，请移除后重新选择。');return}const documentRow=row.kind==='document';row.state='uploading';row.error='';row.controller=new AbortController();if(draftKey()===key){renderAttachmentDrafts();busy()}
     try{
       await loadProtectionStatus({quiet:true});
-      const response=await fetch(`/api/butler/sessions/${row.sid}/attachments?filename=${encodeURIComponent(row.file.name)}`,{method:'POST',headers:{'content-type':row.file.type||'application/octet-stream','x-jiedu-local-action':'1','x-jiedu-csrf':protectionCsrf},body:row.file,signal:row.controller.signal});
+      if(documentRow&&documentSupport===null)try{readDraftContract(await api(`/api/butler/sessions/${row.sid}/attachments`,{ttl:0,force:true}))}catch(_){}
+      if(row.cancelled)return;
+      const response=await fetch(`/api/butler/sessions/${row.sid}/attachments?filename=${encodeURIComponent(row.file.name)}`,{method:'POST',headers:{'content-type':documentRow?'application/octet-stream':row.file.type||'application/octet-stream','x-jiedu-local-action':'1','x-jiedu-csrf':protectionCsrf},body:row.file,signal:row.controller.signal});
       if(!response.ok)throw Object.assign(Error(await response.text()),{status:response.status});
-      row.metadata=await response.json();if(!row.metadata?.id||!storedImageURL(row.metadata.url))throw Error('图片上传未返回可用预览，请重试');
+      row.metadata=await response.json();if(!row.metadata?.id||(!isDocument(row)&&!storedImageURL(row.metadata.url)))throw Error(documentRow?'文档没有保存成功，请重试':'图片上传未返回可用预览，请重试');
+      if(documentRow)documentSupport=true;
       if(row.cancelled){await apiPost(`/api/butler/sessions/${row.sid}/attachments/${row.metadata.id}/remove`,{});return}
       for(const other of [...attachmentRows(key)])if(other!==row&&other.metadata?.id===row.metadata.id)forgetImage(other,key);
       row.state='ready';
-    }catch(error){if(!row.cancelled){row.state='failed';row.error=errorText(error)}}
-    finally{row.controller=null;if(draftKey()===key){renderAttachmentDrafts();busy()}}
+    }catch(error){if(!row.cancelled){if(documentRow&&documentSupport!==true&&[400,404,405,415,422].includes(error.status)){row.cancelled=true;forgetImage(row,key);feedback('这个版本的界渡还不能读取文档，已跳过「'+row.file.name+'」。图片和其他附件不受影响。');return}row.state='failed';row.error=errorText(error)}}
+    finally{row.controller=null;if(draftKey()===key){renderAttachmentDrafts();busy();pollExtracts(true)}}
   }
   async function ensureImageSession(){
     if(selected)return selected;if(imageSessionPromise)return imageSessionPromise;
-    const origin=draftKey(),workspace=memoryKey();imageSessionPromise=(async()=>{const item=await apiPost('/api/butler/sessions',{});if(memoryKey()!==workspace||draftKey()!==origin)throw Error('对话已切换，请在当前对话重新添加图片');select(item.id,true);return item.id})().finally(()=>imageSessionPromise=null);return imageSessionPromise;
+    const origin=draftKey(),workspace=memoryKey();imageSessionPromise=(async()=>{const item=await apiPost('/api/butler/sessions',{});if(memoryKey()!==workspace||draftKey()!==origin)throw Error('对话已切换，请在当前对话重新添加附件');select(item.id,true);return item.id})().finally(()=>imageSessionPromise=null);return imageSessionPromise;
   }
-  async function addImages(files){
-    if(newSessionPending()){feedback('正在创建新对话，请稍候添加图片。');return}
-    if(imageRestoring()){feedback('正在恢复图片草稿，请稍候。');return}
-    if(imageLocked()){feedback('发送和生成期间不能更改图片。');return}
-    if(!visionSupported()){feedback('当前模型未确认支持图片；请先选择支持图片的外部模型。');return}
-    const inputs=Array.from(files||[]);if(!inputs.length)return;
-    if(inputs.some(file=>!['image/png','image/jpeg','image/gif','image/webp'].includes(file.type))){feedback('仅支持 PNG、JPEG、GIF 和 WebP 图片。');return}
-    if(inputs.some(file=>!file.size||file.size>MAX_IMAGE_BYTES)){feedback('每张图片须大于0且不超过8 MiB。');return}
-    const workspace=memoryKey(),origin=draftKey();
-    try{const sid=await ensureImageSession();if(memoryKey()!==workspace||selected!==sid)throw Error('对话已切换，请重新添加图片');const key=draftKey(sid),rows=attachmentRows(key),info=imageDraftInfo.get(key);if(imageRestoring(key))throw Error('正在恢复图片草稿，请稍候。');if(rows.length+(info?.extraCount||0)+inputs.length>MAX_IMAGES)throw Error('本对话未发送的图片最多4张，请先发送或移除已有草稿。');if(rows.reduce((n,row)=>n+imageBytes(row),0)+(info?.extraBytes||0)+inputs.reduce((n,file)=>n+file.size,0)>MAX_IMAGE_TOTAL)throw Error('本对话未发送的图片总计不能超过16 MiB。');for(const file of inputs){const row={file,key,sid,preview:URL.createObjectURL(file),state:'uploading',metadata:null,error:'',cancelled:false};rows.push(row);uploadImage(row,key)}renderAttachmentDrafts();busy()}
+  async function addAttachments(files,folders=0){
+    if(newSessionPending()){feedback('正在创建新对话，请稍候再添加附件。');return}
+    if(imageRestoring()){feedback('正在恢复附件草稿，请稍候。');return}
+    if(imageLocked()){feedback('发送和生成期间不能更改附件。');return}
+    const all=Array.from(files||[]),inputs=[],skipped=[];
+    for(const file of all){const kind=fileKind(file);if(kind==='secret')skipped.push(file.name+'（可能存着密码或密钥，不会读取）');else if(!kind)skipped.push(file.name+'（暂不支持这种格式）');else if(!file.size)skipped.push(file.name+'（空文件）');else if(file.size>MAX_IMAGE_BYTES)skipped.push(file.name+'（超过 8 MB）');else inputs.push({file,kind})}
+    if(folders)skipped.push('文件夹（请选里面的文件）');
+    const note=skipped.length?'没有添加：'+skipped.join('、')+'。':'';if(!inputs.length){if(note)feedback(note);return}
+    const workspace=memoryKey();
+    try{const sid=await ensureImageSession();if(memoryKey()!==workspace||selected!==sid)throw Error('对话已切换，请重新添加附件');const key=draftKey(sid),rows=attachmentRows(key),info=imageDraftInfo.get(key);if(imageRestoring(key))throw Error('正在恢复附件草稿，请稍候。');if(rows.length+(info?.extraCount||0)+inputs.length>MAX_IMAGES)throw Error('一次最多带 4 个附件，请先发送或移除已有的。');if(rows.reduce((n,row)=>n+imageBytes(row),0)+(info?.extraBytes||0)+inputs.reduce((n,item)=>n+item.file.size,0)>MAX_IMAGE_TOTAL)throw Error('附件合计不能超过 16 MB。');for(const {file,kind} of inputs){const row={file,kind,key,sid,preview:kind==='image'?URL.createObjectURL(file):'',state:'uploading',metadata:null,error:'',cancelled:false};rows.push(row);uploadImage(row,key)}renderAttachmentDrafts();busy();if(note)feedback(note)}
     catch(error){if(memoryKey()===workspace)feedback(errorText(error))}
   }
   function clearSentImages(key,ids){for(const id of ids)rememberRemovedImage(key,id);for(const row of [...attachmentRows(key)])if(ids.includes(row.metadata?.id))forgetImage(row,key)}
   function messageImages(message){
     if(!Array.isArray(message.attachments)||!message.attachments.length)return null;const gallery=document.createElement('div');gallery.className='butler-message-images';
-    for(const item of message.attachments){const url=storedImageURL(item.url);if(!url)continue;const name=item.filename||'已发送图片',b=button('',()=>showImage(url,name),'butler-message-image');b.setAttribute('aria-label','查看图片 '+name);const img=document.createElement('img');img.src=url;img.alt=name;img.loading='lazy';img.referrerPolicy='no-referrer';b.append(img);gallery.append(b)}return gallery.children.length?gallery:null;
+    for(const item of message.attachments){if(item.kind==='document'){const chip=document.createElement('span'),label=document.createElement('span'),format=document.createElement('small');chip.className='butler-message-file';label.textContent=item.filename||'文档';format.textContent=String(item.format||fileExtension(item.filename)||'文档').toUpperCase();chip.title=label.textContent;chip.append(icon('document-text'),label,format);gallery.append(chip);continue}const url=storedImageURL(item.url);if(!url)continue;const name=item.filename||'已发送图片',b=button('',()=>showImage(url,name),'butler-message-image');b.setAttribute('aria-label','查看图片 '+name);const img=document.createElement('img');img.src=url;img.alt=name;img.loading='lazy';img.referrerPolicy='no-referrer';b.append(img);gallery.append(b)}return gallery.children.length?gallery:null;
   }
   $('#butlerAttach').onclick=()=>$('#butlerImageInput').click();
-  $('#butlerImageInput').onchange=event=>{addImages(event.target.files);event.target.value=''};
-  $('#butlerQuestion').addEventListener('paste',event=>{const files=[...event.clipboardData?.items||[]].filter(item=>item.kind==='file'&&item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean);if(files.length){event.preventDefault();addImages(files)}});
-  $('#butlerForm').addEventListener('dragover',event=>{if(![...event.dataTransfer.types].includes('Files'))return;event.preventDefault();event.dataTransfer.dropEffect=imageMutationLocked()||!visionSupported()?'none':'copy';$('#butlerForm').classList.add('is-dragging')});
-  $('#butlerForm').addEventListener('dragleave',event=>{if(!$('#butlerForm').contains(event.relatedTarget))$('#butlerForm').classList.remove('is-dragging')});
-  $('#butlerForm').addEventListener('drop',event=>{event.preventDefault();$('#butlerForm').classList.remove('is-dragging');addImages(event.dataTransfer.files)});
+  $('#butlerImageInput').onchange=event=>{const files=[...event.target.files];event.target.value='';addAttachments(files)};
+  /* 粘贴：剪贴板里有文字就按文字粘贴；只有文件（或文字只是文件名）时才当附件 */
+  $('#butlerQuestion').addEventListener('paste',event=>{const data=event.clipboardData,files=[...data?.items||[]].filter(item=>item.kind==='file').map(item=>item.getAsFile()).filter(Boolean);if(!files.length)return;const text=(data.getData('text/plain')||'').trim(),names=files.map(file=>file.name);if(text&&!text.split(/\r?\n/).every(line=>names.includes(line.trim())))return;event.preventDefault();if($('#butlerAttach').disabled&&!imageMutationLocked()){feedback($('#butlerAttach').title);return}addAttachments(files)});
+  /* 拖放：整个管家页都能接文件；弹窗打开时交给全站兜底（workspace-shell.js）拦下 */
+  const butlerView=$('#butler'),dragElement=event=>event.target?.nodeType===1?event.target:event.target?.parentElement;
+  const acceptsDrop=event=>[...event.dataTransfer?.types||[]].includes('Files')&&!dragElement(event)?.closest('dialog')&&!document.querySelector('dialog[open]');
+  /* 拖拽中途按 Esc 取消时，个别宿主不发 dragleave：拖拽期间没有鼠标移动事件，收到一次就说明拖拽已结束 */
+  const endDropHint=()=>showDropHint(false);
+  function showDropHint(on){$('#butlerForm').classList.toggle('is-dragging',on);if(on)document.addEventListener('mousemove',endDropHint,{once:true,capture:true});else document.removeEventListener('mousemove',endDropHint,true)}
+  for(const type of ['dragenter','dragover'])butlerView.addEventListener(type,event=>{if(!acceptsDrop(event))return;event.preventDefault();const ready=!$('#butlerAttach').disabled;event.dataTransfer.dropEffect=ready?'copy':'none';showDropHint(ready)});
+  butlerView.addEventListener('dragleave',event=>{if(!butlerView.contains(event.relatedTarget))showDropHint(false)});
+  butlerView.addEventListener('drop',event=>{showDropHint(false);if(!acceptsDrop(event))return;event.preventDefault();let folders=0;const items=[...event.dataTransfer.items||[]].filter(item=>item.kind==='file'),files=items.length?items.flatMap(item=>{if(item.webkitGetAsEntry?.()?.isDirectory){folders++;return []}return item.getAsFile()||[]}):[...event.dataTransfer.files];if($('#butlerAttach').disabled&&!imageMutationLocked()){feedback($('#butlerAttach').title);return}addAttachments(files,folders)});
   document.addEventListener('butler-model-state',()=>{imageControls();busy()});
 
   /* 对话列表三种形态：≥1280 内嵌窄栏（可收起，记住偏好）；900–1279 左侧浮层；<900 全屏抽屉。后两种共用抽屉逻辑，只是样式不同。 */
@@ -190,12 +259,13 @@
   box.addEventListener('scroll',()=>{follow=box.scrollHeight-box.scrollTop-box.clientHeight<64;$('#butlerLatest').hidden=follow});
   $('#butlerLatest').onclick=scrollLatest;
   function saveChoices(){if(window.ButlerControls?.thinkingMode()==='switchable')window.ButlerThinkingPreference=$('#butlerThinking').getAttribute('aria-pressed')==='true';localStorage.setItem(memoryKey()+'.generation',JSON.stringify({thinking:window.ButlerThinkingPreference===true}));}
-  $('#butlerThinking').onclick=()=>{if(window.ButlerControls?.thinkingMode()!=='switchable')return;const enabled=$('#butlerThinking').getAttribute('aria-pressed')!=='true';$('#butlerThinking').setAttribute('aria-pressed',String(enabled));saveChoices();choiceLabels()};
+  $('#butlerThinking').onclick=()=>{if(window.ButlerControls?.openEffortMenu?.())return;if(window.ButlerControls?.thinkingMode()!=='switchable')return;const enabled=$('#butlerThinking').getAttribute('aria-pressed')!=='true';$('#butlerThinking').setAttribute('aria-pressed',String(enabled));saveChoices();choiceLabels()};
+  document.addEventListener('butler-effort-change',()=>{saveChoices();busy()});
   function loadChoices(){if(settingsLoaded)return;settingsLoaded=true;resizeInput();busy();let choice={};try{choice=JSON.parse(localStorage.getItem(memoryKey()+'.generation')||'{}')||{}}catch(_){}window.ButlerThinkingPreference=typeof choice.thinking==='boolean'?choice.thinking:true;$('#butlerThinking').setAttribute('aria-pressed',String(window.ButlerThinkingPreference));choiceLabels();}
   function syncEmptyState(){const state=window.ButlerControls?.modelStatus?.()||'loading',none=state==='unconfigured';const picker=$('#butlerChooseModel');if(picker)picker.dataset.modelState=state;for(const host of document.querySelectorAll('#butler .butler-welcome,#butler .butler-empty')){host.dataset.modelState=state;const h=host.querySelector('h3'),p=host.querySelector('p');if(h)h.textContent=state==='loading'?'正在读取模型与对话…':state==='error'?'模型状态读取失败':none?'先选择模型':'今天想聊些什么？';if(state!=='loading')for(const node of [h,p])if(node)window.jieduUi?.settleSkeleton?.(node);if(p)p.textContent=state==='loading'?'读取完成后显示已有模型与历史对话。':state==='error'?'请重试读取；已有配置与历史记录仍保留。':none?'下载到本机，或接入你已有的大模型API。历史对话和设置仍可使用。':'从一句提问开始，把想法与知识连起来。';let b=host.querySelector('[data-choose-empty-model]');if(!b){b=button('选择模型',()=>$('#butlerChooseModel').click());b.dataset.chooseEmptyModel='true';host.append(b)}b.textContent=state==='error'?'重试读取':'选择模型';b.hidden=!(none||state==='error')}busy()}
 
   document.addEventListener('butler-model-state',syncEmptyState);
-  function busy(){const active=job&&!terminal.has(job.state),images=attachmentRows();$('#butlerSend').disabled=submitting||!!active||newSessionPending()||imageRestoring()||(!$('#butlerQuestion').value.trim()&&!images.length)||images.some(row=>row.state!=='ready')||(images.length&&!visionSupported())||window.ButlerControls?.canChat()!==true;imageControls();$('#butlerSend').hidden=!!active;$('#butlerScope').disabled=!!active;syncScopeSwitch();$('#butlerThinking').disabled=submitting||!!active||window.ButlerControls?.thinkingMode()!=='switchable';$('#butlerCancel').hidden=!active;$('#butlerNew').disabled=newSessionPending();$('#butlerNew').setAttribute('aria-busy',String(newSessionPending()));}
+  function busy(){const active=job&&!terminal.has(job.state),images=attachmentRows();$('#butlerSend').disabled=submitting||!!active||newSessionPending()||imageRestoring()||(!$('#butlerQuestion').value.trim()&&!images.length)||!!attachmentIssue(images)||window.ButlerControls?.canChat()!==true;imageControls();$('#butlerSend').hidden=!!active;$('#butlerScope').disabled=!!active;syncScopeSwitch();$('#butlerThinking').disabled=submitting||!!active||(window.ButlerControls?.thinkingMode()!=='switchable'&&window.ButlerControls?.thinkingControl?.()!=='levels');$('#butlerCancel').hidden=!active;$('#butlerNew').disabled=newSessionPending();$('#butlerNew').setAttribute('aria-busy',String(newSessionPending()));}
   function currentJob(value){if(!value)return value;const old=knownJobs.get(value.id);if(old&&Date.parse(old.updated)>Date.parse(value.updated))return old;value={...value,reasoning_started_at:value.reasoning_started_at||old?.reasoning_started_at,reasoning_finished_at:value.reasoning_finished_at||old?.reasoning_finished_at};knownJobs.set(value.id,value);return value;}
   const recovering=new Set();
   async function answerDirectly(id){
@@ -212,38 +282,36 @@
   }
   function recoveryButton(id){const b=button('跳过思考并回答',async()=>{b.disabled=true;try{await answerDirectly(id)}finally{b.disabled=false}});b.title='只影响本轮；思考和生成长度偏好保持';return b;}
   $('#butlerAnswerDirectly').onclick=()=>job&&answerDirectly(job.id);
-  const productGroups=[
-    {id:'read',title:'查找与导入资料',note:'导入、搜索、阅读原文',topics:['objects','conversion','ocr','search','overview','analysis'],page:'files'},
-    {id:'archive',title:'保存与回看对话',note:'自动保存、按来源回看',topics:['codex','hermes','sources','paused'],page:'archives'},
-    {id:'organize',title:'整理与积累知识',note:'整理建议、版本撤销',topics:['candidates','undo','projects','continuous','wiki','packages'],page:'memory'},
-    {id:'ai',title:'使用与连接 AI',note:'管家、模型、权限',topics:['butler','hermes_chat','provider','access','core'],page:'access'},
-    {id:'workspace',title:'管理知识库',note:'文件夹、密码、更新',topics:['workspace','protection','export','resources','package','software_update','unfinished'],page:'workspace'}
-  ];
-  const productRoutes={objects:['files','打开知识资料'],conversion:['files','前往知识 · 导入资料'],ocr:['files','前往知识 · 导入资料'],search:['files','打开知识资料'],overview:['overview','查看首页'],analysis:['map','查看知识地图'],codex:['archives','查看聊天记录'],hermes:['archives','查看聊天记录'],sources:['archives','查看聊天记录'],paused:['archives','查看已存的聊天'],candidates:['memory','打开整理知识'],undo:['memory','打开整理知识'],projects:['memory','打开整理知识'],continuous:['memory','打开整理知识'],wiki:['wiki','打开知识百科'],packages:['memory','打开整理知识'],butler:['butler','回到管家问答'],provider:['butler','回到管家问答'],access:['access','打开 AI 连接'],core:['weight','提醒 AI 重温背景'],workspace:['workspace','打开知识库'],protection:['protection','打开设置'],export:['protection','查看保护设置'],resources:['overview','查看首页搜索情况'],package:['protection','打开设置'],unfinished:['workspace','查看知识库']};
-  const productTitles={objects:'导入与浏览资料',conversion:'把文档转成可阅读文字',ocr:'识别图片与 PDF 中的文字',search:'查找资料与查看出处',codex:'保存与回看 Codex 对话',hermes:'保存与回看 Hermes 对话',sources:'接收其他 AI 的对话',paused:'已暂停的自动归档',core:'让 AI 了解你的背景',candidates:'把对话与资料整理成知识',undo:'查看版本与撤销改动',continuous:'让 AI 持续整理资料',packages:'交给外部 AI 整理',analysis:'知识关系分析',provider:'选择外部模型服务'};
-  /* 给人看的功能说明：一句话说清能做什么、怎么用。后台目录的复核标记只留给管家模型使用。 */
-  const productCopy={"workspace": {"t": "知识库与搬家", "s": "你的资料就放在一个普通文件夹里，界渡负责认出它、管好它。", "u": "在「知识库」选一个文件夹，先看一眼再新建或连接；整个文件夹搬了位置，回来重新连接一次就行。", "n": "搬家前先看预览里的冲突提示；目前还不能一键还原整个知识库。"}, "overview": {"t": "首页总览", "s": "打开就能看到有多少资料能被搜到、最近新增了什么、各个 AI 连没连上。", "u": "直接看首页；想找东西按 Ctrl K，输入关键词或页面名就能跳过去。", "n": "首页的大数字是能被搜到的段落数，一篇长文会拆成好几段，所以会比文件数多。"}, "objects": {"t": "导入与浏览资料", "s": "把 Word、PDF、表格、文本等资料导进来，在「知识」页像文件夹一样浏览。", "u": "「知识」→「导入资料」，选一个文件夹，先扫描看清楚有哪些文件，再开始导入，过程中随时可以取消。", "n": "导入失败或格式不支持的文件，原件也会留着，并写明原因。"}, "conversion": {"t": "把文档转成可阅读文字", "s": "导入的 Word、表格、网页等文档，会在你的电脑上转成能读、能搜的文字。", "u": "导入后自动转换；在「知识」页打开就能读，随时可以回到原件对照。", "n": "排版复杂、带公式或图片的文档，转出来可能和原件有出入，以原件为准。"}, "ocr": {"t": "识别图片和 PDF 里的字", "s": "截图、照片、扫描版 PDF 里的字，也能在本机识别出来，文件不会上传。", "u": "和普通资料一样从「知识」→「导入资料」放进来，识别好后打开就能看到文字，还能对照原图。", "n": "手写、表格、公式可能认不准；单个文件最多 20 页。"}, "search": {"t": "查找资料与查看出处", "s": "按「已确认的知识」「聊天原文」「待你确认」分开搜，每条结果都能点开看原文和前后文。", "u": "在搜索框输入问题或关键词，选好范围，点开结果继续往下读原文。", "n": ""}, "codex": {"t": "保存与回看 Codex 对话", "s": "自动把你和 Codex 的对话存到本机，旧历史分批补齐，新消息随时跟上。", "u": "在「聊天记录」回看对话；保存进度、暂停和继续在「故障排查」里。", "n": "源头已经删掉的记录和附件没法补回来。"}, "hermes": {"t": "保存与回看 Hermes 对话", "s": "自动保存 Hermes 里你能看到的对话，后补的附件和改过的消息也会跟上。", "u": "先在「连接 AI」确认 Hermes 已连上，再到「聊天记录」查看。", "n": "存下来的聊天是原始记录，不会自动变成「已确认的知识」。"}, "sources": {"t": "接收其他 AI 的对话", "s": "Codex、Hermes、Claude、Cursor 等常用 AI 都有现成的接入方式，聊过的内容可以存进界渡。", "u": "在「连接 AI」选中这个 AI，按提示连好；之后到「聊天记录」按来源查看。", "n": "连上之后，以前的聊天要慢慢补存，进度看每个来源下面的显示。"}, "paused": {"t": "豆包与 ChatGPT 的保存范围", "s": "豆包工作版能保存本机缓存里核对过的对话；ChatGPT 网页聊天要由客户端主动发过来才会保存。", "u": "在「连接 AI」查看这两个来源的状态，是否正在保存以页面显示为准。", "n": "没核对过的缓存、没发过来的网页聊天，都不算已保存。"}, "access": {"t": "连接 AI 与权限", "s": "每个接入的 AI 能读什么、能不能存聊天、能不能动手操作，都可以单独开关。", "u": "在「连接 AI」添加一个 AI，检查设置后应用，再按需要打开或关闭各项权限。", "n": "收回权限不会删掉它以前留下的聊天记录。"}, "core": {"t": "让 AI 了解你的背景", "s": "挑几份关于你的核心资料，新接入的 AI 一开始就能读到，不用每次重新介绍自己。", "u": "「知识库」→「核心背景」，勾选文件后保存；开新对话时，AI 会按权限先读这些。", "n": "这只是背景，不是全部记忆；聊天记录也不会自动变成你的画像。"}, "candidates": {"t": "把对话与资料整理成知识", "s": "AI 先给出整理建议，你看过、点头之后，才会真正写进知识库。", "u": "在「整理知识」→「待你核对的建议」里逐条打开，对照来源和改动，确认后保存。", "n": "收到建议还没保存；有出处的内容也要你看一眼再确认。"}, "undo": {"t": "查看版本与撤销改动", "s": "每次写入都留有版本，写错了可以撤回，不会冲掉你后来自己改的内容。", "u": "在对应的写入记录里查看版本，先看撤销预览，再确认撤销。", "n": "撤销针对的是单次写入，不能把整个知识库退回到某一天。"}, "projects": {"t": "项目与相关对话", "s": "每个项目都能一键找到和它有关的历史对话。", "u": "打开项目卡片，展开关联列表，点进去就是原始对话。", "n": "找到关联只是线索，项目进展要你确认后才会更新。"}, "continuous": {"t": "让 AI 持续整理资料", "s": "在你划定的范围内，外部 AI 分批把资料完整读一遍，并记住读到了哪里。", "u": "先划定允许整理的范围，再让外部 AI 领取任务；进度在「整理知识」里查看。", "n": "读完不等于理解对了，整理结果仍需你核对。"}, "wiki": {"t": "知识 Wiki 与每日整理", "s": "沿着现有的知识目录，把资料一步步整理成有出处可查的 Wiki。", "u": "在知识 Wiki 页查看批次、待处理和进度，可随时暂停或继续。", "n": "每天自动整理需要另外设定时任务，开启 Wiki 不会自动安排。"}, "butler": {"t": "管家能帮你做什么", "s": "管家可以用本机模型、外部服务或本机 Hermes 回答问题，也能在你允许后帮你操作界渡。", "u": "在管家「设置」里选好模型和可用资料；需要它动手时打开工具，并把每项操作设为禁止、每次确认或允许。", "n": "没打开或没授权的事，它不会去做；外部模型可能按用量收费。"}, "protection": {"t": "密码保护", "s": "默认像普通文件夹一样直接用；需要时，可以给资料加上密码保护。", "u": "「设置」→「需要时设置密码保护」，设好新密码即可启用，之后按需解锁或锁定。", "n": "导出的明文和外部原件不在保护范围内。"}, "export": {"t": "打开原件与解除保护", "s": "有权限时可以直接打开原件；不再需要保护时，可以把加密资料还原成普通文件。", "u": "在「知识」里打开原件；解除保护在「设置」里进行，过程中会提示同名冲突。", "n": "这不是恢复已删除的资料，也不会上传到任何地方。"}, "resources": {"t": "后台做搜索准备", "s": "新资料会在后台慢慢做好搜索准备；你在聊天时，它会自动让路不抢资源。", "u": "首页能看到搜索准备的进度；需要时可以手动重做或取消。", "n": "搜索准备还没跟上时，最新的资料可能暂时搜不到。"}, "package": {"t": "启动与运行", "s": "程序和运行需要的文件都集中放好，用界渡自己的入口启动和关闭。", "u": "平时从界渡入口打开；遇到问题到「故障排查」查看运行状态，也可以在那里重启。", "n": ""}, "unfinished": {"t": "还没做完的功能", "s": "一键还原整个知识库、任意格式无损转换、所有 AI 全部历史自动保存、无人值守整理全库，目前都还没做完。", "u": "碰到这类需求先缩小范围，原件和已有的恢复记录都会保留。", "n": ""}, "packages": {"t": "交给外部 AI 整理", "s": "把选中的对话打成整理包，交给任意 AI 处理，再把结果导回来变成整理建议。", "u": "「整理知识」→「交给外部 AI 整理」：选资料、生成并下载整理包；拿到结果后点「导入外部 AI 返回结果」。", "n": "整理包导出后就离开了你的电脑，发给谁由你决定；导回来的结果仍需你核对。"}, "provider": {"t": "选择外部模型服务", "s": "管家可以接入兼容的外部模型服务，地址和密钥单独填写、单独保存。", "u": "管家「设置」→「模型」→「外部服务」：选服务商、填地址和密钥，读取可选模型后保存。", "n": "网页搜索默认关闭，需要单独开启；外部服务可能按用量收费。"}, "analysis": {"t": "知识关系分析", "s": "可以看看哪些资料意思相近，帮你发现关联。", "u": "目前还没有完整的入口，只适合需要时辅助查看。", "n": "相似和连线只是线索，不能当作事实。"}, "hermes_chat": {"t": "用本机 Hermes 聊天", "s": "电脑上装好了 Hermes，就能直接让它在管家里回答问题。", "u": "管家「设置」→「模型」→「Hermes」→「检测并使用」，然后回到管家提问。", "n": "不会带上 Hermes 原来的会话和记忆；Hermes 用的模型服务可能收费。"}, "software_update": {"t": "安装与检查更新", "s": "Windows 版有安装包，装好后可以在设置里检查更新。", "u": "「设置」→「关于界渡与更新」→「检查更新」。", "n": "安装包暂时没有微软发布者签名，安装时 Windows 可能提示「未知发布者」。"}};
+  /* 产品说明以后台目录（schema v2）为唯一来源：分组读 groups，文字读 topics[].display；单个字段缺失时才退回 title/summary/usage。 */
   let productData=null,productGroup='read',productRequest=0;
   const productOpen=new Set();
+  const pageExists=page=>typeof page==='string'&&document.getElementById(page)?.classList.contains('page');
+  function productGroupList(){const rows=Array.isArray(productData?.groups)?productData.groups.filter(g=>g?.id):[];return rows.length?rows.map(g=>({id:String(g.id),title:g.title||g.label||String(g.id),note:g.note||g.description||''})):[{id:'all',title:'全部功能',note:''}]}
+  function productRoute(route){const page=Array.isArray(route)?route[0]:route?.page,label=(Array.isArray(route)?route[1]:route?.label)||'打开';return pageExists(page)?[page,label]:null}
+  function productView(topic){
+    const d=topic.display&&typeof topic.display==='object'?topic.display:{};
+    return {title:d.title||topic.title||topic.id,what:d.what||topic.summary||'',how:d.how||topic.usage||'',note:d.note||'',group:d.group||'',route:productRoute(d.route),changed:topic.needs_recheck===true||['drifted','missing'].includes(topic.evidence_state)};
+  }
   function renderProductHelp(){
     if(!productData)return;
-    const query=$('#butlerProductSearch').value.trim().toLocaleLowerCase(),group=productGroups.find(g=>g.id===productGroup)||productGroups[0];
-    const topics=productData.topics.filter(t=>(query||group.topics.includes(t.id))&&(!query||[productCopy[t.id]?.t,productCopy[t.id]?.s,productCopy[t.id]?.u,productCopy[t.id]?.n,productTitles[t.id],t.title].join(' ').toLocaleLowerCase().includes(query)));
-    const navigation=$('#butlerProductGroups');if(!navigation.children.length)navigation.replaceChildren(...productGroups.map(g=>{const b=button('',()=>{productGroup=g.id;$('#butlerProductSearch').value='';renderProductHelp();$('#butlerProductTopics').scrollTop=0});b.className='product-help-group';b.dataset.group=g.id;b.setAttribute('aria-current',g.id===productGroup&&!query?'true':'false');const title=document.createElement('strong'),note=document.createElement('small');title.textContent=g.title;note.textContent=g.note;b.append(title,note);return b}));for(const b of navigation.children)b.setAttribute('aria-current',b.dataset.group===productGroup&&!query?'true':'false');
+    const query=$('#butlerProductSearch').value.trim().toLocaleLowerCase(),groups=productGroupList(),group=groups.find(g=>g.id===productGroup)||groups[0];productGroup=group.id;
+    /* 没有归到任何分组的主题放进最后一组，不会悄悄消失 */
+    const rows=(Array.isArray(productData.topics)?productData.topics:[]).filter(t=>t?.id).map(topic=>{const view=productView(topic);if(!groups.some(g=>g.id===view.group))view.group=groups.at(-1).id;return {topic,view}});
+    const topics=rows.filter(({topic,view})=>query?[view.title,view.what,view.how,view.note,topic.title].join(' ').toLocaleLowerCase().includes(query):view.group===group.id);
+    const navigation=$('#butlerProductGroups'),signature=JSON.stringify(groups.map(g=>[g.id,g.title,g.note]));if(navigation.dataset.signature!==signature){navigation.dataset.signature=signature;navigation.replaceChildren(...groups.map(g=>{const b=button('',()=>{productGroup=g.id;$('#butlerProductSearch').value='';renderProductHelp();$('#butlerProductTopics').scrollTop=0});b.className='product-help-group';b.dataset.group=g.id;const title=document.createElement('strong'),note=document.createElement('small');title.textContent=g.title;note.textContent=g.note;b.append(title,note);return b}))}for(const b of navigation.children)b.setAttribute('aria-current',b.dataset.group===productGroup&&!query?'true':'false');
     $('#butlerProductGroupTitle').textContent=query?'搜索结果':group.title;
-    $('#butlerProductCount').textContent=query?`${topics.length} 项结果 · 全部 ${productData.topics.length} 项功能`:`${topics.length} 项功能`;
+    $('#butlerProductCount').textContent=query?`${topics.length} 项结果 · 全部 ${rows.length} 项功能`:`${topics.length} 项功能`;
     const host=$('#butlerProductTopics');host.replaceChildren();
     if(!topics.length){const p=document.createElement('p');p.className='product-help-empty';p.textContent='没有找到相关功能。试试“搜索”“对话”或“知识”。';host.append(p);return}
-    for(const topic of topics){
-      const copy=productCopy[topic.id]||{t:productTitles[topic.id]||topic.title,s:topic.needs_recheck?'':topic.summary,u:topic.needs_recheck?'':topic.usage,n:''};
-      const friendly=copy.t;const details=document.createElement('details');details.className='product-help-topic';details.dataset.topic=topic.id;details.open=productOpen.has(topic.id);
+    for(const {topic,view} of topics){
+      const friendly=view.title;const details=document.createElement('details');details.className='product-help-topic';details.dataset.topic=topic.id;if(topic.evidence_state)details.dataset.evidence=topic.evidence_state;details.open=productOpen.has(topic.id);
       const summary=document.createElement('summary');summary.setAttribute('aria-label',friendly+(details.open?'，收起用法':'，展开用法'));
-      const text=document.createElement('span'),title=document.createElement('strong'),short=document.createElement('span');text.className='product-help-topic-text';title.textContent=friendly;short.textContent=copy.s;text.append(title,short);summary.append(text);
+      const text=document.createElement('span'),title=document.createElement('strong'),short=document.createElement('span');text.className='product-help-topic-text';title.textContent=friendly;short.textContent=view.what;text.append(title,short);summary.append(text);
       if(topic.id==='unfinished'){const status=document.createElement('span');status.className='product-help-status unfinished';status.textContent='未完成';summary.append(status)}
       const arrow=document.createElement('span');arrow.className='product-help-chevron';arrow.setAttribute('aria-hidden','true');summary.append(arrow);details.append(summary);
       const body=document.createElement('div');body.className='product-help-topic-body';
-      for(const [label,value,cls] of [['怎么用',copy.u,'how'],['留意',copy.n,'note']]){if(!value)continue;const row=document.createElement('div');row.className='product-help-row '+cls;const h=document.createElement('h4'),p=document.createElement('p');h.textContent=label;p.textContent=value;row.append(h,p);body.append(row)}
-      const route=productRoutes[topic.id]||({hermes_chat:['butler','回到管家'],software_update:['protection','打开设置']})[topic.id];if(route)body.append(button(route[1]+' →',()=>{$('#butlerProductDialog').close();switchPage(route[0])},'product-help-entry'));
+      for(const [label,value,cls] of [['怎么用',view.how,'how'],['留意',view.note,'note'],['更新',view.changed?'这条说明写好后，对应功能又有改动；细节以页面上看到的为准。':'','note']]){if(!value)continue;const row=document.createElement('div');row.className='product-help-row '+cls;const h=document.createElement('h4'),p=document.createElement('p');h.textContent=label;p.textContent=value;row.append(h,p);body.append(row)}
+      if(view.route)body.append(button(view.route[1]+' →',()=>{$('#butlerProductDialog').close();switchPage(view.route[0])},'product-help-entry'));
       details.append(body);
       details.addEventListener('toggle',()=>{summary.setAttribute('aria-label',friendly+(details.open?'，收起用法':'，展开用法'));if(details.isConnected)details.open?productOpen.add(topic.id):productOpen.delete(topic.id)});host.append(details);
     }
@@ -303,7 +371,7 @@
     if(!thought.originalDisclosure){const raw=document.createElement('details'),summary=document.createElement('summary');raw.className='butler-original-disclosure';summary.textContent='查看思考原文';thought.content.replaceWith(raw);raw.append(summary,thought.content);const original=thought.details.querySelector('.butler-thought-original');if(original)raw.append(original);thought.originalDisclosure=raw}
     thought.translated.hidden=false;thought.translated.replaceChildren();const label=document.createElement('b');label.textContent='中文概述 · 非原文';label.title='按需生成的中文概述，并非原始思考全文；可能有偏差，请核对原文';const note=document.createElement('p');const budget=value.details?.budget||{};note.textContent=(budget.original_incomplete?'原始思考未完成。':'')+(budget.excerpt?`概述范围 · 原文前${budget.translated_characters}字 / 共${budget.source_characters}字。`:'')+(value.state==='completed'?(value.finish_reason==='length'?'概述未完成：已达到生成额度上限。':''):terminal.has(value.state)?'概述已停止，下面的内容没写完。'+(value.error||''):'正在生成中文概述…');const body=document.createElement('div'),obsolete=value.requested?.translation_format_version!==3;if(obsolete)note.textContent='旧版中文说明未通过质量核验，请生成中文概述。历史记录已保留。';else body.innerHTML=answerMarkdown(value.preview||'');note.hidden=!note.textContent;thought.translated.append(label,note,body);thought.translate.disabled=!terminal.has(value.state);thought.translate.textContent=!obsolete&&value.state==='completed'&&value.finish_reason==='stop'?'中文概述':'生成中文概述';
   }
-  function generationInfo(value){const requested=value.requested||{},effective=value.effective||{};if(!Object.keys(requested).length)return null;const details=document.createElement('details');details.className='butler-generation-info';const summary=document.createElement('summary');summary.textContent='本轮设置';const p=document.createElement('p');p.textContent=effective.provider==='hermes'?'通过本机 Hermes 生成；思考和输出额度由 Hermes 管理，界渡的本机模型上限不应用于本轮。':`思考${requested.thinking?'开启':'关闭'}。`+(effective.model_used===false?'本轮直接读取运行状态，未使用模型。':effective.output_limit_source==='service_default'?'输出长度由服务决定。':effective.max_output_tokens?`这次最多能生成 ${effective.max_output_tokens} 字数额度，思考和回答一起算。`:'尚未开始模型生成。');details.append(summary,p);return details;}
+  function generationInfo(value){const requested=value.requested||{},effective=value.effective||{};if(!Object.keys(requested).length)return null;const details=document.createElement('details');details.className='butler-generation-info';const summary=document.createElement('summary');summary.textContent='本轮设置';const p=document.createElement('p');p.textContent=effective.provider==='hermes'?'通过本机 Hermes 生成；思考和输出额度由 Hermes 管理，界渡的本机模型上限不应用于本轮。':`思考${requested.thinking?'开启':'关闭'}${({low:'（低）',medium:'（中）',high:'（高）'})[effective.effort||requested.effort]||''}。`+(effective.effort_note?effective.effort_note+(/[。！？]$/.test(effective.effort_note)?'':'。'):'')+(effective.model_used===false?'本轮直接读取运行状态，未使用模型。':effective.output_limit_source==='service_default'?'输出长度由服务决定。':effective.max_output_tokens?`这次最多能生成 ${effective.max_output_tokens} 字数额度，思考和回答一起算。`:'尚未开始模型生成。');details.append(summary,p);return details;}
   function messageNode(message){
     if(nodes.has(message.id))return;
     
@@ -374,16 +442,34 @@
   }
   async function updateSessions(){const version=epoch;try{const data=await api('/api/butler/sessions');if(version===epoch)renderSessions(data.sessions)}catch(e){feedback(errorText(e))}}
   function runtime(value){window.ButlerControls?.runtime(value);busy();}
+  /* 切换知识库：后台排空事件流时会先发 workspace_switching，之后 /api/butler/events 会回 503（排空中）或 403（新库上锁）。
+     浏览器的 EventSource 收到非 200 会永久停在 CLOSED，不再自动重连，所以这里主动关掉旧流，低频探测新库可用后再整页重载管家。 */
+  let workspaceSwitchingUntil=0,reconnectTimer=0,loadedWorkspace='';
+  function dropStream(){stream?.close();stream=null}
+  function scheduleRecover(){
+    clearTimeout(reconnectTimer);if(activePage!=='butler'){reconnectTimer=0;return}
+    if(!workspaceSwitchingUntil)workspaceSwitchingUntil=Date.now()+90000;
+    if(Date.now()>workspaceSwitchingUntil){reconnectTimer=0;workspaceSwitchingUntil=0;$('#butlerModel').textContent='连接中断，离开再回到管家页可重试';return}
+    const version=epoch;
+    reconnectTimer=setTimeout(async()=>{reconnectTimer=0;if(version!==epoch||activePage!=='butler'||stream)return;
+      try{await api('/api/butler/sessions',{ttl:0,force:true});if(version!==epoch||activePage!=='butler'||stream)return;
+        workspaceRuntime=await api('/api/health?t='+Date.now(),{ttl:0,force:true,scope:'health'});if(version!==epoch||activePage!=='butler'||stream)return;
+        workspaceSwitchingUntil=0;window.loadButler()}
+      catch(e){if(version!==epoch)return;if([401,403].includes(e?.status)){workspaceSwitchingUntil=0;$('#butlerModel').textContent='知识库已上锁，解锁后回来就能继续';return}scheduleRecover()}},3000);
+  }
   function connect(){
-    stream?.close();const version=++epoch,sid=selected;stream=new EventSource('/api/butler/events?sid='+encodeURIComponent(sid));
+    clearTimeout(reconnectTimer);reconnectTimer=0;stream?.close();const version=++epoch,sid=selected;stream=new EventSource('/api/butler/events?sid='+encodeURIComponent(sid));
     const handle=(name,fn)=>stream.addEventListener(name,event=>{if(version!==epoch)return;try{fn(JSON.parse(event.data))}catch(e){feedback(errorText(e))}});
     handle('snapshot',data=>{renderSessions(data.sessions);runtime(data.runtime);if(data.conversation)renderConversation(data.conversation);else{flushSwap();if(!nodes.size){if(!reading.children.length)setEmptyView(true);renderJob(null)}}});
     handle('delta',delta);handle('job',renderJob);handle('tool_activity',data=>{window.ButlerControls?.activity(data);refreshConversation()});handle('refresh',()=>refreshConversation());handle('runtime',runtime);
     handle('session_changed',()=>updateSessions());handle('session_restored',()=>updateSessions());
     handle('sessions_changed',()=>{if(selected)api('/api/butler/sessions/'+selected).catch(()=>select(''));updateSessions()});
     handle('session_deleted',data=>{if(data.id===selected)select('');else updateSessions()});
-    handle('unavailable',data=>{stream.close();flushSwap();feedback(data.message);busy()});
-    stream.onerror=()=>{if(version!==epoch)return;flushSwap();$('#butlerModel').textContent='连接中断，正在恢复…'};
+    handle('unavailable',data=>{dropStream();flushSwap();feedback(data.message);busy()});
+    /* 切换知识库时后台会先排空事件流：这段时间断开属于正常收口，不提示「连接中断」；新库的快照到达后恢复 */
+    stream.addEventListener('workspace_switching',()=>{if(version!==epoch)return;dropStream();workspaceSwitchingUntil=Date.now()+90000;flushSwap();$('#butlerModel').textContent='正在切换知识库…';scheduleRecover()});
+    stream.addEventListener('snapshot',()=>{if(version===epoch)workspaceSwitchingUntil=0});
+    stream.onerror=()=>{if(version!==epoch)return;flushSwap();const closed=stream?.readyState===EventSource.CLOSED,switching=Date.now()<workspaceSwitchingUntil;if(closed)stream=null;$('#butlerModel').textContent=switching?'正在切换知识库…':'连接中断，正在恢复…';if(closed)scheduleRecover()};
   }
   function select(sid,transfer=false){drawer(false,false);const previous=draftKey(),row=inputDraft(previous);if($('#butlerQuestion').value!==row.text)saveInputDraft(previous,$('#butlerQuestion').value);const carry=transfer?{...inputDraft(previous)}:null;selected=sid;if(carry){saveInputDraft(draftKey(),carry.text,carry.revision);saveInputDraft(previous,'')}pendingDraft=null;if($('#butlerDraftDialog').open)$('#butlerDraftDialog').close();restoreInputDraft();window.ButlerControls?.setSession(sid);if(!transfer)restoreAttachmentDrafts(sid);const listed=sid?sessionRows.find(s=>s.id===sid):null;$('#butlerConversationTitle').textContent=listed?.title||'新对话';if(listed&&reading.children.length){pendingSwap=true;reading.classList.add('is-switching');clearTimeout(swapTimer);swapTimer=setTimeout(flushSwap,8000)}else{pendingSwap=false;reading.classList.remove('is-switching');reading.replaceChildren();setEmptyView(true)}localStorage.setItem(memoryKey(),sid);nodes.clear();drafts.clear();completedJobs.clear();knownJobs.clear();thoughts.clear();translations.clear();renderJob(null);syncEmptyState();follow=true;connect();}
   async function trash(sid){try{await apiPost(`/api/butler/sessions/${sid}/archive`,{});if(selected===sid)select('');await updateSessions();showToast('已归档对话，可从已归档对话中恢复')}catch(e){feedback(errorText(e))}}
@@ -401,11 +487,11 @@
     catch(e){if(creatingSession===ticket&&newSessionPending())feedback(errorText(e))}finally{if(creatingSession===ticket){creatingSession=null;busy()}}
   };
   $('#butlerForm').onsubmit=async e=>{
-    e.preventDefault();const question=$('#butlerQuestion').value.trim();if(newSessionPending()){feedback('正在创建新对话，输入已保留，请稍候再发送。');return}if(imageRestoring()){feedback('正在恢复图片草稿，请稍候。');return}if(window.ButlerControls?.canChat()!==true){const state=window.ButlerControls?.modelStatus?.();feedback(state==='loading'?'正在读取模型，请稍候。':state==='error'?'模型读取失败，请点击模型入口重试。':'请先选择已配置的模型；历史对话与设置仍可使用');$('#butlerChooseModel').focus();return}const imageRows=attachmentRows();if((!question&&!imageRows.length)||submitting||composing||(job&&!terminal.has(job.state)))return;if(imageRows.some(row=>row.state!=='ready')){feedback('请等待图片上传完成；失败图片请重试或移除。');return}if(imageRows.length&&!visionSupported()){feedback('当前模型不支持这些图片，请切换模型或移除图片。');return}const imageIds=imageRows.map(row=>row.metadata.id);
+    e.preventDefault();const question=$('#butlerQuestion').value.trim();if(newSessionPending()){feedback('正在创建新对话，输入已保留，请稍候再发送。');return}if(imageRestoring()){feedback('正在恢复附件草稿，请稍候。');return}if(window.ButlerControls?.canChat()!==true){const state=window.ButlerControls?.modelStatus?.();feedback(state==='loading'?'正在读取模型，请稍候。':state==='error'?'模型读取失败，请点击模型入口重试。':'请先选择已配置的模型；历史对话与设置仍可使用');$('#butlerChooseModel').focus();return}const imageRows=attachmentRows();if((!question&&!imageRows.length)||submitting||composing||(job&&!terminal.has(job.state)))return;const issue=imageRows.length?attachmentIssue(imageRows):null;if(issue){feedback(issue.text);return}const imageIds=imageRows.map(row=>row.metadata.id);
     const ticket={key:draftKey(),...inputDraft()},requestSession=selected,requestWorkspace=memoryKey();
     const thinking=$('#butlerThinking').getAttribute('aria-pressed')==='true';
     submitting=true;busy();feedback('正在保存请求…');
-    try{let sid=requestSession;if(!sid){sid=(await apiPost('/api/butler/sessions',{})).id;if(memoryKey()!==requestWorkspace)return;if(selected===requestSession){select(sid,true);ticket.key=draftKey(sid)}}await apiPost(`/api/butler/sessions/${sid}/ask`,{question,attachments:imageIds,thinking,tools_enabled:window.ButlerControls?.toolsEnabled()===true,scope:$('#butlerScope').value,username:prefs.username==='我'?'':prefs.username||''});clearSentImages(ticket.key,imageIds);clearSubmittedDraft(ticket);if(memoryKey()===requestWorkspace&&sid===selected){await refreshConversation();follow=true;scrollLatest()}}
+    try{let sid=requestSession;if(!sid){sid=(await apiPost('/api/butler/sessions',{})).id;if(memoryKey()!==requestWorkspace)return;if(selected===requestSession){select(sid,true);ticket.key=draftKey(sid)}}await apiPost(`/api/butler/sessions/${sid}/ask`,{question,attachments:imageIds,thinking,thinking_effort:window.ButlerControls?.thinkingEffort?.(),tools_enabled:window.ButlerControls?.toolsEnabled()===true,scope:$('#butlerScope').value,username:prefs.username==='我'?'':prefs.username||''});clearSentImages(ticket.key,imageIds);clearSubmittedDraft(ticket);if(memoryKey()===requestWorkspace&&sid===selected){await refreshConversation();follow=true;scrollLatest()}}
     catch(error){feedback(errorText(error))}finally{submitting=false;busy();}
   };
   const input=$('#butlerQuestion');input.addEventListener('input',rememberDraft);input.addEventListener('compositionstart',()=>{composing=true});input.addEventListener('compositionend',()=>{composing=false;imeUntil=performance.now()+80});
@@ -415,7 +501,17 @@
   async function openSource(jid,id){sourceEpoch++;sourceURL=`/api/butler/jobs/${jid}/sources/${id}`;sourceCursor=null;$('#butlerSourceTitle').textContent='正在读取来源';$('#butlerSentSource').textContent='';$('#butlerCurrentSource').textContent='';$('#butlerSourceNote').textContent='';$('#butlerSourceNext').hidden=true;$('#butlerSource').showModal();try{await readSource()}catch(e){$('#butlerSourceNote').textContent=errorText(e)}}
   $('#butlerSourceNext').onclick=async()=>{const b=$('#butlerSourceNext');b.disabled=true;try{await readSource(true)}catch(e){$('#butlerSourceNote').textContent=errorText(e)}finally{b.disabled=false}};
   async function openSnapshot(jid){$('#butlerSnapshotBody').textContent='正在读取保存的记录…';$('#butlerSnapshot').showModal();try{const data=await api(`/api/butler/jobs/${jid}/snapshot`),s=data.snapshot;const rows=[['记录时间',s.captured_at],['管家模型',s.local_model?.model],['模型状态',s.local_model?.state],['向量模型',s.vector_model?.state],['搜索准备待处理',s.evidence_queue?.pending],['最近一次搜索准备',s.evidence_queue?.last_result],['Hermes最近检查',s.hermes?.last_live_sync||s.hermes?.last_sync],['本轮检索',data.retrieval?.effective_mode],['检索说明',data.retrieval?.fallback_reason||'无'],['产品目录版本',data.retrieval?.catalog_version],['输入用量（字数额度）',data.budget?.input_tokens],['历史消息',data.budget?.history_messages]];$('#butlerSnapshotBody').innerHTML='<dl>'+rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v??'未记录')}</dd>`).join('')+'</dl>'}catch(e){$('#butlerSnapshotBody').textContent=errorText(e)}}
-  window.leaveButler=()=>{flushSwap();drawer(false,false);document.querySelectorAll('#butler [popover]').forEach(p=>{if(p.matches(':popover-open'))p.hidePopover()});imageRestoreRequests.clear();epoch++;stream?.close();stream=null;clearInterval(elapsedTimer)};
-  window.loadButler=async()=>{if(activePage!=='butler')return;loadChoices();if(stream)return;paintSessionsPlaceholder();try{const version=epoch;const data=await api('/api/butler/sessions');if(activePage!=='butler'||version!==epoch)return;const stored=selected||localStorage.getItem(memoryKey());selected=data.sessions.some(s=>s.id===stored)?stored:data.sessions[0]?.id||'';renderSessions(data.sessions);try{const legacy=sessionStorage.getItem(memoryKey()+'.draft');if(legacy!==null){if(stored===selected&&sessionStorage.getItem(draftKey())===null)saveInputDraft(draftKey(),legacy);sessionStorage.removeItem(memoryKey()+'.draft')}}catch(_){}restoreInputDraft();window.ButlerControls?.setSession(selected);restoreAttachmentDrafts(selected);await window.ButlerControls?.load();connect()}catch(e){settleSessionsAfterError();feedback(errorText(e))}};
+  window.leaveButler=()=>{clearTimeout(reconnectTimer);reconnectTimer=0;workspaceSwitchingUntil=0;flushSwap();drawer(false,false);document.querySelectorAll('#butler [popover]').forEach(p=>{if(p.matches(':popover-open'))p.hidePopover()});imageRestoreRequests.clear();clearTimeout(extractTimer);epoch++;stream?.close();stream=null;clearInterval(elapsedTimer)};
+  /* 热切换知识库后清空上一个库留下的一切：事件流、消息节点、草稿、附件、会话列表，避免 A 库对话残留或与 B 库拼在一起 */
+  window.resetButlerWorkspace=()=>{
+    clearTimeout(reconnectTimer);reconnectTimer=0;epoch++;dropStream();workspaceSwitchingUntil=0;loadedWorkspace='';
+    clearTimeout(extractTimer);clearInterval(elapsedTimer);clearTimeout(swapTimer);pendingSwap=false;reading.classList.remove('is-switching');
+    imageRestoreRequests.clear();for(const rows of imageDrafts.values())rows.forEach(row=>{row.cancelled=true;row.controller?.abort?.();releaseImagePreview(row)});imageDrafts.clear();imageDraftInfo.clear();imageRemovedIds.clear();imageSessionPromise=null;inputDrafts.clear();creatingSession=null;
+    selected='';sessionRows=[];job=null;submitting=false;follow=true;nodes.clear();drafts.clear();completedJobs.clear();knownJobs.clear();thoughts.clear();translations.clear();reading.replaceChildren();
+    settingsLoaded=false;const list=$('#butlerSessions');if(list){delete list.dataset.loaded;list.classList.remove('is-syncing');list.replaceChildren()}
+    if($('#butlerDraftDialog')?.open)$('#butlerDraftDialog').close();$('#butlerQuestion').value='';resizeInput();renderAttachmentDrafts();
+    renderJob(null);setEmptyView(true);$('#butlerConversationTitle').textContent='新对话';$('#butlerModel').textContent='正在读取模型…';
+  };
+  window.loadButler=async()=>{if(activePage!=='butler')return;const workspace=memoryKey();if(loadedWorkspace&&loadedWorkspace!==workspace){window.ButlerControls?.resetWorkspace?.();window.resetButlerWorkspace()}loadedWorkspace=workspace;loadChoices();if(stream&&stream.readyState!==EventSource.CLOSED)return;if(stream)dropStream();paintSessionsPlaceholder();try{const version=epoch;const data=await api('/api/butler/sessions');if(activePage!=='butler'||version!==epoch)return;const stored=selected||localStorage.getItem(memoryKey());selected=data.sessions.some(s=>s.id===stored)?stored:data.sessions[0]?.id||'';renderSessions(data.sessions);try{const legacy=sessionStorage.getItem(memoryKey()+'.draft');if(legacy!==null){if(stored===selected&&sessionStorage.getItem(draftKey())===null)saveInputDraft(draftKey(),legacy);sessionStorage.removeItem(memoryKey()+'.draft')}}catch(_){}restoreInputDraft();window.ButlerControls?.setSession(selected);restoreAttachmentDrafts(selected);await window.ButlerControls?.load();if(activePage!=='butler'||version!==epoch)return;connect()}catch(e){settleSessionsAfterError();feedback(errorText(e))}};
   if(activePage==='butler')window.loadButler();
 })();

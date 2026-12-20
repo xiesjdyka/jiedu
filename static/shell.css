@@ -2496,3 +2496,49 @@ html[data-theme="mist"] .source-reader-nav { background: color-mix(in srgb,var(-
 @keyframes jdCoolPulse { 50% { opacity:.35 }  }
 @keyframes jdEntryFlash { 0%,35% { box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 55%,transparent),0 0 0 8px color-mix(in srgb,var(--accent) 12%,transparent) } 100% { box-shadow:0 0 0 0 transparent }  }
 @keyframes lxLine { 0%,100% { transform:scaleX(.62);opacity:.45 } 50% { transform:scaleX(1);opacity:1 }  }
+
+/* Wave 2 · 待处理大文件冷仓确认卡：作为整理页的顶层板块，外框、底色、内边距沿用 .memory-hub > section；内部只用标题圆点和行间细线分层，不再套框 */
+html[data-theme] .large-attachment-queue { display: grid; gap: 6px; min-width: 0; margin: 0 }
+html[data-theme] .large-attachment-queue[hidden] { display: none }
+html[data-theme] .large-attachment-queue header { display: grid; gap: 3px; min-width: 0 }
+html[data-theme] .large-attachment-queue header b { display: flex; align-items: center; gap: 7px; color: var(--text); font-size: 13.5px }
+html[data-theme] .large-attachment-queue header b::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn) }
+html[data-theme] .large-attachment-queue header small, html[data-theme] .large-attachment-row small, html[data-theme] .large-attachment-more { color: var(--muted); font-size: 12px; line-height: 1.5 }
+html[data-theme] .large-attachment-queue ul { display: grid; min-width: 0; margin: 0; padding: 0; list-style: none }
+html[data-theme] .large-attachment-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 12px; min-width: 0; padding: 8px 0; border: 0; border-top: 1px solid var(--line-soft); background: none }
+html[data-theme] .large-attachment-row > div:first-child { display: grid; gap: 2px; min-width: 0 }
+html[data-theme] .large-attachment-row b, html[data-theme] .large-attachment-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+html[data-theme] .large-attachment-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end }
+html[data-theme] .large-attachment-more { margin: 0 }
+@media (max-width: 720px) { html[data-theme] .large-attachment-row { grid-template-columns: minmax(0,1fr) } html[data-theme] .large-attachment-actions { justify-content: flex-start } }
+
+/* Wave 2 · 知识库热切换进度与管家忙碌决策 */
+html[data-theme] .workspace-switch-dialog { width: min(560px, calc(100vw - 32px)) }
+html[data-theme] .workspace-switch-target { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0; margin: 0 0 12px; font-size: 12.5px }
+html[data-theme] .workspace-switch-target code { min-width: 0; max-width: 100%; overflow-wrap: anywhere; color: var(--text) }
+html[data-theme] .workspace-switch-phases { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; margin: 0; padding: 0; list-style: none }
+html[data-theme] .workspace-switch-phases li { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 7px 9px; border-radius: 9px; background: var(--surface-2); color: var(--muted); font-size: 12.5px }
+html[data-theme] .workspace-switch-phases li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+html[data-theme] .workspace-switch-phases i { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--line-soft); color: var(--muted); font: 600 11px/1 var(--sans, inherit); font-style: normal }
+html[data-theme] .workspace-switch-phases li.done { color: var(--text) }
+html[data-theme] .workspace-switch-phases li.done i { background: var(--accent-dim); color: var(--accent) }
+html[data-theme] .workspace-switch-phases li.current { color: var(--text); box-shadow: inset 0 0 0 1px var(--line-hot) }
+html[data-theme] .workspace-switch-phases li.current i { background: var(--accent); color: var(--on-accent) }
+html[data-theme] .workspace-switch-phases li.failed { color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger) }
+html[data-theme] .workspace-switch-status { min-height: 1.5em; margin: 12px 0 0; font-size: 13px }
+html[data-theme] .workspace-switch-status:empty { display: none }
+html[data-theme] .workspace-switch-status[data-tone="ok"] { color: var(--ok) }
+html[data-theme] .workspace-switch-status[data-tone="danger"] { color: var(--danger) }
+html[data-theme] .workspace-switch-busy { display: grid; gap: 8px; min-width: 0; margin: 14px 0 0; padding: 12px 14px; border-left: 3px solid var(--warn); border-radius: 0 10px 10px 0; background: var(--surface-2) }
+html[data-theme] .workspace-switch-busy[hidden], html[data-theme] .workspace-switch-result[hidden], html[data-theme] #workspaceSwitchFooter[hidden] { display: none }
+html[data-theme] .workspace-switch-busy p { margin: 0 }
+html[data-theme] .workspace-switch-busy .dialog-actions { margin-top: 6px; flex-wrap: wrap }
+html[data-theme] .workspace-switch-result { display: grid; gap: 8px; min-width: 0; margin: 14px 0 0 }
+html[data-theme] .workspace-switch-note { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border-left: 3px solid var(--line-hot); border-radius: 0 10px 10px 0; background: var(--surface-2) }
+html[data-theme] .workspace-switch-note.warn { border-left-color: var(--warn) }
+html[data-theme] .workspace-switch-note b { color: var(--text); font-size: 13px }
+html[data-theme] .workspace-switch-note p, html[data-theme] .workspace-switch-note ul { margin: 0; font-size: 12.5px; overflow-wrap: anywhere }
+html[data-theme] .workspace-switch-note ul { padding-left: 18px }
+html[data-theme] .workspace-switch-note button { justify-self: start; margin-top: 4px }
+html[data-theme] .workspace-switch-hint { color: var(--muted); font-size: 12px }
+@media (max-width: 520px) { html[data-theme] .workspace-switch-phases { grid-template-columns: repeat(2,minmax(0,1fr)) } }

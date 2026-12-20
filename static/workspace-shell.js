@@ -14,6 +14,18 @@
   media.addEventListener('change',()=>closeNavigation({returnFocus:false}));
   syncDrawer();
   document.addEventListener('keydown',event=>{if(!navOpen)return;if(event.key==='Escape'){event.preventDefault();closeNavigation()}else if(event.key==='Tab'){const items=[toggle,...sidebar.querySelectorAll('button:not(:disabled),a[href]')],first=items[0],last=items.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}}});
+  /* 全站拖放兜底：文件或链接落在没有接手的地方时，拦住浏览器「打开它」的默认动作，避免窗口跳走。
+     各投放区在自己的监听里已经 preventDefault，这里在 window 冒泡末端看到后直接放行；
+     输入框里拖文字、把链接拖进输入框、原生文件选择框都不受影响。 */
+  const dropElement=event=>event.target?.nodeType===1?event.target:event.target?.parentElement;
+  function strayDrop(event){
+    if(event.defaultPrevented)return false;const types=[...event.dataTransfer?.types||[]],element=dropElement(event);
+    if(types.includes('Files'))return !element?.closest('input[type=file]');
+    return types.includes('text/uri-list')&&!element?.closest('input,textarea,[contenteditable]');
+  }
+  /* dragenter 也要拦：刚划进一个新元素就松手时，浏览器来不及发 dragover，会按 dragenter 的默认结果直接打开文件 */
+  for(const type of ['dragenter','dragover'])window.addEventListener(type,event=>{if(!strayDrop(event))return;event.preventDefault();event.dataTransfer.dropEffect='none'});
+  window.addEventListener('drop',event=>{if(strayDrop(event))event.preventDefault()});
   function normalizeDialog(dialog){
     addDialogHead(dialog);
     // 打开弹窗时焦点先落在标题，按 Tab 才轮到关闭按钮；弹窗自己指定了焦点的不动

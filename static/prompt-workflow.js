@@ -89,7 +89,9 @@
     const host=document.createElement('section');host.id='wikiGuide';host.className='prompt-workflow-card wiki-guide';
     host.innerHTML='<h2>交给 AI 整理</h2>'+(typeof skeletonList==='function'?skeletonList(2,{label:'正在读取这个知识库的整理指令…',variant:'is-guide'}):'<p role="status">正在读取这个知识库的整理指令…</p>');page.querySelector('.memory-status-deck')?.before(host);
     const suggestions=page.querySelector('.organize-suggestions'),tools=page.querySelector('#organizationTools'),records=page.querySelector('#organizeWikiRecords');
-    if(suggestions){host.after(suggestions);if(tools)suggestions.after(tools);if(records)(tools||suggestions).after(records)}
+    /* 待处理大文件冷仓卡固定在建议之后、「高级与手动操作」之前；重试整理指引时也不会被挤到页面最底部 */
+    const largeQueue=page.querySelector('#largeAttachmentQueue');
+    if(suggestions){host.after(suggestions);if(largeQueue)suggestions.after(largeQueue);if(tools)(largeQueue||suggestions).after(tools);if(records)(tools||largeQueue||suggestions).after(records)}
     let recordGuide=null;
     try{
       const [guideResult,statusResult]=await Promise.allSettled([api('/api/wiki/guide',{ttl:0,force:true}),api('/api/wiki/status',{ttl:0,force:true})]);

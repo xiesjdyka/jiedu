@@ -9,12 +9,12 @@
   <meta name="theme-color" content="#151718">
   <title>界渡 · 私人知识域</title>
   <link rel="icon" type="image/svg+xml" sizes="any" href="/static/brand/favicon.svg">
-  <link rel="stylesheet" href="/static/style.css?v=b4-r7">
-  <link rel="stylesheet" href="/static/knowledge.css?v=b4-r7">
-  <link rel="stylesheet" href="/static/butler.css?v=b4-r7">
-  <link rel="stylesheet" href="/static/access.css?v=b4-r7">
-  <link rel="stylesheet" href="/static/home.css?v=b4-r7">
-  <link rel="stylesheet" href="/static/shell.css?v=b4-r7">
+  <link rel="stylesheet" href="/static/style.css?v=b4-r9">
+  <link rel="stylesheet" href="/static/knowledge.css?v=b4-r9">
+  <link rel="stylesheet" href="/static/butler.css?v=b4-r9">
+  <link rel="stylesheet" href="/static/access.css?v=b4-r9">
+  <link rel="stylesheet" href="/static/home.css?v=b4-r9">
+  <link rel="stylesheet" href="/static/shell.css?v=b4-r9">
 </head>
 <body class="first-run-pending">
   <div id="studioLaunch" role="button" tabindex="0" aria-label="点击进入界渡">
@@ -27,7 +27,7 @@
     <i class="lx-flash"></i>
     <div class="lx-enter"><span class="band"></span><b>点击进入界渡</b><i></i><em class="tap"></em></div>
   </div>
-  <script src="/static/launch.js?v=b4-r7"></script>
+  <script src="/static/launch.js?v=b4-r9"></script>
   <div id="testEnvironmentBanner" class="test-environment-banner" role="status" hidden>隔离验收环境 · 数据与配置独立于正式工作区</div>
   <div id="brandSequence" class="brand-sequence" aria-label="界渡正在建立跨域连接">
     <div class="sequence-space" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -131,9 +131,9 @@
           <div class="butler-welcome"><div class="butler-welcome-title"><span class="butler-orb" aria-hidden="true"><span class="core-plate"></span></span><h3>今天想聊些什么？</h3></div><p>从一句提问开始，把想法与知识连起来。</p></div><div id="butlerMessages" class="butler-messages" aria-label="对话内容"><div id="butlerReading" class="butler-reading"></div></div>
           <div class="butler-bottom"><button id="butlerLatest" class="butler-latest" type="button" aria-label="回到最新消息" hidden data-butler-icon="arrow-down"></button>
             <div id="butlerRunStatus" class="butler-run-status" hidden><span id="butlerProgress" role="status" aria-live="polite">准备就绪</span><span id="butlerElapsed"></span></div><div id="butlerRecoveryBar" class="butler-recovery-bar" hidden><span id="butlerRecoveryNote"></span><button id="butlerAnswerDirectly" type="button">跳过思考并回答</button></div>
-            <form id="butlerForm"><div id="butlerAttachmentDrafts" class="butler-attachment-drafts" aria-label="待发送图片" aria-live="polite" hidden></div><label for="butlerQuestion" class="butler-sr-only">向管家提问</label><textarea id="butlerQuestion" rows="2" maxlength="524288" placeholder="给界渡发送消息"></textarea>
+            <form id="butlerForm"><div id="butlerAttachmentDrafts" class="butler-attachment-drafts" aria-label="待发送的附件" aria-live="polite" hidden></div><label for="butlerQuestion" class="butler-sr-only">向管家提问</label><textarea id="butlerQuestion" rows="2" maxlength="524288" placeholder="给界渡发送消息"></textarea>
               <div class="butler-compose-actions"><div class="butler-compose-options"><button type="button" id="butlerThinking" class="butler-pill" aria-pressed="false"><span class="butler-icon" data-butler-icon="light-bulb"></span><span>深度思考 · 关</span></button><button type="button" id="butlerScopeButton" class="butler-pill butler-scope-trigger" aria-haspopup="true" aria-controls="butlerScopeSwitch" aria-expanded="false" title="回答时在哪儿找资料"><span class="butler-scope-text">查：<span id="butlerScopeLabel">已确认的知识</span></span><span class="butler-icon butler-chevron" data-butler-icon="chevron-down"></span></button></div>
-                <div class="butler-send-actions"><input id="butlerImageInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><button id="butlerAttach" class="butler-icon-button butler-attach-button" type="button" aria-label="添加图片" title="添加图片" data-butler-icon="paper-clip"></button><button id="butlerCancel" class="butler-send" type="button" aria-label="停止生成" title="停止生成" hidden data-butler-icon="stop"></button><button id="butlerSend" class="butler-send" type="submit" aria-label="发送消息" title="发送消息" data-butler-icon="arrow-up"></button></div>
+                <div class="butler-send-actions"><input id="butlerImageInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,.md,.markdown,.txt,.text,.log,.csv,.tsv,.json,.jsonl,.yaml,.yml,.toml,.ini,.cfg,.conf,.xml,.html,.htm,.css,.scss,.sql,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.vue,.java,.kt,.go,.rs,.c,.h,.cc,.cpp,.hpp,.cs,.php,.rb,.swift,.lua,.r,.sh,.bat,.cmd,.ps1,.pdf,.docx,.xlsx,.pptx" multiple hidden><button id="butlerAttach" class="butler-icon-button butler-attach-button" type="button" aria-label="添加图片或文档" title="添加图片或文档" data-butler-icon="paper-clip"></button><button id="butlerCancel" class="butler-send" type="button" aria-label="停止生成" title="停止生成" hidden data-butler-icon="stop"></button><button id="butlerSend" class="butler-send" type="submit" aria-label="发送消息" title="发送消息" data-butler-icon="arrow-up"></button></div>
               </div>
             <p id="butlerAttachmentHelp" class="butler-attachment-help" role="status" hidden></p></form><p class="butler-footnote">对话保存在本机。内容由 AI 生成，重要信息请核对来源。</p>
           </div>
@@ -245,6 +245,7 @@
           <div class="suggestion-overview" aria-live="polite"><span><strong id="pendingMemoryCount"></strong> 条待核对</span><small id="suggestionCountNote">正在读取整理建议…</small></div>
           <div class="pending-workspace" id="suggestionWorkspace"><div id="pendingMemoryList" class="pending-list"></div><section id="candidateReviewPanel" class="candidate-review-panel" hidden><button id="backToSuggestions" type="button" class="copy-button nav-back-button"><span class="nav-back-arrow" aria-hidden="true">←</span>返回建议列表</button><div id="pendingMemoryDetail" class="pending-detail"></div></section></div>
         </section>
+        <section id="largeAttachmentQueue" class="large-attachment-queue" aria-label="待处理的大文件" aria-live="polite" hidden></section>
         <details id="organizationTools" class="pending-memory-console organize-tools"><summary>高级与手动操作</summary><p class="organize-automation-note">想自己挑资料、一次整理全部历史或接入自己的模型时再来这里，平时用不到。</p>
           <div id="continuousTasks">正在读取整理状态…</div>
           <details id="manualSourcesPanel" class="organize-disclosure"><summary><b>资料读到哪了 · 手动挑选</b><span id="extractionModeSummary">正在读取可选来源</span></summary><p>看看每份资料 AI 读到哪了，也可以手动挑资料交给 AI。</p><div id="originalArchiveManager" class="original-archive-manager"></div><div id="manualExtraction" class="manual-extraction"></div></details>
@@ -302,28 +303,29 @@
   <dialog id="customClientDialog"><form method="dialog" id="customClientForm"><div class="dialog-head"><div><small>其他本机 AI</small><h2>添加 AI 工具</h2></div><button type="button" data-close-custom-client class="icon-button" aria-label="关闭">×</button></div><label>显示名称<input id="customClientName" maxlength="80" placeholder="例如：我的本地智能体"></label><label>client_id<input id="customClientId" maxlength="64" pattern="[a-z0-9][a-z0-9_\-]{1,63}" placeholder="例如：my_agent"></label><p>添加后，这个 AI 有自己独立的连接、开关和权限。</p><div class="dialog-actions"><button type="button" data-close-custom-client class="secondary">取消</button><button type="submit" class="primary">添加</button></div></form></dialog>
   <dialog id="pairClientDialog"><form id="pairClientForm" class="pair-flow-form"><div class="dialog-head"><div><small>第 1 步 / 共 3 步 · 设置连接</small><h2>添加一个 AI 连接</h2></div><button type="button" data-close-pair class="icon-button" aria-label="关闭">×</button></div><div class="pair-flow-body"><label>连接哪个 AI<select id="pairedClientType"><option value="custom">其他 AI</option><option value="workbuddy">WorkBuddy</option><option value="opencode">OpenCode</option><option value="zcode">ZCode</option><option value="kimi">Kimi Work</option></select><small id="pairPresetNote">选好后会自动填好名字。</small></label><label>连接显示名<input id="pairedClientName" maxlength="80" required></label><label id="pairProductLabel" hidden>产品名称<input id="pairedProductFamily" maxlength="80" placeholder="例如：豆包"><small>同一个产品可以连多次，每个连接分开记。</small></label><details class="pairing-advanced"><summary>高级设置</summary><label>连接标识<input id="pairedClientId" maxlength="64" pattern="[a-z0-9][a-z0-9_\-]{1,63}" required><small>2 到 64 个字符，用小写字母或数字开头，可以有下划线和短横线，例如 my_ai。</small></label><label>连接方式<select id="pairedClientTransport"><option value="stdio">本机直连（MCP STDIO）</option><option value="localhost_http" disabled>网络连接（暂未开放）</option></select></label></details><fieldset id="genericReadChoices"><legend>一开始给它哪些权限</legend><p>「允许」表示它可以一直用；「每次询问」表示每次都要你点确认。</p><label>读取本机资料<select data-pair-permission="workspace"><option value="deny">拒绝</option><option value="ask">每次询问</option><option value="allow" selected>允许连续读取</option></select><small>知识库里的普通笔记文件。</small></label><label>读取已整理知识<select data-pair-permission="formal"><option value="deny">拒绝</option><option value="ask">每次询问</option><option value="allow" selected>允许连续读取</option></select><small>项目总览、进展和整理好的知识（01_当前状态、02_项目、03_知识 等文件夹）。</small></label><label>读取聊天原文和附件<select data-pair-permission="evidence"><option value="deny">拒绝</option><option value="ask">每次询问</option><option value="allow" selected>允许连续读取</option></select><small>存在 90_原始档案 里的聊天原文和附件，用来查出处。</small></label><label>读取待你确认的资料<select data-pair-permission="inbox"><option value="deny">拒绝</option><option value="ask">每次询问</option><option value="allow" selected>允许连续读取</option></select><small>99_收件箱 里还没处理的资料，只能读，不能改。</small></label><label>提交知识修改建议<select data-pair-permission="formal_write"><option value="deny">拒绝</option><option value="ask">每次询问</option><option value="allow" selected>允许提交建议</option></select><small>只是交给你确认的建议，不会直接改知识库。</small></label><label>允许这个 AI 保存聊天和附件<select data-pair-permission="archive_write"><option value="deny">暂停</option><option value="ask">每次询问</option><option value="allow" selected>允许</option></select><small>只保存它主动发过来的内容，不会去翻它以前的聊天。</small></label><label>AI 主动要求记一笔时<select data-pair-permission="inbox_write"><option value="deny">拒绝</option><option value="ask">每次询问</option><option value="allow" selected>允许记下</option></select><small>只在 AI 明确要求时放进收件箱，不会把所有聊天都存下来。</small></label><p>加了密码保护的资料要在权限页单独允许，只对这次对话有效，上锁后失效。</p></fieldset><p id="pairAcquisitionNote" class="pair-acquisition-note" role="status"></p><p class="form-feedback" id="pairClientError" role="alert" aria-live="polite"></p></div><div class="dialog-actions"><button type="button" data-close-pair class="secondary">取消</button><button type="submit" class="primary">下一步：核对设置</button></div></form></dialog>
   <dialog id="clientSecretDialog" class="wide-dialog"><form method="dialog" class="pair-flow-form"><div class="dialog-head"><div><small>第 2 步 / 共 3 步 · 核对并确认</small><h2 id="clientSecretTitle">确认连接设置</h2></div><button id="cancelClientPairingIcon" type="button" class="icon-button" aria-label="取消连接">×</button></div><div class="pair-flow-body"><p id="clientSecretIntro">现在还什么都没改。点确认后，界渡才会写入设置并保存权限。</p><div class="pairing-config-summary"><div><span>要修改的设置文件</span><code id="clientPairingPath" class="selectable"></code></div><div><span>备份与还原</span><small id="clientPairingRollback"></small></div><div><span>生效方式</span><small id="clientPairingRestart"></small></div></div><pre id="clientPairingPreview" class="client-config-diff selectable"></pre><details class="pairing-permission-preview"><summary>一开始的权限</summary><div id="clientPairingPolicies"></div></details><details class="pairing-secret-advanced"><summary>高级：查看并复制连接密码（只显示一次）</summary><p>自动设置时不用复制。连接密码只显示这一次，关掉或刷新就看不到了。</p><code id="clientSecretValue" class="recovery-key selectable"></code><button id="copyClientSecret" type="button" class="secondary">复制连接密码</button></details><div id="clientPairingNextSteps"></div><p class="form-feedback" id="clientPairingError" role="alert"></p></div><div class="dialog-actions"><button id="cancelClientPairing" type="button" class="secondary">取消</button><button id="finishClientSecret" type="button" class="primary">确认连接</button></div></form></dialog>
+  <dialog id="workspaceSwitchDialog" class="wide-dialog workspace-switch-dialog" aria-labelledby="workspaceSwitchTitle"><form method="dialog"><div class="dialog-head"><div><small>切换知识库</small><h2 id="workspaceSwitchTitle">正在切换知识库</h2></div><button value="cancel" class="icon-button" aria-label="关闭">×</button></div><p class="workspace-switch-target">目标文件夹 <code id="workspaceSwitchTarget" class="selectable"></code></p><ol id="workspaceSwitchPhases" class="workspace-switch-phases" aria-label="切换进度"></ol><p id="workspaceSwitchStatus" class="workspace-switch-status" role="status" aria-live="polite"></p><section id="workspaceSwitchBusy" class="workspace-switch-busy" hidden><p id="workspaceSwitchBusyText"></p><p id="workspaceSwitchBusyNote" class="workspace-switch-hint" hidden>这个回答现在停不下来，可以等它答完再切换。</p><details class="connection-technical"><summary>技术详情</summary><p id="workspaceSwitchBusyMeta"></p></details><div class="dialog-actions"><button type="button" id="workspaceSwitchKeep" class="secondary">先不切</button><button type="button" id="workspaceSwitchCancelAnswer" class="primary">取消当前回答并切换</button></div></section><div id="workspaceSwitchResult" class="workspace-switch-result" hidden></div><div id="workspaceSwitchFooter" class="dialog-actions"><button value="close" class="secondary">关闭</button></div></form></dialog>
   <dialog id="clientActionDialog"><form method="dialog"><div class="dialog-head"><div><small>请确认</small><h2 id="clientActionTitle">确认操作</h2></div><button value="cancel" class="icon-button" aria-label="关闭">×</button></div><p id="clientActionMessage"></p><div class="dialog-actions"><button value="cancel" class="secondary">取消</button><button type="button" id="confirmClientAction" class="danger-button">确认</button></div></form></dialog>
   <dialog id="knowledgeObjectDialog" class="wide-dialog knowledge-object-dialog"><form method="dialog"><div class="dialog-head"><div><small id="knowledgeObjectDialogKicker">导入设置</small><h2 id="knowledgeObjectDialogTitle">导入资料</h2></div><button value="cancel" class="icon-button" aria-label="关闭">×</button></div><div id="knowledgeObjectDialogBody"></div><p id="knowledgeObjectDialogError" class="form-feedback" role="alert"></p><div class="dialog-actions"><button value="cancel" class="secondary">取消</button><button type="button" id="knowledgeObjectDialogPrimary" class="primary">生成预览</button></div></form></dialog>
   <input id="manualResultFile" type="file" accept="application/json,.json" hidden>
   <div id="toast" role="status" aria-live="polite"></div>
   <dialog id="genericDeliveryDialog" class="wide-dialog"><form method="dialog" class="pair-flow-form"><div class="dialog-head"><div><small id="genericDeliveryStep">第 3 步 / 共 3 步 · 填到 AI 工具里</small><h2 id="genericDeliveryTitle">复制连接设置并启用</h2></div><button type="button" id="closeGenericDelivery" class="icon-button" aria-label="关闭配置交付">×</button></div><div class="pair-flow-body"><div id="genericDeliveryBody"></div><label id="genericManualCopy" hidden>没能自动复制，请手动复制下面的连接密码，再填到 AI 工具里。<textarea readonly autocomplete="off" spellcheck="false" rows="3" aria-label="连接密码（只显示一次）"></textarea></label><p id="genericDeliveryError" role="alert"></p></div><div class="dialog-actions"><button type="button" id="copyGenericSecret" class="secondary" hidden>复制连接密码</button><button type="button" id="genericConfigured" class="primary">填好了，回去看看连上没有</button></div></form></dialog>
-  <script defer src="/static/wiki.js?v=b4-r7"></script>
-  <script defer src="/static/codex-archive.js?v=b4-r7"></script>
-  <script defer src="/static/update-notice.js?v=b4-r7"></script>
-  <script defer src="/static/diagnostics.js?v=b4-r7"></script>
-  <script src="/static/client-state.js?v=b4-r7"></script>
-  <script defer src="/static/ui-widgets.js?v=b4-r7"></script>
-  <script defer src="/static/app.js?v=b4-r7"></script>
-  <script defer src="/static/local-chat-collectors.js?v=b4-r7"></script>
-  <script defer src="/static/prompt-workflow.js?v=b4-r7"></script>
-  <script defer src="/static/organize-rules.js?v=b4-r7"></script>
-  <script defer src="/static/butler-controls.js?v=b4-r7"></script>
-  <script defer src="/static/butler.js?v=b4-r7"></script>
-  <script defer src="/static/desktop-frame.js?v=b4-r7"></script>
-  <script defer src="/static/workspace-shell.js?v=b4-r7"></script>
-<script defer src="/static/software-update.js?v=b4-r7"></script>
-  <script defer src="/static/home-studio.js?v=b4-r7"></script>
-  <script src="/static/boot-pulse.js?v=b4-r7"></script></body>
+  <script defer src="/static/wiki.js?v=b4-r9"></script>
+  <script defer src="/static/codex-archive.js?v=b4-r9"></script>
+  <script defer src="/static/update-notice.js?v=b4-r9"></script>
+  <script defer src="/static/diagnostics.js?v=b4-r9"></script>
+  <script src="/static/client-state.js?v=b4-r9"></script>
+  <script defer src="/static/ui-widgets.js?v=b4-r9"></script>
+  <script defer src="/static/app.js?v=b4-r9"></script>
+  <script defer src="/static/local-chat-collectors.js?v=b4-r9"></script>
+  <script defer src="/static/prompt-workflow.js?v=b4-r9"></script>
+  <script defer src="/static/organize-rules.js?v=b4-r9"></script>
+  <script defer src="/static/butler-controls.js?v=b4-r9"></script>
+  <script defer src="/static/butler.js?v=b4-r9"></script>
+  <script defer src="/static/desktop-frame.js?v=b4-r9"></script>
+  <script defer src="/static/workspace-shell.js?v=b4-r9"></script>
+<script defer src="/static/software-update.js?v=b4-r9"></script>
+  <script defer src="/static/home-studio.js?v=b4-r9"></script>
+  <script src="/static/boot-pulse.js?v=b4-r9"></script></body>
 </html>
 
 

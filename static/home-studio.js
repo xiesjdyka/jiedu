@@ -92,9 +92,9 @@ function readSnapshot(ws){
     if(!ws||!s.ws||s.ws!==ws)return null;
     snapWsId=s.ws||'';if(Array.isArray(s.ais))snapAis=s.ais;return s.raw}catch(e){return null}
 }
-async function loadModel(onFirst){
+async function loadModel(onFirst,opts={}){
   const pKb=getJSON('/api/knowledge-base'),pOv=getJSON('/api/overview'),pObjects=getJSON('/api/knowledge-objects'),
-    pAi=Promise.resolve().then(()=>window.jieduAiState?.refresh()).catch(()=>null),pRecent=getJSON('/api/knowledge-base/recent?limit=4&days=56');
+    pAi=opts.skipAi?Promise.resolve(null):Promise.resolve().then(()=>window.jieduAiState?.refresh(opts.skipSources?{skipSources:true}:undefined)).catch(()=>null),pRecent=getJSON('/api/knowledge-base/recent?limit=4&days=56');
   const kb=await pKb;
   if(!kb)throw new Error('知识库状态读取失败');
   liveSeen=true;
@@ -374,13 +374,14 @@ function apply(m,force){const sig=sigOf(m)+(m.pending?'~':'');model=m;if(sig===l
 function relive(){if(lastRaw&&host)apply(buildModel(lastRaw))}
 /* r46：刷新串行化——同一时刻只跑一轮；期间再有刷新请求就记下来，等这一轮结束后再补跑一次最新的。
    旧请求不会晚到覆盖新数据，也不会同时打出多份重复请求。 */
-let refreshing=null,refreshQueued=false,refreshForce=false;
-function refresh(force=false){
+let refreshing=null,refreshQueued=false,refreshForce=false,refreshOpts={};
+/* opts.skipAi / opts.skipSources：知识库上锁时不碰需要浏览会话的 AI 状态接口 */
+function refresh(force=false,opts={}){
   if(!host||(document.hidden&&!force))return Promise.resolve();
-  refreshForce=refreshForce||force;
+  refreshForce=refreshForce||force;refreshOpts={...refreshOpts,...opts};
   if(refreshing){refreshQueued=true;return refreshing}
-  refreshing=(async()=>{try{do{refreshQueued=false;const f=refreshForce;refreshForce=false;try{
-      const m=await loadModel(model?null:first=>apply(first,true));apply(m,f)
+  refreshing=(async()=>{try{do{refreshQueued=false;const f=refreshForce,o=refreshOpts;refreshForce=false;refreshOpts={};try{
+      const m=await loadModel(model?null:first=>apply(first,true),o);apply(m,f)
     }catch(error){
       if(!model){
         host.setAttribute('aria-busy','false');
@@ -579,7 +580,7 @@ function buildModeSwitch(){
 }
 setInterval(()=>applyTheme(true),30000);
 window.addEventListener('storage',e=>{if(e.key===MODE_KEY||e.key===SCHED_KEY)applyTheme(true)});
-window.jieduStudio={refresh:()=>refresh(true),get overview(){return lastRaw?.ov||null},get theme(){return root.dataset.theme},setMode(m){ls.set(MODE_KEY,m);applyTheme(true);syncModeUI()}};
+window.jieduStudio={refresh:opts=>refresh(true,opts||{}),get overview(){return lastRaw?.ov||null},get theme(){return root.dataset.theme},setMode(m){ls.set(MODE_KEY,m);applyTheme(true);syncModeUI()}};
 
 /* ---------- 搜索面板（Ctrl+K） ---------- */
 const COMMANDS=[

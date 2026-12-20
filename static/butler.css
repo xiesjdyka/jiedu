@@ -320,7 +320,6 @@ html[data-theme] #butlerSettingsDialog .butler-control-panel { border: 0 !import
   padding: 0 4px 12px;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
-  border-left: 1px solid var(--line-soft,var(--line)) !important;
 }
 #butlerSettingsDialog .butler-settings-body label:has(> input:not([type="checkbox"]):not([type="radio"]), > textarea, > .s-select) {
   display: flex;
@@ -710,8 +709,8 @@ html[data-theme] #butler #butlerSettingsDialog .butler-settings-body {
   grid-row: 3;
   min-height: 0;
   overflow: auto;
-  padding: 4px 10px 28px 28px !important;
-  border-left: 1px solid var(--line-soft,var(--line)) !important;
+  padding: 4px 10px 28px var(--settings-inset,28px) !important;
+  border-left: var(--settings-rule,1px) solid var(--line-soft,var(--line)) !important;
 }
 html[data-theme] #butler #butlerSettingsDialog .butler-settings-body > section > * + * { margin-top: 14px }
 html[data-theme] #butler #butlerSettingsDialog .butler-settings-body :is(h3,strong:first-child) {
@@ -1251,6 +1250,13 @@ html[data-theme] #butlerSettingsDialog .butler-check input[type="checkbox"]:disa
   background: var(--sel-dim,var(--accent-dim));
   color: var(--sel,var(--accent));
 }
+/* 窄屏：任务分组改成一排可横滑的按钮，说明用满整宽 */
+@media (max-width:600px) {
+  #butler #butlerProductDialog .product-help-browser { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); gap: 12px }
+  #butler #butlerProductGroups { display: flex; overflow-x: auto; scrollbar-width: none }
+  #butler #butlerProductGroups .product-help-group { flex: none; width: auto; min-height: 44px; padding: 8px 12px }
+  #butler #butlerProductGroups .product-help-group small { display: none }
+}
 #butler #butlerProductTopics > .product-help-topic > summary {
   display: flex;
   align-items: center;
@@ -1657,7 +1663,7 @@ html[data-theme] #butler .butler-welcome .butler-welcome-title h3 { font-size: 2
 #butler #butlerSettingsDialog .butler-check:has(input:checked) .butler-check-state::before { content: '开' }
 #butler #butlerSettingsDialog .butler-check:has(input:disabled) { color: var(--muted) }
 #butler #butlerSettingsDialog .butler-check:has(input:disabled) .butler-check-state::before { content: '不可用' }
-html[data-theme] #butler .butler-check, html[data-theme] #butlerSettingsDialog .butler-check {
+html[data-theme] :is(#butler,#butlerSettingsDialog) .butler-check:where(:not([hidden])) {
   display: flex !important;
   align-items: center;
   gap: 10px;
@@ -1694,6 +1700,9 @@ html[data-theme] #butler .butler-check, html[data-theme] #butlerSettingsDialog .
 #butler #butlerSettingsDialog .butler-api-step h3 { margin-bottom: 8px; font-size: 12px }
 #butler dialog#butlerSettingsDialog .butler-api-step { margin: 22px 0 0; padding: 0 }
 #butler dialog#butlerSettingsDialog #butlerProviderSavedState + .butler-api-step { margin-top: 10px }
+#butler dialog#butlerSettingsDialog .butler-api-step > label + label { padding-top: 12px }
+#butler dialog#butlerSettingsDialog .butler-preset-notice { margin: 8px 0 0; color: var(--text); font-size: 12.5px; line-height: 1.6 }
+#butler dialog#butlerSettingsDialog .butler-preset-notice[data-tone="blocked"] { color: color-mix(in srgb,var(--st-warn-ink,var(--warn)) 70%,var(--text)) }
 #butler dialog#butlerSettingsDialog .butler-api-step > h3 { margin: 0 0 10px !important; font-size: 13px; font-weight: 600; letter-spacing: .01em }
 #butler dialog#butlerSettingsDialog :is(.butler-api-step,.butler-api-credentials,.butler-api-models,#butlerKeySlot,#butlerCustomModelSlot) label {
   margin: 0 !important;
@@ -1740,7 +1749,26 @@ html[data-theme] #butler .butler-check, html[data-theme] #butlerSettingsDialog .
 #butler .butler-attachment-copy small { display: block; font-size: 11px; color: var(--text-2); margin-top: 4px; line-height: 17px }
 #butler .butler-attachment-copy button { min-height: 24px; padding: 2px 0; font-size: 11px; color: var(--accent) }
 #butler .butler-attachment-remove .butler-icon { width: 14px; height: 14px }
-#butler .butler-attachment-card[data-state="failed"] { border-color: var(--warn,#e4ad82) }
+#butler .butler-attachment-card:is([data-state="failed"],[data-extract="failed"],[data-blocked]) { --card-line: var(--warn) }
+#butler .butler-attachment-card[data-kind="document"] { grid-template-columns: 34px minmax(0,1fr) 26px }
+#butler [data-kind="document"] > .butler-attachment-thumb { display: grid; place-items: center; width: 34px; height: 42px; min-height: 42px; background: var(--surface-2); color: var(--text-2) }
+#butler [data-kind="document"] > .butler-attachment-thumb .butler-icon { width: 19px; height: 19px }
+#butler .butler-attachment-copy .butler-attachment-reason { display: block; margin-top: 1px; color: color-mix(in srgb,var(--st-warn-ink,var(--warn)) 70%,var(--text)); font-size: 11px; line-height: 1.5 }
+/* 附件多时在自己的区域里滚动，不把输入区顶到顶栏上 */
+#butler .butler-attachment-drafts { max-height: min(264px,34dvh); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin }
+@media (max-width:600px) { #butler .butler-attachment-drafts > .butler-attachment-card { width: 100% } }
+html[data-theme] #butler .butler-chat.is-empty:has(#butlerAttachmentDrafts:not([hidden])) { grid-template-rows: 56px minmax(0,1fr) auto 12px }
+#butler .butler-chat.is-empty:has(#butlerAttachmentDrafts:not([hidden])) :is(.butler-orb,.butler-welcome > p) { display: none }
+#butler .butler-attachment-route { grid-column: 1/-1; margin: 0; padding: 0 2px; color: var(--text-2); font-size: 11.5px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#butler .butler-attachment-help button { min-height: 24px; margin-left: 4px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--text); font: inherit }
+/* 拖文件进来：整个输入框换成一句提示，不另加边框 */
+#butler #butlerForm { position: relative }
+#butler #butlerForm.is-dragging::after { content: "松开鼠标，把文件加到这次提问"; position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; border-radius: inherit; background: color-mix(in srgb,var(--accent) 12%,var(--surface)); color: var(--text); font-size: 14px; font-weight: 600; pointer-events: none }
+/* 已发送消息里的文档 */
+#butler .butler-message-file { display: inline-flex; align-items: center; align-self: flex-end; gap: 7px; min-width: 0; max-width: min(100%,320px); min-height: 34px; padding: 5px 11px; border-radius: 10px; background: var(--surface-2); color: var(--text); font-size: 12.5px }
+#butler .butler-message-file > .butler-icon { flex: none; width: 15px; height: 15px; color: var(--muted) }
+#butler .butler-message-file > span:not(.butler-icon) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#butler .butler-message-file > small { flex: none; color: var(--muted); font-size: 11px }
 #butler .butler-attachment-help:empty { display: none }
 
 /* #butlerPreviewImage */
@@ -1991,6 +2019,13 @@ html[data-theme] #butler #butlerSettingsDialog .butler-control-panel > p { grid-
   padding: 14px 0 0 !important;
 }
 #butler dialog#butlerSettingsDialog .butler-control-panel { flex: 1 1 auto !important; padding-bottom: 0 !important }
+/* 窄屏：设置分类改成顶部一排，表单用满整宽 */
+@media (max-width:600px) {
+  html[data-theme] #butler #butlerSettingsDialog .butler-control-panel { grid-template-columns: minmax(0,1fr); grid-template-rows: auto auto auto minmax(0,1fr) }
+  #butler #butlerSettingsDialog .butler-settings-nav { flex-direction: row; padding: 0 0 12px }
+  #butler #butlerSettingsDialog .butler-settings-nav button { flex: 1; width: auto; min-height: 44px; padding: 0 6px; text-align: center; justify-content: center }
+  html[data-theme] #butler #butlerSettingsDialog .butler-settings-body { --settings-inset: 2px; --settings-rule: 0px; grid-column: 1; grid-row: 4 }
+}
 
 #butler dialog#butlerSettingsDialog .butler-flat-section > button { margin-top: 12px }
 
@@ -2850,13 +2885,14 @@ html[data-theme] #butler .butler-footnote { margin: 8px 0 0; font-size: 11px }
   html[data-theme] #butler :is(.butler-attach-button,.butler-send) { width: 40px; height: 40px; min-height: 40px; padding: 10px }
 }
 
-/* 管家 · 检索范围弹层（输入区「查：…」） */
+/* 管家 · 检索范围与思考强度弹层（输入区「查：…」「思考 · …」） */
 #butler .butler-scope-text { color: var(--muted) }
 #butler #butlerScopeLabel { color: var(--text-2) }
 #butler .butler-scope-trigger .butler-chevron { flex: none; width: 12px; height: 12px; opacity: .7 }
-#butler #butlerScopeSwitch { width: 272px }
-#butler #butlerScopeSwitch > .butler-scope-hint { margin: 4px 10px 6px; color: var(--muted); font-size: 12px }
-html[data-theme] #butler #butlerScopeSwitch > button { position: relative; display: grid; gap: 2px; padding: 8px 10px 8px 28px; text-align: left }
-#butler #butlerScopeSwitch > button small { color: var(--muted); font-size: 12px }
-#butler #butlerScopeSwitch > button[aria-pressed="true"]::before { content: ""; position: absolute; left: 11px; top: 15px; width: 7px; height: 7px; border-radius: 50%; background: var(--sel,var(--accent)) }
+#butler .butler-pill[data-control="levels"]::after { content: ""; flex: none; width: 12px; height: 12px; opacity: .7; background: currentColor; mask: url('/static/vendor/heroicons/chevron-down.svg') center/contain no-repeat }
+#butler :is(#butlerScopeSwitch,#butlerEffortMenu) { width: 272px }
+#butler :is(#butlerScopeSwitch,#butlerEffortMenu) > .butler-scope-hint { margin: 4px 10px 6px; color: var(--muted); font-size: 12px }
+html[data-theme] #butler :is(#butlerScopeSwitch,#butlerEffortMenu) > button { position: relative; display: grid; gap: 2px; padding: 8px 10px 8px 28px; text-align: left }
+#butler :is(#butlerScopeSwitch,#butlerEffortMenu) > button small { color: var(--muted); font-size: 12px }
+#butler :is(#butlerScopeSwitch,#butlerEffortMenu) > button[aria-pressed="true"]::before { content: ""; position: absolute; left: 11px; top: 15px; width: 7px; height: 7px; border-radius: 50%; background: var(--sel,var(--accent)) }
 #butler #butlerReading.is-switching { opacity: .45; transition: opacity .16s ease }

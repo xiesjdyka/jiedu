@@ -215,13 +215,15 @@
   function checkHealth(){return fetch('/api/health?t='+Date.now(),T(8000)).then(r=>r.ok?r.json():null).catch(()=>null)}
   /* force：用户手动「重新检查」或刚改过开关时传 true，请求带 refresh=1 绕过后端短缓存；已有自动请求在路上时，等它回来再补一次强制请求 */
   function refresh(options={}){
-    const force=options===true||options?.force===true;
-    if(inflight)return force?inflight.then(()=>refresh({force:true})):inflight;
+    const force=options===true||options?.force===true,skipSources=options?.skipSources===true;
+    if(inflight)return force?inflight.then(()=>refresh({force:true,skipSources})):inflight;
     const q='?t='+Date.now()+(force?'&refresh=1':'');
     /* 请求完成时，上面的 fetch 包装已采用最新状态。 */
-    inflight=Promise.allSettled([fetch('/api/client-access/status'+q,T(10000)),fetch('/api/local-sources/status'+q,T(10000))])
-      .then(()=>list).finally(()=>{inflight=null});
-    return inflight;
+    /* skipSources：知识库上锁时本机来源接口需要浏览会话，不去碰它（免得 403），只看连接状态 */
+    const req=Promise.allSettled([fetch('/api/client-access/status'+q,T(10000)),...(skipSources?[]:[fetch('/api/local-sources/status'+q,T(10000))])])
+      .then(()=>list).finally(()=>{if(inflight===req)inflight=null});
+    inflight=req;
+    return req;
   }
   /* 交互避让（全站共用）：刚按下鼠标/键盘（700ms 内）、正在拖选文字、或焦点在输入框里，就算用户正在操作。
      轮询拿到新数据后先问一句，忙就推迟重绘，避免 innerHTML 重建把用户的这次点击吞掉。scope 传入时只看这个区域。 */
@@ -239,5 +241,7 @@
   if(typeof document!=='undefined'&&document.addEventListener)document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
   /* 故障排查「重新检查」：服务健康 + 连接状态 + 本机来源一起拉一遍 */
   function refreshAll(){return Promise.all([checkHealth(),refresh({force:true})]).then(()=>list)}
-  window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,connectionMode,localOnly,unifiedClient,unifiedSource,unifiedFrom,unifiedTool,mergeUnified,softIssue,sourceNotes,configurationLabel,signature,recentRead,derive,refresh,refreshAll,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k),toolState:(key,source)=>{const st=status||{},leg=(st.legacy||[]).find(r=>(r.configured||r.unified_status)&&r.claimed_id===key)||null;return unifiedTool(pickClient(st.registered||[],key),leg,key,source?{sources:[source]}:null)}};
+  /* 热切换知识库：丢掉上一个库的连接与来源状态；在途的旧响应编号一律作废，不会晚到混进新库 */
+  function resetWorkspace(){const cut=++reqSeq;applied['/api/client-access/status']=cut;applied['/api/local-sources/status']=cut;inflight=null;status=null;sources=null;list=[];sig='';detailSignature='';stamp=0;window.dispatchEvent(new CustomEvent('jiedu:ai-state',{detail:{list,at:stamp}}))}
+  window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,connectionMode,localOnly,unifiedClient,unifiedSource,unifiedFrom,unifiedTool,mergeUnified,softIssue,sourceNotes,configurationLabel,signature,recentRead,derive,refresh,refreshAll,resetWorkspace,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k),toolState:(key,source)=>{const st=status||{},leg=(st.legacy||[]).find(r=>(r.configured||r.unified_status)&&r.claimed_id===key)||null;return unifiedTool(pickClient(st.registered||[],key),leg,key,source?{sources:[source]}:null)}};
 })();
