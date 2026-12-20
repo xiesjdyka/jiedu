@@ -2148,8 +2148,8 @@
     },
     {
       "path": "tests/test_passage_index_fts5.py",
-      "bytes": 42212,
-      "sha256": "f2eca77be6756001bdd7f01b5f0308a2cb927f0a024995f9324893f9f7343de1"
+      "bytes": 42317,
+      "sha256": "5702c49a809e948122aaa4638509de2aace19a579e7366d34c613e86873e0323"
     },
     {
       "path": "tests/test_passage_retrieval.py",
@@ -2368,8 +2368,8 @@
     },
     {
       "path": "tests/test_workspace_hot_switch.py",
-      "bytes": 106690,
-      "sha256": "988cac5fb01a77d8115f687b60211091959cc2768facaa2ff2244c8c8fd772b4"
+      "bytes": 108033,
+      "sha256": "793d8d9098642a094e20f8aae743a8bff5eb6eba8ede8f477114a3b72f9db5c9"
     },
     {
       "path": "tests/test_workspace_refresh_recovery.py",

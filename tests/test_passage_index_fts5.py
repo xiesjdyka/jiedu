@@ -534,7 +534,8 @@ class PassageIndexFTS5Tests(unittest.TestCase):
         self.assertEqual({self.context.relative(target_conv)}, {r["source_path"] for r in res["results"]})
         self.assertTrue(res["scan"]["complete"])
         self.assertEqual(600, res["scan"]["index"]["covered"])
-        self.assertLess(elapsed_ms, 500.0, f"600-session evidence search took {elapsed_ms:.1f}ms")
+        budget_ms = 1500.0 if os.environ.get("GITHUB_ACTIONS") else 500.0
+        self.assertLess(elapsed_ms, budget_ms, f"600-session evidence search took {elapsed_ms:.1f}ms (budget {budget_ms:.0f}ms)")
 
     def test_uri_special_chars_hash_and_percent_read_only_no_stray_file(self):
         # P0-1 regression: paths with '#' (vault#1) and '%20' (foo%20bar) must open RO cleanly

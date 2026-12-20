@@ -1101,7 +1101,7 @@ class WorkspaceHotSwitchSecurityAndContractTests(_HotSwitchEnvMixin, unittest.Te
 
 
 class WorkspaceHotSwitchWatcherHandshakeTests(_HotSwitchEnvMixin, unittest.TestCase):
-    def _spawn_real_watch(self, local_data: Path, ws: workspace.WorkspaceContext, launch_id: str) -> tuple[subprocess.Popen, list[str]]:
+    def _spawn_real_watch(self, local_data: Path, ws: workspace.WorkspaceContext, launch_id: str) -> tuple[subprocess.Popen, int, list[str]]:
         process_runtime.atomic_json(
             local_data / "runtime" / "runtime-profile.json",
             {
@@ -1163,8 +1163,17 @@ class WorkspaceHotSwitchWatcherHandshakeTests(_HotSwitchEnvMixin, unittest.TestC
             if receipt_path.is_file():
                 try:
                     data = json.loads(receipt_path.read_text("utf-8"))
-                    if data.get("ready") is True and data.get("pid") == proc.pid:
-                        return proc, canonical_argv
+                    watch_pid = data.get("pid")
+                    if (
+                        data.get("ready") is True
+                        and data.get("role") == "watch"
+                        and data.get("launch_id") == launch_id
+                        and isinstance(watch_pid, int)
+                        and not isinstance(watch_pid, bool)
+                        and watch_pid > 0
+                        and process_runtime.identity(watch_pid) is not None
+                    ):
+                        return proc, watch_pid, canonical_argv
                 except (OSError, ValueError):
                     pass
             time.sleep(0.05)
@@ -1196,7 +1205,13 @@ class WorkspaceHotSwitchWatcherHandshakeTests(_HotSwitchEnvMixin, unittest.TestC
 
         return patch.object(bridge_launcher, "matches", side_effect=_wrapped)
 
-    def _stop_watch(self, proc: subprocess.Popen, local_data: Path, launch_id: str) -> None:
+    def _stop_watch(
+        self,
+        proc: subprocess.Popen,
+        local_data: Path,
+        launch_id: str,
+        watch_pid: int | None = None,
+    ) -> None:
         if proc.poll() is None:
             try:
                 update_quiesce.request_shutdown(
@@ -1212,6 +1227,20 @@ class WorkspaceHotSwitchWatcherHandshakeTests(_HotSwitchEnvMixin, unittest.TestC
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+        if watch_pid is not None and watch_pid != proc.pid:
+            ident = process_runtime.identity(watch_pid)
+            if ident is not None and any(launch_id in arg for arg in ident.get("argv", ())):
+                try:
+                    k = process_runtime._kernel()
+                    handle = k.OpenProcess(0x1 | 0x100000, False, int(watch_pid))
+                    if handle:
+                        try:
+                            k.TerminateProcess(handle, 0)
+                            k.WaitForSingleObject(handle, 5000)
+                        finally:
+                            k.CloseHandle(handle)
+                except Exception:
+                    pass
 
     def test_real_watcher_quiesced_to_committed_and_rename_and_launcher_connected(self):
         with tempfile.TemporaryDirectory(prefix="jiedu-hotswitch-watch-") as tmp:
@@ -1226,18 +1255,19 @@ class WorkspaceHotSwitchWatcherHandshakeTests(_HotSwitchEnvMixin, unittest.TestC
                 ws_a, local_data, extra_env={"KNOWLEDGE_BRIDGE_LAUNCH_ID": launch_id}
             )
             watch_proc = None
+            watch_pid = None
             try:
-                watch_proc, watch_argv = self._spawn_real_watch(local_data, ws_a, launch_id)
+                watch_proc, watch_pid, watch_argv = self._spawn_real_watch(local_data, ws_a, launch_id)
                 console_argv = [
                     sys.executable, "-B", "-m", "knowledge_bridge.cli", "console",
                     "--launch-id", launch_id, "--vault", str(ws_a.root.resolve()),
                     "--local-data", str(local_data.resolve()), "--isolated-test",
                 ]
-                with self._watch_matches_patch(watch_proc.pid, watch_argv, console_pid=os.getpid(), console_argv=console_argv):
+                with self._watch_matches_patch(watch_pid, watch_argv, console_pid=os.getpid(), console_argv=console_argv):
                     launcher_a = bridge_launcher.Launcher(web.ROOT, ws_a.root, local_data=local_data)
                     watch_rec = launcher_a.active_watcher_receipt(launch_id)
                     self.assertIsNotNone(watch_rec)
-                    self.assertEqual(watch_proc.pid, watch_rec["pid"])
+                    self.assertEqual(watch_pid, watch_rec["pid"])
                     self.assertEqual(str(web.ROOT.resolve()), watch_rec["bridge_dir"])
 
                     # Seed realistic bridge-runtime.json and console receipt matching current process
@@ -1263,7 +1293,7 @@ class WorkspaceHotSwitchWatcherHandshakeTests(_HotSwitchEnvMixin, unittest.TestC
                             "vault": str(ws_a.root.resolve()),
                             "launch_id": launch_id,
                             "console_pid": os.getpid(),
-                            "watcher_pid": watch_proc.pid,
+                            "watcher_pid": watch_pid,
                             "wrappers": [],
                         },
                     )
@@ -1287,7 +1317,7 @@ class WorkspaceHotSwitchWatcherHandshakeTests(_HotSwitchEnvMixin, unittest.TestC
                         self.assertIsNotNone(ack)
                         self.assertEqual("committed", ack["state"])
                         self.assertEqual(str(ws_b.root.resolve()), ack["vault"])
-                        self.assertEqual(watch_proc.pid, ack["pid"])
+                        self.assertEqual(watch_pid, ack["pid"])
                         self.assertFalse(workspace_switch.watch_switch_command_path(local_data).exists())
 
                         # Windows real handle release: rename A WHILE watch subprocess is STILL ALIVE!
@@ -1309,13 +1339,13 @@ class WorkspaceHotSwitchWatcherHandshakeTests(_HotSwitchEnvMixin, unittest.TestC
                             self.assertTrue(observed["console_alive"])
                             self.assertTrue(observed["health_owned"])
                             self.assertEqual(str(ws_b.root.resolve()), observed["vault"])
-                            self.assertEqual(watch_proc.pid, observed["watcher_pid"])
+                            self.assertEqual(watch_pid, observed["watcher_pid"])
                         finally:
                             if saved_vault_env is not None:
                                 os.environ["KNOWLEDGE_BRIDGE_VAULT"] = saved_vault_env
             finally:
                 if watch_proc is not None:
-                    self._stop_watch(watch_proc, local_data, launch_id)
+                    self._stop_watch(watch_proc, local_data, launch_id, watch_pid=watch_pid)
                 self._cleanup_env(env_patch)
 
     def test_real_watcher_quiesced_to_resumed_on_commit_rollback(self):
@@ -1331,9 +1361,10 @@ class WorkspaceHotSwitchWatcherHandshakeTests(_HotSwitchEnvMixin, unittest.TestC
                 ws_a, local_data, extra_env={"KNOWLEDGE_BRIDGE_LAUNCH_ID": launch_id}
             )
             watch_proc = None
+            watch_pid = None
             try:
-                watch_proc, watch_argv = self._spawn_real_watch(local_data, ws_a, launch_id)
-                with self._watch_matches_patch(watch_proc.pid, watch_argv):
+                watch_proc, watch_pid, watch_argv = self._spawn_real_watch(local_data, ws_a, launch_id)
+                with self._watch_matches_patch(watch_pid, watch_argv):
                     with TestClient(web.app, base_url=ORIGIN, client=("127.0.0.1", 50000)) as client:
                         coord = web._switch_coordinator(web.app)
 
@@ -1369,7 +1400,7 @@ class WorkspaceHotSwitchWatcherHandshakeTests(_HotSwitchEnvMixin, unittest.TestC
                         self.assertIsNone(watch_proc.poll())
             finally:
                 if watch_proc is not None:
-                    self._stop_watch(watch_proc, local_data, launch_id)
+                    self._stop_watch(watch_proc, local_data, launch_id, watch_pid=watch_pid)
                 self._cleanup_env(env_patch)
 
     def test_watcher_auto_resumes_when_quiesce_command_expires(self):
@@ -1705,9 +1736,10 @@ class WorkspaceHotSwitchAuditRegressionTests(_HotSwitchEnvMixin, unittest.TestCa
             )
             helper = WorkspaceHotSwitchWatcherHandshakeTests()
             watch_proc = None
+            watch_pid = None
             try:
-                watch_proc, watch_argv = helper._spawn_real_watch(local_data, ws_a, launch_id)
-                with helper._watch_matches_patch(watch_proc.pid, watch_argv):
+                watch_proc, watch_pid, watch_argv = helper._spawn_real_watch(local_data, ws_a, launch_id)
+                with helper._watch_matches_patch(watch_pid, watch_argv):
                     with TestClient(web.app, base_url=ORIGIN, client=("127.0.0.1", 50000)) as client:
                         coord = web._switch_coordinator(web.app)
                         coord._timeouts["retire"] = 0.25
@@ -1754,7 +1786,7 @@ class WorkspaceHotSwitchAuditRegressionTests(_HotSwitchEnvMixin, unittest.TestCa
                         self.assertTrue(renamed_a.is_dir())
             finally:
                 if watch_proc is not None:
-                    helper._stop_watch(watch_proc, local_data, launch_id)
+                    helper._stop_watch(watch_proc, local_data, launch_id, watch_pid=watch_pid)
                 self._cleanup_env(env_patch)
 
     # Regression Group 4 (P1-2): In-flight request submitting butler job AFTER admission.close()
