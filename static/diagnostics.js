@@ -45,8 +45,8 @@
   function savePart(src){if(!src)return part('off','这个 AI 暂时不支持自动保存聊天');
     const s=S(),soft=x=>s?.softIssue?s.softIssue(x):false;
     const active=typeof src.local_collector_active==='boolean'?src.local_collector_active:Boolean(src.participating??src.configured??src.enabled)&&!src.paused&&src.detected!==false&&src.source_detected!==false;
-    const hard=src.issue_severity==='hard'||(src.issue_severity!=='soft'&&src.last_error&&!soft(src.last_error))||['error','failed'].includes(src.history?.status)||src.live?.status==='error';
-    if(active&&hard)return part('warn','保存聊天时出了点问题');
+    const unreadable=s?.unreadableReason?.(src)||'',hard=Boolean(unreadable)||src.issue_severity==='hard'||(src.issue_severity!=='soft'&&src.last_error&&!soft(src.last_error))||['error','failed'].includes(src.history?.status)||src.live?.status==='error';
+    if(active&&hard)return part('warn',unreadable||'保存聊天时出了点问题');
     if(active)return part('ok','正在自动保存新聊天');
     return part('off',src.paused?'已暂停保存新聊天，存好的都还在':src.detected===false||src.source_detected===false?'这台电脑上没找到它':'还没开始自动保存')}
   function notesOf(src){return src?(S()?.sourceNotes?S().sourceNotes(src):{hard:[...(src.source_issues||[]),...(src.last_error?[src.last_error]:[])],soft:[]}):{hard:[],soft:[]}}
@@ -103,16 +103,17 @@
     else{
       /* B2-r3：真正的问题放「出了什么问题」，跳过旧缓存、等稳定快照这类局部提示放「小提示」 */
       const notes=notesOf(src),hardIssues=notes.hard.filter(x=>x!==src.last_error),errHard=!!src.last_error&&notes.hard.includes(src.last_error);
-      const softList=notes.soft.filter(Boolean);
+      /* 已经有真问题时，小提示不再补「不影响新聊天保存」，免得同一张卡前后打架 */
+      const softList=notes.soft.filter(Boolean),unreadable=S()?.unreadableReason?.(src)||'',calm=!unreadable&&!notes.hard.length&&save.state!=='warn';
       const archive=(LIVE[live.status]||'暂时看不出来')+(Number(live.saved_messages)>0?` · 已保存 ${Number(live.saved_messages).toLocaleString('zh-CN')} 条消息`:'')+(live.last_message_at?` · 最近一条 ${fullTime(live.last_message_at)}`:'');
       const errLine=errHard?`<span class="dd-err-say">最近一次保存出错了，原因如下：</span><span class="dd-err">${esc(issueText(src.last_error))}</span>`:'';
       saveBody=rows([
-        ['本机聊天记录',src.readable?'可以读取':src.detected?'找到了，但读不到':'没有找到'],
+        ['本机聊天记录',unreadable?'找到了，但全部读不出来':src.readable?'可以读取':src.detected?'找到了，但读不到':'没有找到'],
         ['自动保存',esc(archive)],
         ['补存以前的聊天',esc(HIST[hist.status]||'暂时看不出来')],
         errHard&&['出了什么问题',errLine],
         hardIssues.length&&['需要注意',esc(`有 ${hardIssues.length} 处记录要核对`)+`<span class="dd-err">${esc(issueText(hardIssues[0]))}${hardIssues.length>1?esc(` 等 ${hardIssues.length} 条`):''}</span>`],
-        softList.length&&['小提示',esc(softList[0]+(softList.length>1?` 等 ${softList.length} 条，不影响新聊天保存`:'（不影响新聊天保存）'))]
+        softList.length&&['小提示',esc(softList[0]+(softList.length>1?` 等 ${softList.length} 条${calm?'，不影响新聊天保存':''}`:calm?'（不影响新聊天保存）':''))]
       ])+tech('save',[
         ['来源',code(k)],
         ['读取',code(`detected=${src.detected??'—'} · readable=${src.readable??'—'}`)],

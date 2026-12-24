@@ -9,12 +9,12 @@
   <meta name="theme-color" content="#151718">
   <title>界渡 · 私人知识域</title>
   <link rel="icon" type="image/svg+xml" sizes="any" href="/static/brand/favicon.svg">
-  <link rel="stylesheet" href="/static/style.css?v=b4-r9">
-  <link rel="stylesheet" href="/static/knowledge.css?v=b4-r9">
-  <link rel="stylesheet" href="/static/butler.css?v=b4-r9">
-  <link rel="stylesheet" href="/static/access.css?v=b4-r9">
-  <link rel="stylesheet" href="/static/home.css?v=b4-r9">
-  <link rel="stylesheet" href="/static/shell.css?v=b4-r9">
+  <link rel="stylesheet" href="/static/style.css?v=b4-r10">
+  <link rel="stylesheet" href="/static/knowledge.css?v=b4-r10">
+  <link rel="stylesheet" href="/static/butler.css?v=b4-r10">
+  <link rel="stylesheet" href="/static/access.css?v=b4-r10">
+  <link rel="stylesheet" href="/static/home.css?v=b4-r10">
+  <link rel="stylesheet" href="/static/shell.css?v=b4-r10">
 </head>
 <body class="first-run-pending">
   <div id="studioLaunch" role="button" tabindex="0" aria-label="点击进入界渡">
@@ -27,7 +27,7 @@
     <i class="lx-flash"></i>
     <div class="lx-enter"><span class="band"></span><b>点击进入界渡</b><i></i><em class="tap"></em></div>
   </div>
-  <script src="/static/launch.js?v=b4-r9"></script>
+  <script src="/static/launch.js?v=b4-r10"></script>
   <div id="testEnvironmentBanner" class="test-environment-banner" role="status" hidden>隔离验收环境 · 数据与配置独立于正式工作区</div>
   <div id="brandSequence" class="brand-sequence" aria-label="界渡正在建立跨域连接">
     <div class="sequence-space" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -135,7 +135,7 @@
               <div class="butler-compose-actions"><div class="butler-compose-options"><button type="button" id="butlerThinking" class="butler-pill" aria-pressed="false"><span class="butler-icon" data-butler-icon="light-bulb"></span><span>深度思考 · 关</span></button><button type="button" id="butlerScopeButton" class="butler-pill butler-scope-trigger" aria-haspopup="true" aria-controls="butlerScopeSwitch" aria-expanded="false" title="回答时在哪儿找资料"><span class="butler-scope-text">查：<span id="butlerScopeLabel">已确认的知识</span></span><span class="butler-icon butler-chevron" data-butler-icon="chevron-down"></span></button></div>
                 <div class="butler-send-actions"><input id="butlerImageInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,.md,.markdown,.txt,.text,.log,.csv,.tsv,.json,.jsonl,.yaml,.yml,.toml,.ini,.cfg,.conf,.xml,.html,.htm,.css,.scss,.sql,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.vue,.java,.kt,.go,.rs,.c,.h,.cc,.cpp,.hpp,.cs,.php,.rb,.swift,.lua,.r,.sh,.bat,.cmd,.ps1,.pdf,.docx,.xlsx,.pptx" multiple hidden><button id="butlerAttach" class="butler-icon-button butler-attach-button" type="button" aria-label="添加图片或文档" title="添加图片或文档" data-butler-icon="paper-clip"></button><button id="butlerCancel" class="butler-send" type="button" aria-label="停止生成" title="停止生成" hidden data-butler-icon="stop"></button><button id="butlerSend" class="butler-send" type="submit" aria-label="发送消息" title="发送消息" data-butler-icon="arrow-up"></button></div>
               </div>
-            <p id="butlerAttachmentHelp" class="butler-attachment-help" role="status" hidden></p></form><p class="butler-footnote">对话保存在本机。内容由 AI 生成，重要信息请核对来源。</p>
+            <p id="butlerAttachmentHelp" class="butler-attachment-help" role="status" hidden></p><p id="butlerAttachmentPrivacy" class="butler-attachment-help" hidden>知识库已开启密码保护；管家附件会以未加密方式保存在本机，发送前可随时移除，发送后会随这段对话保留，如需清除须永久删除整段对话。</p></form><p class="butler-footnote">对话保存在本机。内容由 AI 生成，重要信息请核对来源。</p>
           </div>
         </div>
       </div>
@@ -309,23 +309,23 @@
   <input id="manualResultFile" type="file" accept="application/json,.json" hidden>
   <div id="toast" role="status" aria-live="polite"></div>
   <dialog id="genericDeliveryDialog" class="wide-dialog"><form method="dialog" class="pair-flow-form"><div class="dialog-head"><div><small id="genericDeliveryStep">第 3 步 / 共 3 步 · 填到 AI 工具里</small><h2 id="genericDeliveryTitle">复制连接设置并启用</h2></div><button type="button" id="closeGenericDelivery" class="icon-button" aria-label="关闭配置交付">×</button></div><div class="pair-flow-body"><div id="genericDeliveryBody"></div><label id="genericManualCopy" hidden>没能自动复制，请手动复制下面的连接密码，再填到 AI 工具里。<textarea readonly autocomplete="off" spellcheck="false" rows="3" aria-label="连接密码（只显示一次）"></textarea></label><p id="genericDeliveryError" role="alert"></p></div><div class="dialog-actions"><button type="button" id="copyGenericSecret" class="secondary" hidden>复制连接密码</button><button type="button" id="genericConfigured" class="primary">填好了，回去看看连上没有</button></div></form></dialog>
-  <script defer src="/static/wiki.js?v=b4-r9"></script>
-  <script defer src="/static/codex-archive.js?v=b4-r9"></script>
-  <script defer src="/static/update-notice.js?v=b4-r9"></script>
-  <script defer src="/static/diagnostics.js?v=b4-r9"></script>
-  <script src="/static/client-state.js?v=b4-r9"></script>
-  <script defer src="/static/ui-widgets.js?v=b4-r9"></script>
-  <script defer src="/static/app.js?v=b4-r9"></script>
-  <script defer src="/static/local-chat-collectors.js?v=b4-r9"></script>
-  <script defer src="/static/prompt-workflow.js?v=b4-r9"></script>
-  <script defer src="/static/organize-rules.js?v=b4-r9"></script>
-  <script defer src="/static/butler-controls.js?v=b4-r9"></script>
-  <script defer src="/static/butler.js?v=b4-r9"></script>
-  <script defer src="/static/desktop-frame.js?v=b4-r9"></script>
-  <script defer src="/static/workspace-shell.js?v=b4-r9"></script>
-<script defer src="/static/software-update.js?v=b4-r9"></script>
-  <script defer src="/static/home-studio.js?v=b4-r9"></script>
-  <script src="/static/boot-pulse.js?v=b4-r9"></script></body>
+  <script defer src="/static/wiki.js?v=b4-r10"></script>
+  <script defer src="/static/codex-archive.js?v=b4-r10"></script>
+  <script defer src="/static/update-notice.js?v=b4-r10"></script>
+  <script defer src="/static/diagnostics.js?v=b4-r10"></script>
+  <script src="/static/client-state.js?v=b4-r10"></script>
+  <script defer src="/static/ui-widgets.js?v=b4-r10"></script>
+  <script defer src="/static/app.js?v=b4-r10"></script>
+  <script defer src="/static/local-chat-collectors.js?v=b4-r10"></script>
+  <script defer src="/static/prompt-workflow.js?v=b4-r10"></script>
+  <script defer src="/static/organize-rules.js?v=b4-r10"></script>
+  <script defer src="/static/butler-controls.js?v=b4-r10"></script>
+  <script defer src="/static/butler.js?v=b4-r10"></script>
+  <script defer src="/static/desktop-frame.js?v=b4-r10"></script>
+  <script defer src="/static/workspace-shell.js?v=b4-r10"></script>
+<script defer src="/static/software-update.js?v=b4-r10"></script>
+  <script defer src="/static/home-studio.js?v=b4-r10"></script>
+  <script src="/static/boot-pulse.js?v=b4-r10"></script></body>
 </html>
 
 

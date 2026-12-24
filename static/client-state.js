@@ -72,8 +72,23 @@
   const HARD_LEVEL=new Set(['error','critical','fatal','failed','failure','hard']);
   const HARD_TEXT=/失败|错误|出错|拒绝|无法|损坏|被锁|权限|error|fail|denied|locked|corrupt|permission/i;
   const issueText=x=>typeof x==='string'?x:String(x?.message||x?.detail||x?.reason||x?.summary||x?.code||'');
+  /* 「全部读不出来」和「格式升级了」是真故障：哪怕同一句里还带着「原归档保留」「旧缓存」这类温和字眼，也不能当小提示。
+     只有部分读不出来（部分 / 其余 / 仅已确认可读）时不算，照旧温和提示；「均」常用来说其中一部分，同样先看有没有这些字眼。 */
+  const ALL_UNREADABLE_TEXT=/(?:全部|所有|均)[^，。；;]{0,12}(?:不可读|读不出|无法读取|无法解码|解码失败)/;
+  const FORMAT_CHANGED_TEXT=/(?:版本|格式)[^，。；;]{0,8}(?:已升级|已变更|已变化|不兼容|不受支持|不支持)/;
+  const NOT_ALL_TEXT=/并非全部|并非所有|不是全部/,PARTIAL_TEXT=/部分|其余|仅已确认可读/;
+  const unreadableText=text=>{if(NOT_ALL_TEXT.test(text))return false;const partial=PARTIAL_TEXT.test(text);return ALL_UNREADABLE_TEXT.test(text)&&!(partial&&text.includes('均'))||FORMAT_CHANGED_TEXT.test(text)&&!partial};
+  /* 来源当前一条都读不出来时返回一句原因，否则返回空串。计数在单卡接口里放在 history 下，两处都认；没给会话列表就不猜。 */
+  function unreadableReason(source){
+    if(!source)return '';
+    const errors=Number(source.current_decode_errors??source.history?.current_decode_errors)||0,none=Array.isArray(source.current_session_ids)&&!source.current_session_ids.length;
+    if(errors>0&&none)return `本机 ${errors} 条聊天缓存全部读不出来，可能是软件升级后换了格式`;
+    const texts=[source.last_error,...(Array.isArray(source.source_issues)?source.source_issues:[])].map(x=>x?issueText(x):'');
+    return texts.some(unreadableText)?'本机聊天缓存读不出来，可能是软件升级后换了格式':'';
+  }
   function softIssue(x){
     if(!x)return true;
+    if(unreadableText(issueText(x)))return false;
     if(typeof x==='object'){const level=String(x.severity||x.level||x.kind||'').toLowerCase();if(SOFT_LEVEL.has(level))return true;if(HARD_LEVEL.has(level))return false}
     const text=issueText(x);
     if(FATAL_HARD_TEXT.test(text))return false;
@@ -84,16 +99,20 @@
     const issues=Array.isArray(source?.source_issues)?source.source_issues:[];
     const hard=[],soft=[];
     issues.forEach(x=>{if(softIssue(x)){const t=issueText(x);if(t)soft.push(t)}else hard.push(x)});
+    const unreadable=unreadableReason(source);
+    if(unreadable)hard.push(unreadable);
     if(source?.last_error){
-      const errIsSoft=source.issue_severity==='soft'||(source.issue_severity!=='hard'&&softIssue(source.last_error));
+      const errIsSoft=!unreadableText(issueText(source.last_error))&&(source.issue_severity==='soft'||(source.issue_severity!=='hard'&&softIssue(source.last_error)));
       if(errIsSoft)soft.push(issueText(source.last_error));else hard.push(source.last_error);
     }
     return {hard,soft:soft.filter(Boolean)};
   }
   function unifiedSource(source){
+    const participating=Boolean(source&&(source.participating??source.configured??source.enabled)),unreadable=unreadableReason(source);
+    /* 当前一条都读不出来：后台若按「旧缓存」归成温和提示，这里也要如实标成需处理 */
+    if(unreadable&&participating&&!source.paused&&source.detected!==false&&source.source_detected!==false)return make('attention',unreadable);
     const direct=unifiedFrom(source);if(direct)return direct;
     if(!source)return make('disconnected','还没开始自动保存');
-    const participating=Boolean(source.participating??source.configured??source.enabled);
     /* 只有真正的错误才算需处理：保存报错（不是局部提示）、补存或实时保存明确失败；「读不到正文」单独出现时多半是在等来源写完，不算 */
     const broken=Boolean((source.last_error&&!softIssue(source.last_error))||source.history?.status==='error'||source.history?.status==='failed'||source.live?.status==='error');
     if(participating&&!source.paused&&broken)return make('attention','保存聊天时出了点问题');
@@ -243,5 +262,5 @@
   function refreshAll(){return Promise.all([checkHealth(),refresh({force:true})]).then(()=>list)}
   /* 热切换知识库：丢掉上一个库的连接与来源状态；在途的旧响应编号一律作废，不会晚到混进新库 */
   function resetWorkspace(){const cut=++reqSeq;applied['/api/client-access/status']=cut;applied['/api/local-sources/status']=cut;inflight=null;status=null;sources=null;list=[];sig='';detailSignature='';stamp=0;window.dispatchEvent(new CustomEvent('jiedu:ai-state',{detail:{list,at:stamp}}))}
-  window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,connectionMode,localOnly,unifiedClient,unifiedSource,unifiedFrom,unifiedTool,mergeUnified,softIssue,sourceNotes,configurationLabel,signature,recentRead,derive,refresh,refreshAll,resetWorkspace,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k),toolState:(key,source)=>{const st=status||{},leg=(st.legacy||[]).find(r=>(r.configured||r.unified_status)&&r.claimed_id===key)||null;return unifiedTool(pickClient(st.registered||[],key),leg,key,source?{sources:[source]}:null)}};
+  window.jieduAiState={names:NAMES,order:ORDER,connection,isConnected,connectionMode,localOnly,unifiedClient,unifiedSource,unifiedFrom,unifiedTool,mergeUnified,softIssue,unreadableReason,sourceNotes,configurationLabel,signature,recentRead,derive,refresh,refreshAll,resetWorkspace,checkHealth,serviceState,get health(){return health},get healthAt(){return healthAt},get status(){return status},get sources(){return sources},homePrefs,homeSelection,setHomePrefs,get list(){return list},get ready(){return !!status},get at(){return stamp},of:k=>list.find(a=>a.key===k),toolState:(key,source)=>{const st=status||{},leg=(st.legacy||[]).find(r=>(r.configured||r.unified_status)&&r.claimed_id===key)||null;return unifiedTool(pickClient(st.registered||[],key),leg,key,source?{sources:[source]}:null)}};
 })();

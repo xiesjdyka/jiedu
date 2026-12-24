@@ -1899,7 +1899,6 @@ html[data-theme="mist"] .first-run-guide.update-summary-guide {
   backdrop-filter: blur(10px) saturate(1.05);
   color: var(--text);
 }
-.first-run-card #firstRunCopyState { margin-bottom: 0; font-size: 13px }
 
 /* .archive-progress */
 .archive-progress-title { display: flex; justify-content: space-between; gap: 16px; align-items: start }

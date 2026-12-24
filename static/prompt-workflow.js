@@ -103,7 +103,8 @@
         const id='workspace_id='+JSON.stringify(data.workspace_id),root='workspace_path='+JSON.stringify(data.workspace_root);
         const bound=[data.daily_prompt,data.schedule_setup_prompt],audit=data.project_audit_prompt;
         /* 服务端给了体检指令就一并核对工作区绑定；没给（或为空）时由前端内置兜底指令按当前身份生成 */
-        if(audit!=null&&!(typeof audit==='string'&&!audit.trim())){if(typeof audit!=='string')return false;bound.push(audit)}
+        /* 「收件箱独立资料归位」同理：给了就必须绑定当前知识库；旧后台没有这个字段时不渲染 */
+        for(const extra of [audit,data.inbox_organize_prompt])if(extra!=null&&!(typeof extra==='string'&&!extra.trim())){if(typeof extra!=='string')return false;bound.push(extra)}
         return bound.every(prompt=>typeof prompt==='string'&&prompt.includes(id)&&prompt.includes(root));
       };
       if(!validPrompts(result))throw Error('workspace-bound prompts unavailable');
@@ -131,23 +132,25 @@
       const refresh=document.createElement('button');refresh.type='button';refresh.className='copy-button';refresh.textContent='刷新运行状态';refresh.onclick=async()=>{try{const d=await api('/api/wiki/status?t='+Date.now(),{ttl:0,force:true});state.textContent=scheduleText(d)}catch{state.textContent='当前安排暂时无法核对，请稍后重试。'}};runDetails.append(refresh);guideContainer.append(runDetails);
       /* 可选的「项目体检与归并重整」：默认收起，放在日常整理按钮下方；优先用服务端 project_audit_prompt，没有就用内置两阶段指令 */
       const auditPrompt=d=>typeof d?.project_audit_prompt==='string'&&d.project_audit_prompt.trim()?d.project_audit_prompt:defaultProjectAuditPrompt(d);
-      const addProjectAudit=data=>{
-        const fold=document.createElement('details');fold.id='projectAuditOption';fold.className='organize-disclosure project-audit-option';
-        const caption=document.createElement('summary');const title=document.createElement('b');title.textContent='项目体检与归并重整';const hint=document.createElement('span');hint.textContent='可选 · 平时用不到';caption.append(title,hint);fold.append(caption);
-        const intro=document.createElement('p');intro.textContent='适合多端历史合并、同名项目去重或单项目深度重整，推荐交给能力最强的前沿模型来做。';fold.append(intro);
+      const inboxPrompt=d=>typeof d?.inbox_organize_prompt==='string'?d.inbox_organize_prompt.trim()&&d.inbox_organize_prompt:'';
+      /* 可选指令的折叠卡（体检重整、收件箱归位共用）：promptOf 从最新的指引里取指令，取不到就不复制 */
+      const addFoldedPrompt=({id,previewId,copyId,heading,note,introText,flowText,copyLabel,success,promptOf},data)=>{
+        const fold=document.createElement('details');fold.id=id;fold.className='organize-disclosure project-audit-option';
+        const caption=document.createElement('summary');const title=document.createElement('b');title.textContent=heading;const hint=document.createElement('span');hint.textContent=note;caption.append(title,hint);fold.append(caption);
+        const intro=document.createElement('p');intro.textContent=introText;fold.append(intro);
         const section=document.createElement('section');section.className='wiki-guide-prompt-option project-audit-prompt';
-        const flow=document.createElement('p');flow.textContent='分两步走：AI 先只读体检、交一份报告给你看；你同意后它才提交归并建议，最后仍由你核对保存。';fold.append(flow);
+        const flow=document.createElement('p');flow.textContent=flowText;fold.append(flow);
         const details=document.createElement('details');details.className='wiki-guide-prompt-preview';
         const label=document.createElement('summary');label.textContent='预览指令';details.append(label);
-        const preview=document.createElement('pre');preview.id='projectAuditPromptPreview';preview.textContent=auditPrompt(data);details.append(preview);
-        const button=document.createElement('button');button.type='button';button.className='copy-button';button.id='copyProjectAuditPrompt';button.textContent='复制体检重整指令';
+        const preview=document.createElement('pre');preview.id=previewId;preview.textContent=promptOf(data);details.append(preview);
+        const button=document.createElement('button');button.type='button';button.className='copy-button';button.id=copyId;button.textContent=copyLabel;
         /* 与日常整理指令同样 fail-closed：复制前必须重新读取并核对当前知识库绑定，核对不上就不复制旧内容 */
         button.onclick=async()=>{button.disabled=true;let verified=false;try{
           const fresh=await api('/api/wiki/guide?t='+Date.now(),{ttl:0,force:true});
           if(!validPrompts(fresh))throw Error('workspace-bound prompts unavailable');
-          preview.textContent=auditPrompt(fresh);verified=true;
+          const text=promptOf(fresh);if(!text)throw Error('prompt unavailable');preview.textContent=text;verified=true;
           if(!await copyText(preview.textContent))throw Error('copy failed');
-          showToast('已复制。AI 会先交体检报告，你同意后才提交归并建议，最终仍由你核对保存。');
+          showToast(success);
         }catch{showToast(verified?'没能写入剪贴板，可以展开「预览指令」手动复制。':'没能核对当前知识库，这次没有复制，免得发出过期的指令。请刷新页面后重试。')}finally{button.disabled=false}};
         section.append(button,details);fold.append(section);host.append(fold);
       };
@@ -169,7 +172,14 @@
         section.append(button,details);host.append(section);
       };
       addPrompt('现在整理','只处理当前可读取的记录；缺失部分会单独说明。','预览完整指令','wikiManualPromptPreview',result.daily_prompt,'复制整理指令','已复制。请发给你在用的 AI，等待它实际读取并提交待审建议。');
-      addProjectAudit(result);
+      addFoldedPrompt({id:'projectAuditOption',previewId:'projectAuditPromptPreview',copyId:'copyProjectAuditPrompt',heading:'项目体检与归并重整',note:'可选 · 平时用不到',
+        introText:'适合多端历史合并、同名项目去重或单项目深度重整，推荐交给能力最强的前沿模型来做。',
+        flowText:'分两步走：AI 先只读体检、交一份报告给你看；你同意后它才提交归并建议，最后仍由你核对保存。',
+        copyLabel:'复制体检重整指令',success:'已复制。AI 会先交体检报告，你同意后才提交归并建议，最终仍由你核对保存。',promptOf:auditPrompt},result);
+      if(inboxPrompt(result))addFoldedPrompt({id:'inboxOrganizeOption',previewId:'inboxOrganizePromptPreview',copyId:'copyInboxOrganizePrompt',heading:'收件箱独立资料归位',note:'可选 · 收件箱积了资料时再用',
+        introText:'适合收件箱里那些不属于某段聊天、单独放进来的资料，让 AI 帮你想好该放到哪里。',
+        flowText:'复制后发给你在用的 AI；它给出的归位建议，最后仍由你核对保存。',
+        copyLabel:'复制收件箱归位指令',success:'已复制。发给你在用的 AI，归位建议最终仍由你核对保存。',promptOf:inboxPrompt},result);
       addPrompt('安排每日任务',guide.schedule_notice,'预览安排指令与每日执行正文','wikiSchedulePromptPreview',result.schedule_setup_prompt,'复制每日任务指令','已复制；交给已连接的 AI 后，请核对真实安排状态。');
       guideContainer.append(host.lastElementChild);
     }catch{recordGuide?.remove();host.innerHTML='<h2>交给 AI 整理</h2><p role="status">这个知识库的整理指令暂时读不到，复制功能先停用，免得发出过期的指令。</p><button id="retryWikiGuide" type="button" class="copy-button">重新读取</button>';$('#retryWikiGuide').onclick=()=>{host.remove();attachWikiGuide()}}

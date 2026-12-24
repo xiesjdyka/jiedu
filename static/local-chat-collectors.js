@@ -51,11 +51,16 @@
     const selectedIds = new Set(status.selected_session_ids || []);
     const profiles = status.available_profiles || [];
     const selectedProfile = discovery?.selected_profile || status.selected_profile || '';
-    const issue = status.last_error || (discovery?.current_decode_errors ?
+    /* 一条都读不出来（可能是软件升级后换了格式）不能算「跳过几条旧缓存」：明确标成需处理并写出原因 */
+    const readUnreadable = window.jieduAiState?.unreadableReason || (() => '');
+    const discovered = discovery && { ...discovery, current_session_ids: (discovery.sessions || []).map(row => row.session_id) };
+    const unreadable = readUnreadable(discovered || status);
+    const unreadableNote = unreadable ? unreadable + '。已经存好的聊天都还在；请先更新界渡，再点「立即检查」，还是不行就到「故障排查」复制诊断信息。' : '';
+    const issue = unreadableNote || status.last_error || (discovery?.current_decode_errors ?
       '有 ' + discovery.current_decode_errors + ' 条旧缓存读不出来，已先跳过；能读的聊天照常保存。' : '');
     /* B2-r3：跳过旧缓存、等稳定快照这类局部提示只在这张卡里温和地提一句，不把状态拉成需处理 */
     const softIssue = window.jieduAiState?.softIssue || (() => false);
-    const issueSoft = Boolean(issue) && (!status.last_error || status.issue_severity === 'soft' || (status.issue_severity !== 'hard' && softIssue(status.last_error)));
+    const issueSoft = Boolean(issue) && !unreadable && (!status.last_error || status.issue_severity === 'soft' || (status.issue_severity !== 'hard' && softIssue(status.last_error)));
     const hardIssue = Boolean(issue) && !issueSoft;
     const pending = id === 'cursor' || fourSources.has(id) ? (status.history?.pending_turns || 0) : 0;
     const sourceMissing = enabled && status.source_detected === false;
@@ -69,13 +74,14 @@
     const sharedMode = window.jieduAiState?.connectionMode?.(status);
     const mcpLocalOnly = sharedMode ? sharedMode === 'local_only' : Boolean(window.jieduAiState?.toolState?.(id)?.localOnly);
     const own = sourceMissing ? { state: 'off', label: '未连接', hint: '这台电脑上没找到它，设置还在' } :
-      hardIssue && enabled ? { state: 'warn', label: '需处理', hint: '保存聊天时遇到问题' } :
+      hardIssue && enabled ? { state: 'warn', label: '需处理', hint: unreadable || '保存聊天时遇到问题' } :
       enabled ? { state: 'ok', label: mcpLocalOnly ? '保存中' : '已连接', hint: stale ? '最近一次检查有点久了' : isAntigravity && !status.last_sync_at ? '等第一次检查' : issueSoft ? '正在自动保存新聊天，有一条小提示' : '正在自动保存新聊天' } :
       { state: 'off', label: '未连接', hint: status.policy === 'paused' || wasConnected ? '已暂停，存好的都还在' : isAntigravity ? '还没授权' : '还没开启自动保存' };
     const backend = window.jieduAiState?.unifiedFrom?.(status);
-    const unified = own.state !== 'off' && backend?.status === 'attention' ? { state: 'warn', label: '需处理', hint: backend.hint || own.hint } : own;
+    const unified = own.state !== 'off' && backend?.status === 'attention' ? { state: 'warn', label: '需处理', hint: unreadable || backend.hint || own.hint } : own;
     const stateLabel = unified.label;
-    const stateHint = unified.hint || (attention ? '有几条记录要核对' : '');
+    /* 没开启或已暂停时标签不变，但读不出来的原因照样写在摘要里 */
+    const stateHint = [unified.hint || (attention ? '有几条记录要核对' : ''), unified.state === 'off' && !sourceMissing ? unreadable : ''].filter(Boolean).join(' · ');
     const scope = mode === 'all' ? '当前及以后发现的会话' :
       mode === 'selected' && selectedIds.size ? '已选 ' + selectedIds.size + ' 个会话' : '尚未授权';
     const sourceNote = status.source_detected === false ? '未发现本机聊天来源' :
@@ -104,6 +110,7 @@
         safe(scope) + (sourceNote ? ' · ' + safe(sourceNote) : '') + '</p>' : '') +
       '<details class="local-chat-details"><summary>保存范围和要核对的地方</summary><p>' + safe(description) + '</p>' +
       (issue ? '<p class="local-chat-issue' + (issueSoft ? ' is-soft' : '') + '" role="status">' + (issueSoft ? '小提示：' : '') + safe(issue) + '</p>' : '') +
+      (unreadable && status.last_error ? '<p class="local-chat-issue is-soft">原始提示：' + safe(status.last_error) + '</p>' : '') +
       (pending ? '<p role="status">' + safe(pending) + ' 个回合仍在生成；最终答复尚未归档。</p>' : '') +
       '<p class="local-chat-boundary">' + safe(status.history_coverage || '') + '</p></details>' +
       (id === 'claude' && profiles.length > 1 ?
@@ -128,7 +135,7 @@
             sessionLabel(row, status, isAntigravity) + '</label>').join('') + '</div>' +
           '<label class="local-chat-confirm"><input type="checkbox" data-owner-confirm>我确认按上述范围保存本机聊天</label>' +
           '<button type="button" class="primary" data-enable="' + id + '">' +
-          (enabled ? '更新采集范围' : wasConnected && isAntigravity ? '恢复采集' : '开始归档') + '</button>' : '<p>没有可选择的会话。</p>') +
+          (enabled ? '更新采集范围' : wasConnected && isAntigravity ? '恢复采集' : '开始归档') + '</button>' : '<p>' + (unreadable ? safe(unreadable) + '，暂时没有可选择的会话。' : '没有可选择的会话。') + '</p>') +
         '</div>' : '') +
       '<p class="local-chat-feedback" role="status"></p>';window.jieduUi?.enhanceSelects?.(card);
     card.querySelector('[data-discover]')?.addEventListener('click', async buttonEvent => {
@@ -170,7 +177,8 @@
     });
     card.querySelector('[data-sync]')?.addEventListener('click', async event => {
       const button = event.currentTarget; button.disabled = true;
-      try { states.set(id, await apiPost(url(id,'sync'),{owner_confirmed:true})); syncShared(); if (card.isConnected) render(id); }
+      /* 检查成功就以新状态为准，之前「查看本机会话」的旧结果作废，不留过期的读不出来提示；要看会话再点一次 */
+      try { states.set(id, await apiPost(url(id,'sync'),{owner_confirmed:true})); discoveries.delete(id); syncShared(); if (card.isConnected) render(id); }
       catch (error) { card.querySelector('.local-chat-feedback').textContent = fail(error); button.disabled = false; }
     });
   }
