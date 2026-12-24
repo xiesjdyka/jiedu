@@ -189,10 +189,13 @@ def status():
         doubao = doubao_status()
     except Exception as exc:
         doubao = {'last_error': type(exc).__name__}
+    doubao_cache = doubao.get('cache') if isinstance(doubao.get('cache'), dict) else {}
+    doubao_decode_errors = int(doubao.get('current_decode_errors') or doubao_cache.get('current_decode_errors') or 0)
     doubao_source = {
         'id': 'doubao', 'installed': leveldb.parent.is_dir(),
         'detected': doubao_detected, 'readable': (leveldb/'CURRENT').is_file(),
-        'configured': bool(doubao_detected and doubao.get('enabled')), 'locations': [
+        'configured': bool(doubao_detected and doubao.get('enabled')),
+        'current_decode_errors': doubao_decode_errors, 'locations': [
             {'kind': 'indexeddb', 'root': str(leveldb.parent), 'path': str(leveldb),
              'installed': leveldb.parent.is_dir(), 'detected': doubao_detected,
              'readable': (leveldb/'CURRENT').is_file()},
@@ -270,9 +273,10 @@ def status():
         cs = {'enabled': False, 'sessions': {}, 'history': {}, 'source_detected': False}
         claude_error = type(exc).__name__
     claude_sessions = cs.get('sessions') or {}
-    claude_errors = (cs.get('history') or {}).get('current_decode_errors') or 0
+    claude_errors = int((cs.get('history') or {}).get('current_decode_errors') or 0)
+    claude_current_ids = list(cs.get('current_session_ids') or [])
     claude_policy = cs.get('resume_policy') if cs.get('policy') == 'paused' else cs.get('policy')
-    claude_selected = (set(cs.get('current_session_ids') or []) if claude_policy == 'all' else
+    claude_selected = (set(claude_current_ids) if claude_policy == 'all' else
                        set(cs.get('selected_session_ids') or []))
     claude_checked = bool(cs.get('current_state_verified')) and bool(claude_selected) and all(
         sid in claude_sessions and claude_sessions[sid].get('checked_messages') is not None and
@@ -283,7 +287,10 @@ def status():
         'detected': cs.get('source_detected', False), 'readable': cs.get('source_detected', False),
         'configured': claude_participating, 'participating': claude_participating,
         'paused': claude_participating and not cs.get('enabled'),
+        'current_session_ids': claude_current_ids,
+        'current_decode_errors': claude_errors,
         'history': {'status': 'complete' if claude_checked and not claude_errors and not claude_error else
+                    'error' if (claude_error and claude_errors and not claude_current_ids) else
                     'partial' if claude_errors else 'error' if claude_error else
                     'paused' if claude_participating and not cs.get('enabled') else
                     'reading' if cs.get('enabled') else 'not_started',
@@ -291,7 +298,8 @@ def status():
                     'checked': sum((row.get('checked_messages') or 0) for row in claude_sessions.values()),
                     'archived': (cs.get('history') or {}).get('archived_messages'),
                     'failed_missing': claude_errors, 'total_is_dynamic': True,
-                    'cloud_total_known': False},
+                    'cloud_total_known': False,
+                    'current_decode_errors': claude_errors},
         'live': {'status': 'paused' if claude_participating and not cs.get('enabled') else
                  'not_connected' if not claude_participating else
                  'watching' if _recent(cs.get('last_sync_at')) else 'stale',

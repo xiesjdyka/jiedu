@@ -660,7 +660,9 @@ def api_candidate_writer_apply(candidate_id:str,request:CandidateWriteApplyReque
             w.review_candidate(candidate_id,'accept');c=w.candidate_source(candidate_id)
         meta=w.production_apply(request.preview,request.owner_confirmed,"production",validate=lambda _: w._validate_candidate_evidence(c))
         w.mark_candidate_written(candidate_id,meta["version"]);w.update_review_state(candidate_id);w._WIKI_SNAPSHOT.invalidate()
-        return {"written":True,"candidate_id":candidate_id,"version":meta["version"],"target":meta["target"],"diff":meta.get("diff")}
+        out={"written":True,"candidate_id":candidate_id,"version":meta["version"],"target":meta["target"],"diff":meta.get("diff")}
+        if meta.get("audit_pending"):out["audit_pending"]=True
+        return out
     except w.WriterCommitError as e: w._WIKI_SNAPSHOT.invalidate(); raise HTTPException(500,str(e))
     except w.CandidateAuthorizationError as e:raise HTTPException(403,e.detail())
     except PermissionError as e: raise HTTPException(403,str(e))
@@ -677,7 +679,9 @@ def api_candidate_writer_undo(candidate_id:str,request:CandidateWriteRequest,htt
         if request.writer_version is not None and request.writer_version!=version:raise HTTPException(409,"写入版本已变化，请重新核对后撤销")
         result=w.production_undo(version,request.owner_confirmed,"production")
         w.revert_candidate_written(candidate_id,version);w.update_review_state(candidate_id);w._WIKI_SNAPSHOT.invalidate()
-        return {"undone":True,"candidate_id":candidate_id,"version":version,"target":result["target"]}
+        out={"undone":True,"candidate_id":candidate_id,"version":version,"target":result["target"]}
+        if result.get("audit_pending"):out["audit_pending"]=True
+        return out
     except w.WriterCommitError as e: w._WIKI_SNAPSHOT.invalidate(); raise HTTPException(500,str(e))
     except PermissionError as e: raise HTTPException(403,str(e))
     except ValueError as e: raise HTTPException(400,str(e))

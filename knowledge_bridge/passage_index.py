@@ -903,6 +903,9 @@ def recall_candidates(
     *,
     extra_terms: Sequence[str] = (),
     kind_filter: str | None = None,
+    folder: str | None = None,
+    path_prefixes: Sequence[str] = (),
+    formal_core: bool = False,
     fts_limit: int = DEFAULT_FTS_FILE_LIMIT,
     timeout_ms: int = DEFAULT_READ_TIMEOUT_MS,
 ) -> dict:
@@ -945,10 +948,11 @@ def recall_candidates(
     try:
         resolved_root = Path(context.root).resolve()
         db_rows = conn.execute(
-            "SELECT path, stat_sig, shell, state FROM files WHERE scope = ?",
+            "SELECT id, path, stat_sig, shell, state FROM files WHERE scope = ?",
             (scope,),
         ).fetchall()
-        db_by_path = {row[0]: (row[1], bool(row[2]), row[3]) for row in db_rows}
+        db_by_path = {row[1]: (int(row[0]), row[2], bool(row[3]), row[4]) for row in db_rows}
+        ready_all_count = sum(1 for row in db_rows if row[4] == "ready")
 
         # If the scope has never been indexed at all while disk has files, degrade cleanly.
         if not db_by_path and total > 0:
@@ -961,6 +965,7 @@ def recall_candidates(
         allowed_rel_set: set[str] = set()
         dirty_files: list[Path] = []
         shell_by_path: dict[str, bool] = {}
+        ready_allowed_ids: list[int] = []
         covered = 0
 
         for path in allowed_files:
@@ -974,10 +979,11 @@ def recall_candidates(
                 continue
             allowed_rel_set.add(rel)
             rec = db_by_path.get(rel)
-            if rec is not None and rec[2] == "ready" and rec[0] == _stat_sig(st):
+            if rec is not None and rec[3] == "ready" and rec[1] == _stat_sig(st):
                 covered += 1
+                ready_allowed_ids.append(rec[0])
                 if scope == "evidence":
-                    shell_by_path[rel] = rec[1]
+                    shell_by_path[rel] = rec[2]
             else:
                 dirty_files.append(path)
 
@@ -995,44 +1001,95 @@ def recall_candidates(
         compiled = build_fts_query(query, extra_terms=extra_terms)
         match_expr = compiled["match"]
         fts_paths: list[str] = []
+        truncated = False
         if match_expr and covered > 0:
             fts_table = FTS_TABLES[scope]
             limit_val = max(1, int(fts_limit))
-            # Subquery evaluates bm25() before GROUP BY (SQLite FTS5 requires bm25 outside aggregates).
-            # Stream rows through allowed_rel_set (and optional f.kind filter) so folder/project/source_type
-            # filters never starve top-64 recall.
-            kind_clause = " AND f.kind = ?" if kind_filter else ""
+            scan_cap = max(1, int(MAX_FTS_PASSAGE_SCAN))
+            norm_folder = str(folder).replace("\\", "/").strip("/") if folder else ""
+            cleaned_prefixes = [
+                str(p).replace("\\", "/").rstrip("/")
+                for p in (path_prefixes or ())
+                if str(p or "").strip()
+            ]
+            pushdown_clauses: list[str] = []
+            pushdown_params: list = []
+            if kind_filter:
+                pushdown_clauses.append("f.kind = ?")
+                pushdown_params.append(str(kind_filter))
+            if norm_folder:
+                pushdown_clauses.append("(f.path >= ? AND f.path < ?)")
+                pushdown_params.extend([norm_folder + "/", norm_folder + "0"])
+            if cleaned_prefixes:
+                or_parts = []
+                for pref in cleaned_prefixes:
+                    or_parts.append("(f.path = ? OR (f.path >= ? AND f.path < ?))")
+                    pushdown_params.extend([pref, pref + "/", pref + "0"])
+                pushdown_clauses.append("(" + " OR ".join(or_parts) + ")")
+            if formal_core:
+                pushdown_clauses.append("(f.path >= '00_系统/' AND f.path < '00_系统0')")
+            is_strict_subset = ready_all_count > 0 and len(ready_allowed_ids) < ready_all_count
+            if not (norm_folder or cleaned_prefixes or formal_core) and is_strict_subset and 0 < len(ready_allowed_ids) <= 500:
+                placeholders = ",".join("?" for _ in ready_allowed_ids)
+                pushdown_clauses.append(f"f.id IN ({placeholders})")
+                pushdown_params.extend(ready_allowed_ids)
+            has_scope_filter = bool(
+                kind_filter or norm_folder or cleaned_prefixes or formal_core or is_strict_subset
+            )
+            pushdown_sql = (" AND " + " AND ".join(pushdown_clauses)) if pushdown_clauses else ""
+            # Push scope/kind/folder/project/formal_core filters BEFORE ORDER BY bm25() LIMIT
+            # so noise in unrelated directories can never exhaust MAX_FTS_PASSAGE_SCAN and
+            # cause silent zero recall. Use a CTE to expose exact total_scanned on row 1 so
+            # early break after target_keep never masks scan-cap truncation.
             sql = (
-                f"SELECT f.path, f.shell, MIN(m.rank_score) AS best_rank "
-                f"FROM ("
-                f"  SELECT rowid AS pid, bm25({fts_table}, 4.0, 2.0, 1.0) AS rank_score "
+                f"WITH m AS ("
+                f"  SELECT f.id AS file_id, f.path AS path, f.shell AS shell, "
+                f"         bm25({fts_table}, 4.0, 2.0, 1.0) AS rank_score "
                 f"  FROM {fts_table} "
-                f"  WHERE {fts_table} MATCH ? "
+                f"  JOIN passages p ON p.id = {fts_table}.rowid "
+                f"  JOIN files f ON f.id = p.file_id "
+                f"  WHERE {fts_table} MATCH ? AND f.scope = ? AND f.state = 'ready'{pushdown_sql} "
                 f"  ORDER BY rank_score ASC "
                 f"  LIMIT ?"
-                f") m "
-                f"JOIN passages p ON p.id = m.pid "
-                f"JOIN files f ON f.id = p.file_id "
-                f"WHERE f.scope = ? AND f.state = 'ready'{kind_clause} "
-                f"GROUP BY f.id "
-                f"ORDER BY best_rank ASC, f.path ASC"
+                f") "
+                f"SELECT m.path, m.shell, MIN(m.rank_score) AS best_rank, "
+                f"       (SELECT COUNT(*) FROM m) AS total_scanned "
+                f"FROM m "
+                f"GROUP BY m.file_id "
+                f"ORDER BY best_rank ASC, m.path ASC"
             )
-            params: list = [match_expr, MAX_FTS_PASSAGE_SCAN, scope]
-            if kind_filter:
-                params.append(kind_filter)
+            params: list = [match_expr, scope, *pushdown_params, scan_cap + 1]
             cursor = conn.execute(sql, params)
             filtered: list[tuple[str, bool, float]] = []
             target_keep = limit_val + (32 if scope == "evidence" else 0)
+            scanned_passages = 0
             while len(filtered) < target_keep:
                 batch = cursor.fetchmany(128)
                 if not batch:
                     break
-                for path_rel, is_shell, rank_score in batch:
+                for path_rel, is_shell, rank_score, total_scanned in batch:
+                    if not scanned_passages and total_scanned:
+                        scanned_passages = int(total_scanned)
                     if path_rel in allowed_rel_set and path_rel not in dirty_rel_set:
                         filtered.append((path_rel, bool(is_shell), float(rank_score)))
                         if len(filtered) >= target_keep:
                             break
             cursor.close()
+            hit_scan_cap = scanned_passages > scan_cap
+            if hit_scan_cap and (not filtered or (has_scope_filter and len(filtered) < limit_val)):
+                return {
+                    "used": False,
+                    "state": "truncated",
+                    "fallback_reason": "fts_scan_cap_truncated",
+                    "fts_paths": [],
+                    "dirty_files": list(allowed_files),
+                    "deleted_paths": deleted_paths,
+                    "covered": 0,
+                    "total": total,
+                    "shell_by_path": {},
+                    "truncated": True,
+                }
+            truncated = hit_scan_cap
             if scope == "evidence" and len(filtered) > limit_val:
                 # Keep top normal sessions protected from shell crowding without dropping top raw hits.
                 normal_hits = [row[0] for row in filtered if not row[1]]
@@ -1054,6 +1111,7 @@ def recall_candidates(
             "covered": covered,
             "total": total,
             "shell_by_path": shell_by_path,
+            "truncated": truncated,
         }
     except sqlite3.OperationalError as exc:
         msg = str(exc).casefold()

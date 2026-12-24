@@ -561,7 +561,10 @@ def search_scope(query: str, scope: str = "formal", limit: int = 10,
     if valid_filter and valid_query:
         recall=recall_candidates(context,scope,q_clean,scoped_files,
                                  extra_terms=routing.get('expanded_aliases') or (),
-                                 kind_filter=kind_filter)
+                                 kind_filter=kind_filter,
+                                 folder=norm_folder,
+                                 path_prefixes=prefixes,
+                                 formal_core=(source_type_opt=='formal_core'))
 
     call_options=dict(options)
     if entities_obj is not None:
@@ -589,16 +592,25 @@ def search_scope(query: str, scope: str = "formal", limit: int = 10,
         candidate_files=list(dict.fromkeys([
             *(p for p in semantic if p in scoped_path_set),
             *routing_files,
-            *fts_files,
             *dirty_files,
+            *fts_files,
         ]))
         result=search(query,scope,context,candidate_files,limit=max(1,min(int(limit),50)),
                       index_meta=recall,dirty_paths=dirty_rel_paths,
                       shell_by_path=recall.get('shell_by_path'),**call_options)
     else:
-        fallback_files=files
-        if scope=='workspace' and valid_query:fallback_files=workspace_candidates(context,query)
-        if semantic:fallback_files=list(dict.fromkeys(semantic+fallback_files))
+        fallback_files=scoped_files if (valid_filter and scope!='workspace') else files
+        if scope=='workspace' and valid_query:
+            fallback_files=workspace_candidates(context,query)
+            if valid_filter and (norm_folder or prefixes):
+                scoped_set=set(scoped_files)
+                fallback_files=[p for p in fallback_files if p in scoped_set]
+        if semantic:
+            if valid_filter and (norm_folder or prefixes or source_type_opt=='formal_core'):
+                scoped_set=set(scoped_files)
+                fallback_files=list(dict.fromkeys([*(p for p in semantic if p in scoped_set),*fallback_files]))
+            else:
+                fallback_files=list(dict.fromkeys(semantic+fallback_files))
         result=search(query,scope,context,fallback_files,limit=max(1,min(int(limit),50)),
                       index_meta=recall,**call_options)
     if redirects:result['compatibility_redirects']=redirects

@@ -25,7 +25,7 @@ from .workspace import WorkspaceContext, require_active_workspace
 
 PARSER_VERSION = "claude-local-final-visible-v2"
 MAX_TEXT_BYTES = 512 * 1024
-_HUB_VERSION_RE = re.compile(r"2\.[0-9]+\.hub")
+_HUB_VERSION_RE = re.compile(r"[23]\.[0-9]+\.hub")
 _LEVELDB_DIRNAME = "https_claude.ai_0.indexeddb.leveldb"
 _BLOB_DIRNAME = "https_claude.ai_0.indexeddb.blob"
 _HEARTBEAT_REFRESH_SECONDS = 30.0
@@ -823,11 +823,15 @@ class ClaudeSourceAdapter:
             state["current_session_ids"] = sorted(trees)
             state["current_state_verified"] = bool(verified)
             state["current_checked_at"] = _now()
-            state["last_error"] = ("Claude 当前缓存有不可读记录；仅已确认可读会话被采集"
-                                   if errors or not verified else None)
+            if not trees and errors > 0:
+                state["last_error"] = "Claude 本机缓存全部不可读（可能版本格式已升级），暂未采集新对话"
+            elif errors or not verified:
+                state["last_error"] = "Claude 当前缓存有不可读记录；仅已确认可读会话被采集"
+            else:
+                state["last_error"] = None
             selected = set(trees) if state["policy"] == "all" else set(state["selected_session_ids"])
             missing_selected = selected - set(trees)
-            if missing_selected:
+            if missing_selected and (trees or not errors):
                 state["last_error"] = "已选择的 Claude 会话当前不在可读本机缓存；原档案保留"
             has_transient_error = bool(errors or not verified or missing_selected)
             store = ArchiveStore(self.context, recover=False)

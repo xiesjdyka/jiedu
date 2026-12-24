@@ -12,6 +12,60 @@ def save(path,data):atomic(path,json.dumps(data,ensure_ascii=False,indent=2).enc
 VERSION_ID_RE=re.compile(r'v_[a-f0-9]{12,32}')
 MAX_SECTION_BYTES=131072
 
+
+def _read_jsonl_records(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    rows: list[dict] = []
+    try:
+        with path.open('rb') as stream:
+            for raw_line in stream:
+                if not raw_line.strip():
+                    continue
+                try:
+                    obj = json.loads(raw_line.decode('utf-8'))
+                except (UnicodeDecodeError, ValueError):
+                    continue
+                if isinstance(obj, dict):
+                    rows.append(obj)
+    except OSError:
+        return []
+    return rows
+
+
+def _audit_key(row: dict) -> tuple[str, str] | None:
+    action = row.get('action')
+    version = row.get('version')
+    if isinstance(action, str) and action and isinstance(version, str) and version:
+        return (action, version)
+    return None
+
+
+def _audit_payload_for_apply(meta: dict) -> dict:
+    ctx = meta.get('context') or {}
+    payload = {
+        'version': meta['version'],
+        'target': meta['target'],
+        'auto_merged': ctx.get('authorization_kind') == 'low_risk_auto_merge',
+    }
+    if meta.get('secondary'):
+        payload['secondary_target'] = meta['secondary']['target']
+    return payload
+
+
+def _audit_payload_for_undo(meta: dict, result: dict | None = None) -> dict:
+    if isinstance(result, dict):
+        return dict(result)
+    res = {
+        'undone': True,
+        'version': meta['version'],
+        'target': meta['target'],
+        'restored_hash': meta['before_hash'] if meta.get('existed', True) else None,
+    }
+    if meta.get('secondary'):
+        res['secondary_target'] = meta['secondary']['target']
+    return res
+
 class WriterCommitError(OSError):
     """The document was replaced, but version or audit bookkeeping failed."""
 
@@ -173,6 +227,10 @@ class Writer:
     def apply(self,preview,owner_confirmed=False,validate=None):
         if not owner_confirmed:raise PermissionError('正式写入需要 Owner 确认')
         with self.lock():
+            try:
+                self._flush_pending_audits_locked(scan_manifests=False)
+            except OSError:
+                pass
             item=self.saved_preview(preview);path=self.target(item['relative_target'])
             sec=item.get('secondary')
             sec_path=self.target(sec['relative_target']) if sec else None
@@ -186,6 +244,10 @@ class Writer:
                 if primary_done and sec_done:
                     if meta['state']=='prepared':
                         return self._finish_apply(manifest,meta)
+                    if meta.get('audit_recorded') is False or meta.get('apply_audit_recorded') is False:
+                        return self._ensure_manifest_audit_locked(
+                            manifest,meta,'apply',_audit_payload_for_apply(meta),meta,
+                        )
                     return meta
                 if meta['state']=='applied':raise ValueError('写入已完成，但目标随后发生变化；不会重复覆盖')
             if validate:validate(item)
@@ -216,33 +278,257 @@ class Writer:
                     else:path.unlink(missing_ok=True)
                     raise
             return self._finish_apply(manifest,meta)
+    def _audit_path(self) -> Path:
+        return self.versions / 'audit.jsonl'
+    def _pending_audit_path(self) -> Path:
+        return self.versions / 'audit.pending.jsonl'
+    def _enqueue_pending_audit(self,action:str,payload:dict)->None:
+        pending_path=self._pending_audit_path()
+        existing:dict[tuple[str,str],dict]={}
+        for row in _read_jsonl_records(pending_path):
+            key=_audit_key(row)
+            if key is not None:
+                existing[key]=row
+        record={'action':action,**payload}
+        key=_audit_key(record)
+        if key is not None:
+            existing[key]=record
+        body='\n'.join(json.dumps(r,ensure_ascii=False) for r in existing.values())+'\n'
+        atomic(pending_path,body.encode('utf-8'))
+    def _mark_manifest_audit_recorded(self,version:str,action:str)->None:
+        if not isinstance(version,str) or not VERSION_ID_RE.fullmatch(version):
+            return
+        manifest=self.versions/version/'manifest.json'
+        if not manifest.is_file():
+            return
+        try:
+            meta=json.loads(manifest.read_text('utf-8'))
+        except (OSError,ValueError):
+            return
+        if not isinstance(meta,dict):
+            return
+        changed=False
+        if action=='apply':
+            if meta.get('apply_audit_recorded') is not True:
+                meta['apply_audit_recorded']=True;changed=True
+            if meta.get('state')=='applied' and meta.get('audit_recorded') is not True:
+                meta['audit_recorded']=True;changed=True
+        elif action=='undo':
+            if meta.get('undo_audit_recorded') is not True:
+                meta['undo_audit_recorded']=True;changed=True
+            if (
+                meta.get('state')=='undone'
+                and meta.get('apply_audit_recorded') is not False
+                and meta.get('audit_recorded') is not True
+            ):
+                meta['audit_recorded']=True;changed=True
+        if changed:
+            try:
+                save(manifest,meta)
+            except OSError:
+                pass
+    def _ensure_manifest_audit_locked(self,manifest:Path,meta:dict,action:str,audit_payload:dict,return_obj:dict)->dict:
+        version=meta['version']
+        key=(action,version)
+        recorded_keys={
+            k for row in _read_jsonl_records(self._audit_path())
+            if (k:=_audit_key(row)) is not None
+        }
+        # Preserve strict causal order in audit.jsonl: never record an 'undo' entry before
+        # an unrecorded 'apply' entry of the same version.
+        if action=='undo' and meta.get('apply_audit_recorded') is False:
+            apply_key=('apply',version)
+            if apply_key not in recorded_keys:
+                apply_payload=_audit_payload_for_apply(meta)
+                try:
+                    self._audit('apply',apply_payload)
+                except OSError as exc:
+                    try:
+                        self._enqueue_pending_audit('apply',apply_payload)
+                        self._enqueue_pending_audit('undo',audit_payload)
+                    except Exception as qexc:
+                        raise WriterCommitError(f"已撤销版本 {version}，版本或审计记录保存失败，请核对后再操作") from qexc
+                    return {**return_obj,'audit_pending':True}
+                except Exception as exc:
+                    raise WriterCommitError(f"已撤销版本 {version}，版本或审计记录保存失败，请核对后再操作") from exc
+                recorded_keys.add(apply_key)
+            meta['apply_audit_recorded']=True
+            try:
+                save(manifest,meta)
+            except OSError:
+                pass
+        if key not in recorded_keys:
+            try:
+                self._audit(action,audit_payload)
+            except OSError as exc:
+                try:
+                    self._enqueue_pending_audit(action,audit_payload)
+                except Exception as qexc:
+                    label='撤销' if action=='undo' else '写入'
+                    raise WriterCommitError(f"已{label}版本 {version}，版本或审计记录保存失败，请核对后再操作") from qexc
+                return {**return_obj,'audit_pending':True}
+            except Exception as exc:
+                label='撤销' if action=='undo' else '写入'
+                raise WriterCommitError(f"已{label}版本 {version}，版本或审计记录保存失败，请核对后再操作") from exc
+        if action=='apply':
+            meta['apply_audit_recorded']=True
+            if meta.get('state')=='applied':meta['audit_recorded']=True
+        elif action=='undo':
+            meta['undo_audit_recorded']=True
+            if meta.get('state')=='undone' and meta.get('apply_audit_recorded') is not False:
+                meta['audit_recorded']=True
+        try:
+            save(manifest,meta)
+        except OSError:
+            pass
+        try:
+            self._flush_pending_audits_locked(scan_manifests=False)
+        except OSError:
+            pass
+        return return_obj
+    def _flush_pending_audits_locked(self,*,scan_manifests:bool=False)->int:
+        pending_path=self._pending_audit_path()
+        has_pending_file=pending_path.is_file()
+        if not has_pending_file and not scan_manifests:
+            return 0
+        pending_by_key:dict[tuple[str,str],dict]={}
+        if has_pending_file:
+            for row in _read_jsonl_records(pending_path):
+                key=_audit_key(row)
+                if key is not None:
+                    pending_by_key[key]=row
+        if (scan_manifests or has_pending_file) and self.versions.is_dir():
+            for entry in self.versions.iterdir():
+                if not entry.is_dir() or not VERSION_ID_RE.fullmatch(entry.name):
+                    continue
+                manifest=entry/'manifest.json'
+                if not manifest.is_file():
+                    continue
+                try:
+                    meta=json.loads(manifest.read_text('utf-8'))
+                except (OSError,ValueError):
+                    continue
+                if not isinstance(meta,dict):
+                    continue
+                state=meta.get('state')
+                ver=meta.get('version')
+                if not isinstance(ver,str) or not ver:
+                    continue
+                if state in {'applied','undone'} and (
+                    meta.get('apply_audit_recorded') is False
+                    or (state=='applied' and meta.get('audit_recorded') is False)
+                ):
+                    pending_by_key.setdefault(('apply',ver),{'action':'apply',**_audit_payload_for_apply(meta)})
+                if state=='undone' and (
+                    meta.get('undo_audit_recorded') is False
+                    or meta.get('audit_recorded') is False
+                ):
+                    pending_by_key.setdefault(('undo',ver),{'action':'undo',**_audit_payload_for_undo(meta)})
+        if not pending_by_key:
+            if has_pending_file:
+                try:
+                    pending_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return 0
+        recorded_keys={
+            k for row in _read_jsonl_records(self._audit_path())
+            if (k:=_audit_key(row)) is not None
+        }
+        remaining:dict[tuple[str,str],dict]={}
+        flushed=0
+        first_err:OSError|None=None
+        # Guarantee causal order per version: ('apply', v) always flushes before ('undo', v).
+        items:list[tuple[tuple[str,str],dict]]=[]
+        seen_keys:set[tuple[str,str]]=set()
+        for key,row in pending_by_key.items():
+            if key in seen_keys:
+                continue
+            action_k,ver_k=key
+            if action_k=='undo':
+                apply_key=('apply',ver_k)
+                if apply_key in pending_by_key and apply_key not in seen_keys:
+                    items.append((apply_key,pending_by_key[apply_key]))
+                    seen_keys.add(apply_key)
+            items.append((key,row))
+            seen_keys.add(key)
+        for idx,(key,row) in enumerate(items):
+            action,version=key
+            if key in recorded_keys:
+                self._mark_manifest_audit_recorded(version,action)
+                continue
+            payload={k:v for k,v in row.items() if k!='action'}
+            try:
+                self._audit(action,payload)
+            except OSError as exc:
+                first_err=exc
+                for rem_key,rem_row in items[idx:]:
+                    if rem_key not in recorded_keys:
+                        remaining[rem_key]=rem_row
+                break
+            recorded_keys.add(key)
+            flushed+=1
+            self._mark_manifest_audit_recorded(version,action)
+        if remaining:
+            body='\n'.join(json.dumps(r,ensure_ascii=False) for r in remaining.values())+'\n'
+            try:
+                atomic(pending_path,body.encode('utf-8'))
+            except OSError:
+                pass
+            if first_err is not None:
+                raise first_err
+        elif has_pending_file:
+            try:
+                pending_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return flushed
+    def flush_pending_audits(self,*,scan_manifests:bool=True)->int:
+        if not self.versions.is_dir():
+            return 0
+        if not scan_manifests and not self._pending_audit_path().is_file():
+            return 0
+        with self.lock():
+            return self._flush_pending_audits_locked(scan_manifests=scan_manifests)
     def _finish_apply(self,manifest,meta):
         meta['state']='applied'
+        meta['audit_recorded']=False
+        meta['apply_audit_recorded']=False
         try:
             save(manifest,meta)
-            ctx=meta.get('context') or {}
-            audit_payload={'version':meta['version'],'target':meta['target'],'auto_merged':ctx.get('authorization_kind')=='low_risk_auto_merge'}
-            if meta.get('secondary'):audit_payload['secondary_target']=meta['secondary']['target']
-            self._audit('apply',audit_payload)
-            return meta
         except Exception as exc:
             raise WriterCommitError(f"已写入版本 {meta['version']}，版本或审计记录保存失败，请核对后再操作") from exc
+        audit_payload=_audit_payload_for_apply(meta)
+        return self._ensure_manifest_audit_locked(manifest,meta,'apply',audit_payload,meta)
     def _finish_undo(self,manifest,meta,result):
         meta['state']='undone'
+        meta['audit_recorded']=False
+        meta['undo_audit_recorded']=False
         try:
             save(manifest,meta)
-            self._audit('undo',result)
-            return result
         except Exception as exc:
             raise WriterCommitError(f"已撤销版本 {meta['version']}，版本或审计记录保存失败，请核对后再操作") from exc
+        return self._ensure_manifest_audit_locked(manifest,meta,'undo',result,result)
     def undo(self,version,owner_confirmed=False,validate=None):
         if not owner_confirmed:raise PermissionError('撤销需要 Owner 确认')
         if not VERSION_ID_RE.fullmatch(version):raise ValueError('版本无效')
         with self.lock():
+            try:
+                self._flush_pending_audits_locked(scan_manifests=False)
+            except OSError:
+                pass
             manifest=self.versions/version/'manifest.json';meta=json.loads(manifest.read_text('utf-8'));path=self.target(meta['target'])
             sec_meta=meta.get('secondary')
             sec_path=self.target(sec_meta['target']) if sec_meta else None
-            if meta.get('state')=='undone':return {'undone':True,'version':version,'target':meta['target'],'restored_hash':meta['before_hash'] if meta['existed'] else None}
+            if meta.get('state')=='undone':
+                result=_audit_payload_for_undo(meta)
+                if (
+                    meta.get('audit_recorded') is False
+                    or meta.get('undo_audit_recorded') is False
+                    or meta.get('apply_audit_recorded') is False
+                ):
+                    return self._ensure_manifest_audit_locked(manifest,meta,'undo',result,result)
+                return result
             primary_restored=(not meta['existed'] and not path.exists()) or (meta['existed'] and path.exists() and sha(path.read_bytes())==meta['before_hash'])
             sec_restored=(not sec_meta) or ((not sec_meta['existed'] and not sec_path.exists()) or (sec_meta['existed'] and sec_path.exists() and sha(sec_path.read_bytes())==sec_meta['before_hash']))
             if meta.get('state')=='undo_prepared' and primary_restored and sec_restored:
@@ -269,6 +555,8 @@ class Writer:
                 sec_before=(self.versions/version/sec_meta['target']).read_bytes()
                 if sha(sec_before)!=sec_meta['before_hash']:raise ValueError('演进目标版本备份校验失败')
             if validate:validate(meta)
+            if meta.get('audit_recorded') is False and 'apply_audit_recorded' not in meta:
+                meta['apply_audit_recorded']=False
             meta['state']='undo_prepared';save(manifest,meta)
             if validate:validate(meta)
             if meta.get('existed',True):atomic(path,before)
@@ -343,6 +631,11 @@ class Writer:
         limit=max(1,min(200,int(limit)))
         if not self.versions.is_dir():
             return {'target_path':normalized or '','total':0,'versions':[]}
+        if self._pending_audit_path().is_file():
+            try:
+                self.flush_pending_audits(scan_manifests=False)
+            except OSError:
+                pass
         metas=[]
         for entry in self.versions.iterdir():
             if not entry.is_dir() or not VERSION_ID_RE.fullmatch(entry.name):continue
@@ -368,10 +661,21 @@ class Writer:
     def get_version(self,version:str):
         if not isinstance(version,str) or not VERSION_ID_RE.fullmatch(version):
             raise ValueError('版本无效')
+        if self._pending_audit_path().is_file():
+            try:
+                self.flush_pending_audits(scan_manifests=False)
+            except OSError:
+                pass
         manifest=self.versions/version/'manifest.json'
         if not manifest.is_file():
             raise FileNotFoundError('版本不存在')
         meta=json.loads(manifest.read_text('utf-8'))
+        if meta.get('audit_recorded') is False:
+            try:
+                self.flush_pending_audits(scan_manifests=True)
+                meta=json.loads(manifest.read_text('utf-8'))
+            except (OSError,ValueError):
+                pass
         return self._format_version(meta,{},include_detail=True)
     def _audit(self,action,payload):
         line=json.dumps({'action':action,**payload},ensure_ascii=False).encode('utf-8')

@@ -483,6 +483,104 @@ class MCPAuditTests(unittest.TestCase):
         # Real Cookie header MUST still be redacted while Chinese Cookie explanation stays untouched
         self.assertEqual("Cookie: [REDACTED]", redact_search_text("Cookie: session_id=abc123; csrf=xyz789"))
 
+    def test_redaction_json_quoted_keys_strict_placeholders_and_title_fields(self):
+        import json
+        from knowledge_bridge.redaction import redact_search_result, redact_search_text, redact_secrets
+
+        # 1. JSON / single-quoted KV secrets (including escaped quotes) MUST be redacted & strictly idempotent.
+        kv_cases = [
+            ('{"password": "my_real_password_123"}', "my_real_password_123"),
+            ('{"client_secret": "live_secret_987654", "ok": "hello"}', "live_secret_987654"),
+            ('{"api_key": "part1 \\"quoted\\" secret_xyz"}', "secret_xyz"),
+            ("{'password': 'single_quoted_real_pw', 'token': 'tok_xyz_999'}", "single_quoted_real_pw"),
+            ('{"access_token": "tok_live_abc123"}', "tok_live_abc123"),
+            ("password=<real!pass>", "real!pass"),
+            ("password=<hunter2>", "hunter2"),
+            ("password=<MyRealPass99>", "MyRealPass99"),
+            ("password=<real-pass>", "real-pass"),
+            ("password=$2b$12$abcdefghijk", "$2b$12$abcdefghijk"),
+            ("password=$P@ss", "$P@ss"),
+            ("password=$1234", "$1234"),
+            ("password=${bad!pass}", "bad!pass"),
+            ('{"password": "$MY_KEY"}', "$MY_KEY"),
+            ('OPENAI_API_KEY="part1 \\"quoted\\" env_secret"', "env_secret"),
+            ("export ANTHROPIC_API_KEY='part1 \\'quoted\\' anth_secret'", "anth_secret"),
+        ]
+        for raw, secret in kv_cases:
+            with self.subTest(raw=raw):
+                once = redact_search_text(raw)
+                twice = redact_search_text(once)
+                self.assertEqual(once, twice, f"non-idempotent: {once!r} -> {twice!r}")
+                self.assertNotIn(secret, once)
+                self.assertIn("[REDACTED]", once)
+                self.assertNotIn("[REDACTED]]", once)
+        self.assertIn('"ok": "hello"', redact_search_text('{"client_secret": "live_secret_987654", "ok": "hello"}'))
+        # Canonical redact_secrets also masks JSON-quoted KV secrets without eating closing braces.
+        rs_once = redact_secrets('{"password": "my_real_password_123"}')
+        self.assertNotIn("my_real_password_123", rs_once)
+        self.assertTrue(rs_once.endswith("}"))
+        self.assertEqual(rs_once, redact_secrets(rs_once))
+
+        # 2. Safe placeholders, strict env-var refs, and non-secret identifiers stay untouched.
+        safe_cases = [
+            "Authorization: Bearer <your-token>",
+            "api_key=<API_KEY>",
+            "secret=<YOUR_SECRET_HERE>",
+            '{"password": "<your-password>"}',
+            "OPENAI_API_KEY=$MY_KEY",
+            "OPENAI_API_KEY=${MY_KEY}",
+            "password=$DB_PASSWORD",
+            "password=${DB_PASSWORD}",
+            "max_token = 4096",
+            '{"max_token": 4096}',
+            '{"password": null}',
+            '{"password": ""}',
+        ]
+        for line in safe_cases:
+            with self.subTest(safe=line):
+                self.assertEqual(line, redact_search_text(line))
+
+        # 3. Top-level & item title / document_title / section_title & context.sections[].section_title redacted.
+        payload = {
+            "title": '部署清单 {"password": "top_title_secret"}',
+            "document_title": "token: doc_title_secret_1",
+            "section_title": "secret: top_sec_secret_2",
+            "results": [
+                {
+                    "title": 'item title {"client_secret": "item_title_secret_3"}',
+                    "document_title": "api_key=item_doc_secret_4",
+                    "section_title": "password=<real!sec>",
+                    "content": "普通正文",
+                    "context": {
+                        "sections": [
+                            {
+                                "section_title": '章节 {"password": "nested_sec_title_5"}',
+                                "content": "password=$2b$12$nested_body_6",
+                            }
+                        ]
+                    },
+                    "neighbor_context": [
+                        {
+                            "section_title": "token: neighbor_sec_7",
+                            "content": "secret: neighbor_body_8",
+                        }
+                    ],
+                }
+            ],
+        }
+        redacted_once = redact_search_result(payload)
+        redacted_twice = redact_search_result(redacted_once)
+        self.assertEqual(redacted_once, redacted_twice)
+        serialized = json.dumps(redacted_once, ensure_ascii=False)
+        for leak in (
+            "top_title_secret", "doc_title_secret_1", "top_sec_secret_2",
+            "item_title_secret_3", "item_doc_secret_4", "real!sec",
+            "nested_sec_title_5", "nested_body_6", "neighbor_sec_7", "neighbor_body_8",
+        ):
+            self.assertNotIn(leak, serialized)
+        self.assertNotIn("[REDACTED]]", serialized)
+        self.assertIn("[REDACTED]", redacted_once["results"][0]["context"]["sections"][0]["section_title"])
+
     def test_get_current_state_queries_lancedb_without_all_rows_no_10_row_truncation_and_redacts(self):
         import lancedb
         from knowledge_bridge import core, mcp_server

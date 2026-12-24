@@ -534,7 +534,14 @@ def search(query,scope,context,files,*,limit=10,candidate_budget=80,excerpt_budg
                 skipped['scan_budget']=max(skipped.get('scan_budget',0),dirty_skipped)
                 scan_payload['omitted']=dict(skipped)
                 scan_payload['complete']=False
-            scan_payload['index']={'state':index_meta.get('state','ready'),'covered':int(index_meta.get('covered',0)),'dirty_scanned':dirty_scanned,'dirty_skipped':dirty_skipped}
+            if index_meta.get('truncated'):
+                skipped['fts_scan_cap']=max(skipped.get('fts_scan_cap',0),1)
+                scan_payload['omitted']=dict(skipped)
+                scan_payload['complete']=False
+            idx_info={'state':index_meta.get('state','ready'),'covered':int(index_meta.get('covered',0)),'dirty_scanned':dirty_scanned,'dirty_skipped':dirty_skipped}
+            if index_meta.get('truncated'):
+                idx_info['truncated']=True
+            scan_payload['index']=idx_info
         else:
             total_unindexed=int(index_meta.get('total',len(scan_files)))
             dirty_skipped=max(0,total_unindexed-file_count) if skipped.get('scan_budget') else 0

@@ -14,9 +14,20 @@ _AUTH_HEADER = re.compile(r"(?i)(?:Bearer|JieduClient)\s+[A-Za-z0-9._~+/:=-]+")
 _ENV_SECRET_LINE = re.compile(
     r"(?im)^(\s*(?:KNOWLEDGE_BRIDGE_CLIENT_SECRET|AUTHORIZATION|COOKIE|X-JIEDU-CSRF)\s*[=:]\s*).*$"
 )
+_KV_SECRET_KEYS = (
+    r"api[_ -]?key|access[_ -]?token|refresh[_ -]?token|"
+    r"client[_ -]?secret|auth[_ -]?token|password|passwd|token|secret"
+)
+_KV_SECRET_KEY_EXPR = (
+    rf"(?:\"(?:{_KV_SECRET_KEYS})\"|'(?:{_KV_SECRET_KEYS})'|\b(?:{_KV_SECRET_KEYS})\b)"
+)
 SECRET_PATTERNS = [
     re.compile(r"(?i)(authorization\s*:\s*(?:bearer|basic)\s+)[^\s]+"),
-    re.compile(r"(?i)\b(api[_ -]?key|password|passwd|token|secret)\b\s*[:=]\s*[^\s,;]+"),
+    re.compile(
+        r"(?i)"
+        rf"({_KV_SECRET_KEY_EXPR}\s*(?<![=!<>:])[:=](?!=)\s*)"
+        r"(?:\[REDACTED\]|<sensitive-value-hidden>|\"(?:\\[^\r\n]|[^\"\\\r\n])*\"|'(?:\\[^\r\n]|[^'\\\r\n])*'|[^\s,;)\]}]+)"
+    ),
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
 ]
 _SEARCH_AUTH_HEADER = re.compile(
@@ -29,17 +40,31 @@ _SEARCH_COOKIE_HEADER = re.compile(
     r"(?im)^(\s*COOKIE\s*:\s*)([A-Za-z0-9_.-]+\s*=\s*[^\s;\r\n]+(?:\s*;\s*[A-Za-z0-9_.-]+\s*=\s*[^\s;\r\n]+)*)\s*$"
 )
 _SEARCH_ENV_SECRET_LINE = re.compile(
-    r"(?im)^(\s*(?:export\s+)?(?:KNOWLEDGE_BRIDGE_CLIENT_SECRET|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|AWS_SECRET_ACCESS_KEY|X-JIEDU-CSRF)\s*(?<![=!<>:])[:=](?!=)\s*)(\[REDACTED\]|<sensitive-value-hidden>|\"[^\r\n\"]*\"|'[^\r\n']*'|[^\s\r\n\u3400-\u9fff]+)\s*$"
+    r"(?im)^(\s*(?:export\s+)?(?:KNOWLEDGE_BRIDGE_CLIENT_SECRET|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|AWS_SECRET_ACCESS_KEY|X-JIEDU-CSRF)\s*(?<![=!<>:])[:=](?!=)\s*)(\[REDACTED\]|<sensitive-value-hidden>|\"(?:\\[^\r\n]|[^\"\\\r\n])*\"|'(?:\\[^\r\n]|[^'\\\r\n])*'|[^\s\r\n\u3400-\u9fff]+)\s*$"
 )
 _SEARCH_HIGH_CONFIDENCE_TOKEN = re.compile(
     r"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16})\b"
 )
 _SEARCH_KV_SECRET = re.compile(
     r"(?i)"
-    r"(\b(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|auth[_ -]?token|password|passwd|token|secret)\b"
+    rf"({_KV_SECRET_KEY_EXPR}"
     r"\s*(?<![=!<>:])[:=](?!=)\s*)"
-    r"(\[REDACTED\]|<sensitive-value-hidden>|[A-Za-z_][A-Za-z0-9_.]*\[[^\]\r\n]*\]|\"[^\r\n\"]*\"|'[^\r\n']*'|[^\s,;)\]}，。；！？）】》」』]+)"
+    r"(\[REDACTED\]|<sensitive-value-hidden>|[A-Za-z_][A-Za-z0-9_.]*\[[^\]\r\n]*\]"
+    r"|\$\{[^\s\r\n}]*\}|\"(?:\\[^\r\n]|[^\"\\\r\n])*\"|'(?:\\[^\r\n]|[^'\\\r\n])*'|[^\s,;)\]}，。；！？）】》」』]+)"
 )
+_ANGLE_PLACEHOLDER_RE = re.compile(r"^[A-Za-z]{1,48}(?:[-_][A-Za-z]{1,48})*$")
+_ANGLE_PLACEHOLDER_WORDS = frozenset({
+    "your", "the", "api", "app", "auth", "access", "refresh", "bearer", "basic", "csrf",
+    "client", "server", "user", "owner", "account", "service", "bot", "mcp",
+    "secret", "password", "passwd", "passphrase", "token", "key", "credential",
+    "value", "val", "id", "name", "code",
+    "placeholder", "example", "sample", "dummy", "fake", "test", "demo", "mock",
+    "redacted", "hidden", "masked", "sensitive", "omitted",
+    "here", "none", "null", "empty", "unset", "todo", "tbd", "xxx",
+    "replace", "insert", "enter", "env", "var",
+    "openai", "anthropic", "gemini", "claude", "github", "aws", "jiedu",
+})
+_ENV_VAR_REF_RE = re.compile(r"^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})$")
 _NON_SECRET_CODE_TOKENS = frozenset({
     "str", "int", "float", "bool", "bytes", "dict", "list", "set", "tuple", "frozenset",
     "any", "object", "none", "null", "true", "false", "undefined",
@@ -79,9 +104,17 @@ def _is_non_secret_placeholder(raw_value: str) -> bool:
     if not inner or inner in {"[REDACTED]", REDACTED}:
         return True
     if inner.startswith("<") and inner.endswith(">"):
-        return True
+        body = inner[1:-1]
+        if (
+            body
+            and len(body) <= 48
+            and _ANGLE_PLACEHOLDER_RE.fullmatch(body)
+            and all(tok.casefold() in _ANGLE_PLACEHOLDER_WORDS for tok in re.split(r"[-_]", body))
+        ):
+            return True
+        return False
     if inner.startswith(("${", "$")) and not quoted:
-        return True
+        return bool(_ENV_VAR_REF_RE.fullmatch(inner))
     if not quoted:
         if "[" in value:
             base = value.split("[", 1)[0].strip()
@@ -127,11 +160,32 @@ def redact_search_text(value: object) -> str:
     return text
 
 
+_SEARCH_ITEM_TEXT_FIELDS = (
+    "content", "excerpt", "snippet", "text",
+    "title", "document_title", "section_title",
+)
+_SEARCH_CONTEXT_ENTRY_TEXT_FIELDS = (
+    "content", "section_title", "title", "document_title",
+)
+
+
+def _redact_context_entry(entry: Any) -> Any:
+    if not isinstance(entry, dict):
+        return entry
+    out = None
+    for field in _SEARCH_CONTEXT_ENTRY_TEXT_FIELDS:
+        if isinstance(entry.get(field), str):
+            if out is None:
+                out = dict(entry)
+            out[field] = redact_search_text(entry[field])
+    return out if out is not None else entry
+
+
 def _redact_search_item(item: Any) -> Any:
     if not isinstance(item, dict):
         return item
     out = dict(item)
-    for field in ("content", "excerpt", "snippet", "text"):
+    for field in _SEARCH_ITEM_TEXT_FIELDS:
         if isinstance(out.get(field), str):
             out[field] = redact_search_text(out[field])
     context = out.get("context")
@@ -140,21 +194,11 @@ def _redact_search_item(item: Any) -> Any:
         for key in ("messages", "sections"):
             entries = ctx.get(key)
             if isinstance(entries, list):
-                ctx[key] = [
-                    {**entry, "content": redact_search_text(entry["content"])}
-                    if isinstance(entry, dict) and isinstance(entry.get("content"), str)
-                    else entry
-                    for entry in entries
-                ]
+                ctx[key] = [_redact_context_entry(entry) for entry in entries]
         out["context"] = ctx
     neighbors = out.get("neighbor_context")
     if isinstance(neighbors, list):
-        out["neighbor_context"] = [
-            {**entry, "content": redact_search_text(entry["content"])}
-            if isinstance(entry, dict) and isinstance(entry.get("content"), str)
-            else entry
-            for entry in neighbors
-        ]
+        out["neighbor_context"] = [_redact_context_entry(entry) for entry in neighbors]
     return out
 
 
@@ -169,7 +213,7 @@ def redact_search_result(payload: Any) -> Any:
         out["results"] = [_redact_search_item(item) for item in out["results"]]
     if isinstance(out.get("items"), list):
         out["items"] = [_redact_search_item(item) for item in out["items"]]
-    for field in ("content", "excerpt", "snippet"):
+    for field in _SEARCH_ITEM_TEXT_FIELDS:
         if isinstance(out.get(field), str):
             out[field] = redact_search_text(out[field])
     return out

@@ -226,12 +226,12 @@ class ClaudeDiscoveryAndEfficiencyTests(unittest.TestCase):
         )
         self.assertIsNone(_extract_user_data_dir(r'Claude.exe --type=renderer'))
 
-    def test_hub_version_allows_2x_minor_and_rejects_other_majors(self):
+    def test_hub_version_allows_2x_and_3x_minor_and_rejects_other_majors(self):
         from knowledge_bridge.claude_source_adapter import _HUB_VERSION_RE
 
-        for ok in ("2.2.hub", "2.3.hub", "2.15.hub"):
+        for ok in ("2.2.hub", "2.3.hub", "2.15.hub", "3.0.hub", "3.2.hub", "3.15.hub"):
             self.assertIsNotNone(_HUB_VERSION_RE.fullmatch(ok), ok)
-        for bad in ("1.9.hub", "3.0.hub", "2.x.hub", "2.2.other", "2.٢.hub", ""):
+        for bad in ("1.9.hub", "4.0.hub", "2.x.hub", "3.x.hub", "2.2.other", "2.٢.hub", "3.٢.hub", ""):
             self.assertIsNone(_HUB_VERSION_RE.fullmatch(bad), bad)
 
     def test_running_process_discovery_self_heals_dead_store_and_persists_offline_fallback(self):
@@ -633,3 +633,135 @@ class ClaudeDiscoveryAndEfficiencyTests(unittest.TestCase):
                     recovered = adapter.sync()
                     self.assertFalse(recovered.get("cache_unchanged"))
                     self.assertEqual(1, spy_snap.call_count)
+
+    def test_hub_32_read_and_all_unreadable_hard_error_and_local_source_status_fields(self):
+        import sys
+        import types
+        from knowledge_bridge import claude_source_adapter, local_source_status
+        from knowledge_bridge.source_adapters import classify_collector_issue
+        from knowledge_bridge.workspace import runtime_workspace_override
+
+        sid_ok = "77777777-7777-7777-7777-777777777777"
+        sid_v4 = "88888888-8888-8888-8888-888888888888"
+
+        class _FakeRec:
+            def __init__(self, seq, value, is_live=True):
+                self.ldb_seq_no = seq
+                self.value = value
+                self.is_live = is_live
+
+        class _FakeStore:
+            def __init__(self, records):
+                self._records = records
+
+            def iterate_records(self, **_kwargs):
+                return iter(self._records)
+
+        class _FakeDBObj:
+            def __init__(self, records):
+                self.object_store_names = ["trees"]
+                self._store = _FakeStore(records)
+
+            def __getitem__(self, name):
+                assert name == "trees"
+                return self._store
+
+        class _FakeIndexedDB:
+            def __init__(self, records):
+                self.database_ids = [types.SimpleNamespace(dbid_no=1)]
+                self._db = _FakeDBObj(records)
+
+            def __getitem__(self, dbid):
+                assert dbid == 1
+                return self._db
+
+            def close(self):
+                pass
+
+        rec_32 = _FakeRec(10, {
+            "product": "hub",
+            "v": "3.2.hub",
+            "conversationUuid": sid_ok,
+            "tree": {
+                "kind": "hub_transcript",
+                "conversationUuid": sid_ok,
+                "messages": [
+                    row("u-32", "human", "桌面版 3.2.hub 问题"),
+                    row("a-32", "assistant", "桌面版 3.2.hub 答复"),
+                ],
+            },
+        })
+        rec_40 = _FakeRec(11, {
+            "product": "hub",
+            "v": "4.0.hub",
+            "conversationUuid": sid_v4,
+            "tree": {
+                "kind": "hub_transcript",
+                "conversationUuid": sid_v4,
+                "messages": [row("u-40", "human", "unsupported v4")],
+            },
+        })
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ctx = initialize_workspace(root / "vault")
+            idb = root / "idb" / "https_claude.ai_0.indexeddb.leveldb"
+            blob = root / "idb" / "https_claude.ai_0.indexeddb.blob"
+            idb.mkdir(parents=True, exist_ok=True)
+            blob.mkdir(parents=True, exist_ok=True)
+            (idb / "CURRENT").write_text("MANIFEST-000001\n", encoding="utf-8")
+
+            # 1. 3.2.hub parses cleanly while 4.0.hub is strictly rejected as unreadable.
+            from ccl_chromium_reader import ccl_chromium_indexeddb
+            from knowledge_bridge import doubao_indexeddb_source
+
+            with patch.object(ccl_chromium_indexeddb, "WrappedIndexDB", side_effect=lambda _ldb, _blob: _FakeIndexedDB([rec_32, rec_40])), \
+                 patch.object(doubao_indexeddb_source, "_latest_records", return_value=([rec_32, rec_40], 0, 0, True)):
+                trees, errors, verified = claude_source_adapter._read_current_trees(idb, blob)
+            self.assertEqual([sid_ok], sorted(trees.keys()))
+            self.assertEqual(1, errors)
+            self.assertTrue(verified)
+
+            # 2. Partial readable (trees non-empty, errors > 0) keeps soft notice;
+            #    All unreadable (trees empty, errors > 0) emits hard error even under policy="selected".
+            state_box = {"trees": {sid_ok: trees[sid_ok]}, "errors": 1, "verified": True}
+            adapter = ClaudeSourceAdapter(
+                ctx, leveldb=idb, blob=blob,
+                reader=lambda: (state_box["trees"], state_box["errors"], state_box["verified"]),
+            )
+            adapter.configure("selected", [sid_ok], owner_confirmed=True)
+
+            partial_res = adapter.sync()
+            self.assertEqual(2, partial_res["saved_this_sync"])
+            self.assertEqual("Claude 当前缓存有不可读记录；仅已确认可读会话被采集", partial_res["last_error"])
+            self.assertEqual("soft", classify_collector_issue({"last_error": partial_res["last_error"]}))
+
+            with runtime_workspace_override(ctx), \
+                 patch.object(claude_source_adapter, "ClaudeSourceAdapter", return_value=adapter):
+                ls_partial = next(s for s in local_source_status.status()["sources"] if s["id"] == "claude")
+            self.assertEqual([sid_ok], ls_partial["current_session_ids"])
+            self.assertEqual(1, ls_partial["current_decode_errors"])
+            self.assertEqual(1, ls_partial["history"]["current_decode_errors"])
+            self.assertEqual("partial", ls_partial["history"]["status"])
+            self.assertEqual("soft", ls_partial["issue_severity"])
+
+            # Now all live trees become unreadable (e.g. 4.0.hub upgrade: 0 readable, 10 decode errors).
+            state_box["trees"] = {}
+            state_box["errors"] = 10
+            all_bad_res = adapter.sync()
+            self.assertEqual(0, all_bad_res["saved_this_sync"])
+            self.assertEqual(
+                "Claude 本机缓存全部不可读（可能版本格式已升级），暂未采集新对话",
+                all_bad_res["last_error"],
+            )
+            self.assertEqual("hard", classify_collector_issue({"last_error": all_bad_res["last_error"]}))
+
+            with runtime_workspace_override(ctx), \
+                 patch.object(claude_source_adapter, "ClaudeSourceAdapter", return_value=adapter):
+                ls_hard = next(s for s in local_source_status.status()["sources"] if s["id"] == "claude")
+            self.assertEqual([], ls_hard["current_session_ids"])
+            self.assertEqual(10, ls_hard["current_decode_errors"])
+            self.assertEqual(10, ls_hard["history"]["current_decode_errors"])
+            self.assertEqual("error", ls_hard["history"]["status"])
+            self.assertEqual("hard", ls_hard["issue_severity"])
+            self.assertEqual("attention", ls_hard["unified_status"])

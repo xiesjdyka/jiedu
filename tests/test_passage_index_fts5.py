@@ -750,6 +750,124 @@ class PassageIndexFTS5Tests(unittest.TestCase):
             hit_off = search_scope("玉衡", scope="formal", context=ctx_off, limit=3)
             self.assertEqual(["03_知识/new_doc.md"], [r["source_path"] for r in hit_off["results"]])
 
+    def test_folder_project_pushdown_scan_cap_truncation_and_dirty_file_priority(self):
+        # 1. High-frequency term saturating MAX_FTS_PASSAGE_SCAN in unrelated directories must NEVER
+        #    starve folder / project / formal_core filtered recall.
+        noise_dir = self.context.knowledge / "noise_flood"
+        noise_dir.mkdir(parents=True, exist_ok=True)
+        for i in range(40):
+            paras = "\n\n".join(f"第 {j} 段：通用架构高频干扰内容编号 {i}-{j}。" for j in range(6))
+            (noise_dir / f"a_noise_{i:03d}.md").write_text(f"# 干扰 {i}\n\n{paras}\n", encoding="utf-8")
+
+        target_dir = self.context.knowledge / "target_sub"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / "zzz_hit.md").write_text("# 目标目录\n\n通用架构目标子目录核心记录。\n", encoding="utf-8")
+
+        proj_dir = self.context.projects / "星桥"
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        (proj_dir / "plan.md").write_text("# 星桥计划\n\n通用架构星桥项目落地规范。\n", encoding="utf-8")
+
+        (self.context.system / "core_rule.md").write_text("# 核心规则\n\n通用架构系统级红线。\n", encoding="utf-8")
+
+        passage_index.reconcile_scope(self.context, "formal")
+        with patch.object(passage_index, "MAX_FTS_PASSAGE_SCAN", 30):
+            res_folder = search_scope("通用架构", scope="formal", context=self.context, folder="03_知识/target_sub", limit=5)
+            self.assertEqual(["03_知识/target_sub/zzz_hit.md"], [r["source_path"] for r in res_folder["results"]])
+            self.assertEqual("ready", res_folder["scan"]["index"]["state"])
+            self.assertTrue(res_folder["scan"]["complete"])
+
+            res_proj = search_scope("通用架构", scope="formal", context=self.context, project="星桥", limit=5)
+            self.assertEqual(["02_项目/星桥/plan.md"], [r["source_path"] for r in res_proj["results"]])
+            self.assertEqual("ready", res_proj["scan"]["index"]["state"])
+
+            res_core = search_scope("通用架构", scope="formal", context=self.context, source_type="formal_core", limit=5)
+            self.assertEqual(["00_系统/core_rule.md"], [r["source_path"] for r in res_core["results"]])
+            self.assertEqual("ready", res_core["scan"]["index"]["state"])
+
+        # 2. Genuine MAX_FTS_PASSAGE_SCAN truncation inside a filtered folder MUST NOT silently return
+        #    0 hits or falsely report complete=True; it degrades to scoped disk scan and recalls tail file.
+        capped_dir = self.context.knowledge / "capped_dir"
+        capped_dir.mkdir(parents=True, exist_ok=True)
+        giant_paras = "\n\n".join(f"重复段 {k}：云台截断专有词 云台截断专有词。" for k in range(25))
+        (capped_dir / "aaa_giant.md").write_text(f"# 巨文\n\n{giant_paras}\n", encoding="utf-8")
+        (capped_dir / "zzz_tail.md").write_text(
+            "# 尾文\n\n" + ("普通无关背景填充内容。\n\n" * 10) + "末尾包含一次云台截断专有词。\n",
+            encoding="utf-8",
+        )
+        passage_index.reconcile_scope(self.context, "formal")
+        with patch.object(passage_index, "MAX_FTS_PASSAGE_SCAN", 10):
+            rec = passage_index.recall_candidates(
+                self.context,
+                "formal",
+                "云台截断专有词",
+                [capped_dir / "aaa_giant.md", capped_dir / "zzz_tail.md"],
+                folder="03_知识/capped_dir",
+            )
+            self.assertFalse(rec["used"])
+            self.assertEqual("truncated", rec["state"])
+            self.assertEqual("fts_scan_cap_truncated", rec["fallback_reason"])
+            res_cap = search_scope("云台截断专有词", scope="formal", context=self.context, folder="03_知识/capped_dir", limit=5)
+            self.assertEqual(
+                {"03_知识/capped_dir/aaa_giant.md", "03_知识/capped_dir/zzz_tail.md"},
+                {r["source_path"] for r in res_cap["results"]},
+            )
+            self.assertEqual("fts_scan_cap_truncated", res_cap["scan"]["index"]["fallback_reason"])
+
+        # 3. Newly written dirty_files MUST be prioritized ahead of fts_files under MAX_FILES & MAX_SCAN_BYTES.
+        prio_dir = self.context.knowledge / "dirty_prio"
+        prio_dir.mkdir(parents=True, exist_ok=True)
+        for i in range(15):
+            (prio_dir / f"a_indexed_{i:02d}.md").write_text(
+                f"# 已索引 {i}\n\n" + ("星海优先暗号。\n" * 40),
+                encoding="utf-8",
+            )
+        passage_index.reconcile_scope(self.context, "formal")
+        dirty_doc = prio_dir / "zzz_brand_new_dirty.md"
+        dirty_doc.write_text("# 新写脏文件\n\n星海优先暗号 与 专属新词北斗九星。\n", encoding="utf-8")
+
+        with patch.object(passage_search, "MAX_FILES", 3):
+            res_dirty = search_scope("星海优先暗号", scope="formal", context=self.context, folder="03_知识/dirty_prio", limit=5)
+        self.assertEqual(1, res_dirty["scan"]["index"]["dirty_scanned"])
+        self.assertEqual(0, res_dirty["scan"]["index"]["dirty_skipped"])
+        self.assertIn("03_知识/dirty_prio/zzz_brand_new_dirty.md", [r["source_path"] for r in res_dirty["results"]])
+
+        with patch.object(passage_search, "MAX_SCAN_BYTES", 2048):
+            res_bytes = search_scope("星海优先暗号", scope="formal", context=self.context, folder="03_知识/dirty_prio", limit=5)
+        self.assertEqual(1, res_bytes["scan"]["index"]["dirty_scanned"])
+        self.assertEqual(0, res_bytes["scan"]["index"]["dirty_skipped"])
+        self.assertIn("03_知识/dirty_prio/zzz_brand_new_dirty.md", [r["source_path"] for r in res_bytes["results"]])
+
+    def test_unfiltered_scan_cap_over_128_files_reports_truncated_never_complete(self):
+        # P1 audit regression: unfiltered query hitting MAX_FTS_PASSAGE_SCAN across >128 distinct files
+        # MUST still report truncated=True and scan.complete=False even after early break at target_keep.
+        wide_ctx = initialize_workspace(self.root / "vault_wide_cap")
+        wide_dir = wide_ctx.knowledge / "wide"
+        wide_dir.mkdir(parents=True, exist_ok=True)
+        for i in range(160):
+            (wide_dir / f"doc_{i:03d}.md").write_text(
+                f"# 宽表文档 {i}\n\n全局宽表撞限词 第 {i} 号记录。\n",
+                encoding="utf-8",
+            )
+        rep = passage_index.reconcile_scope(wide_ctx, "formal")
+        self.assertEqual("ready", rep["status"])
+        self.assertEqual(160, rep["indexed"])
+
+        # Cap=140 (< 160 total matches, > 128 first-batch size): early break MUST NOT hide truncation.
+        with patch.object(passage_index, "MAX_FTS_PASSAGE_SCAN", 140):
+            res_trunc = search_scope("全局宽表撞限词", scope="formal", context=wide_ctx, limit=5)
+        self.assertEqual(5, len(res_trunc["results"]))
+        self.assertFalse(res_trunc["scan"]["complete"])
+        self.assertTrue(res_trunc["scan"]["index"].get("truncated"))
+        self.assertGreaterEqual(res_trunc["scan"]["omitted"].get("fts_scan_cap", 0), 1)
+
+        # Cap=160 (exact match count, no row dropped): MUST report complete=True without false truncation.
+        with patch.object(passage_index, "MAX_FTS_PASSAGE_SCAN", 160):
+            res_exact = search_scope("全局宽表撞限词", scope="formal", context=wide_ctx, limit=5)
+        self.assertEqual(5, len(res_exact["results"]))
+        self.assertTrue(res_exact["scan"]["complete"])
+        self.assertNotIn("truncated", res_exact["scan"]["index"])
+        self.assertNotIn("fts_scan_cap", res_exact["scan"]["omitted"])
+
 
 if __name__ == "__main__":
     unittest.main()

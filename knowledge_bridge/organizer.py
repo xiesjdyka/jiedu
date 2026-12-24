@@ -3,7 +3,7 @@
 Progress proves which versioned bytes were delivered, never that an LLM understood
 them. Protected inputs are deliberately unsupported by this public write chain.
 """
-import hashlib,json,re,uuid
+import hashlib,json,posixpath,re,uuid
 from pathlib import Path
 from filelock import FileLock
 from .client_access import resolve_document_target
@@ -61,7 +61,8 @@ def _session_metadata_paths(context,rel_path:str)->tuple[bool,Path|None]:
         return False,None
     if path.name.casefold()=='messages.jsonl':
         return True,path
-    if path.name.casefold()!='conversation.md':
+    is_std_chunk=path.parent.name=='02_标准化对话' and path.suffix.casefold()=='.md'
+    if path.name.casefold()!='conversation.md' and not is_std_chunk:
         return False,None
     meta_dir=None
     if path.parent.name in {'01_对话','02_标准化对话'}:
@@ -191,6 +192,10 @@ def _compute_closed_fence_lines(
             # text can never be absorbed into the preceding USER segment.
             open_idx=None;open_char=None;open_len=0;open_in_role=None
             current_role=heading_role
+    if open_idx is not None:
+        # CommonMark: an unclosed code fence extends to the end of the document,
+        # shielding any spoofed ## USER headings inside an unclosed ASSISTANT block.
+        closed.update(range(open_idx,len(lines)))
     return closed
 
 
@@ -294,10 +299,27 @@ def _inspect_source_evidence(context,rel_path:str,raw_doc:bytes,start:int,end:in
     return 'chat_archive',containing['role']
 
 
+def _chat_session_key(ev:dict,*,index:int|None=None)->str:
+    raw=str(ev.get('source_path') or '').replace('\\','/').strip()
+    if raw:
+        norm=posixpath.normpath(raw).lstrip('/')
+        if norm not in {'','.'}:
+            parts=[p for p in norm.split('/') if p]
+            if len(parts)>=3 and parts[-2] in {'01_对话','02_标准化对话','03_元数据'}:
+                return 'session:'+'/'.join(parts[:-2]).casefold()
+            if len(parts)>=2 and parts[-1].casefold() in {'conversation.md','messages.jsonl'}:
+                return 'session:'+'/'.join(parts[:-1]).casefold()
+            return 'path:'+'/'.join(parts).casefold()
+    sid=str(ev.get('archive_session_id') or ev.get('session_id') or '').strip()
+    if sid:
+        return 'sid:'+sid.casefold()
+    return f'anonymous:{index}' if index is not None else 'anonymous'
+
+
 def assess_user_evidence_anchor(target_path:str,evidence:list[dict]|None,*,section:str|None=None,doc_role:str|None=None)->dict:
     rows=[ev for ev in (evidence or []) if isinstance(ev,dict)]
-    has_chat_source=any(ev.get('source_kind')=='chat_archive' for ev in rows)
-    has_user_evidence=any(ev.get('source_kind')=='chat_archive' and ev.get('message_role')=='user' for ev in rows)
+    chat_rows=[ev for ev in rows if ev.get('source_kind')=='chat_archive']
+    has_chat_source=bool(chat_rows)
     if not has_chat_source:
         return {
             'has_chat_source':False,
@@ -308,6 +330,12 @@ def assess_user_evidence_anchor(target_path:str,evidence:list[dict]|None,*,secti
             'passed':True,
             'warning':None,
         }
+    session_has_user:dict[str,bool]={}
+    for idx,ev in enumerate(chat_rows):
+        skey=_chat_session_key(ev,index=idx)
+        session_has_user[skey]=session_has_user.get(skey,False) or (ev.get('message_role')=='user')
+    unanchored_sessions=[skey for skey,ok in session_has_user.items() if not ok]
+    all_sessions_anchored=bool(session_has_user) and not unanchored_sessions
     norm_target=str(target_path or '').replace('\\','/').lstrip('/')
     if norm_target.startswith('03_知识/'):
         haystacks=(
@@ -318,22 +346,24 @@ def assess_user_evidence_anchor(target_path:str,evidence:list[dict]|None,*,secti
         if not any(kw in hay for kw in _NORMATIVE_TARGET_KEYWORDS for hay in haystacks):
             return {
                 'has_chat_source':True,
-                'has_user_evidence':has_user_evidence,
+                'has_user_evidence':all_sessions_anchored,
                 'requires_user_anchor':False,
                 'exempt':True,
                 'exempt_reason':'objective_knowledge_card',
                 'passed':True,
                 'warning':None,
+                'unanchored_chat_sessions':unanchored_sessions,
             }
-    passed=has_user_evidence
+    passed=all_sessions_anchored
     return {
         'has_chat_source':True,
-        'has_user_evidence':has_user_evidence,
+        'has_user_evidence':all_sessions_anchored,
         'requires_user_anchor':True,
         'exempt':False,
         'exempt_reason':None,
         'passed':passed,
         'warning':None if passed else 'missing_user_evidence_anchor',
+        'unanchored_chat_sessions':unanchored_sessions,
     }
 
 def evidence_contract(snapshot=False):

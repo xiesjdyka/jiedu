@@ -53,7 +53,14 @@ def _cached_fingerprint(path:Path):
     return (size,digest)
 
 def _formal_version_counts(context)->dict[str,int]:
-    audit_path=context.versions/'formal-memory'/'audit.jsonl'
+    versions_dir=context.versions/'formal-memory'
+    if (versions_dir/'audit.pending.jsonl').is_file():
+        try:
+            from .writer_core import Writer
+            Writer(context.root,versions_dir).flush_pending_audits(scan_manifests=False)
+        except OSError:
+            pass
+    audit_path=versions_dir/'audit.jsonl'
     sig=_stat_sig(audit_path)
     key=str(audit_path.resolve())
     with _WIKI_CACHE_LOCK:
@@ -89,13 +96,17 @@ def _formal_version_counts(context)->dict[str,int]:
     return counts
 
 def _recent_auto_merges_count(context)->int:
-    audit_path=context.versions/'formal-memory'/'audit.jsonl'
+    versions_dir=context.versions/'formal-memory'
+    if (versions_dir/'audit.pending.jsonl').is_file():
+        _formal_version_counts(context)
+    audit_path=versions_dir/'audit.jsonl'
     sig=_stat_sig(audit_path)
     key=str(audit_path.resolve())
     with _WIKI_CACHE_LOCK:
         hit=_AUTO_MERGE_COUNT_CACHE.get(key)
         if hit and hit[0]==sig:return hit[1]
     _formal_version_counts(context)
+    sig=_stat_sig(audit_path)
     with _WIKI_CACHE_LOCK:
         hit=_AUTO_MERGE_COUNT_CACHE.get(key)
         return hit[1] if hit and hit[0]==sig else 0

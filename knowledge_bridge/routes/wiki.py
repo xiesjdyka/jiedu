@@ -299,6 +299,8 @@ def api_external_organizer(action:str,request:Request,payload:dict):
                                     writer_version=meta['version'],
                                     formal_write_performed=True,
                                 )
+                                if meta.get('audit_pending'):
+                                    submit_result['audit_pending']=True
                 return submit_result
             if action=='start':
                 allow(payload['scope'],'search',{'folder':payload['folder']});allow(payload['scope'],'read',{'folder':payload['folder']})
