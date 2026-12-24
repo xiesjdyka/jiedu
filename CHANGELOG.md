@@ -1,14 +1,20 @@
 # 界渡全历史真实演进编年史（CHANGELOG）
 
-> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.3.0`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
+> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.3.1`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
 >
 > 第二部分记录的是 `v1.1.0` 首次剥离私人资料开源之前的本地原型孵化期（`2026-07` – `2026-10`），如实标注来源于早期本地构建与开发提交留档，不冒充公开仓库早期提交。
 
 ---
 
-## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.3.0`）
+## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.3.1`）
 
-### 里程碑九：1.3.0 全量换壳架构升级（管家多协议、无重启热切工作区、SQLite FTS5 全范围检索与附件冷仓体系）（2026-12-20）
+### 里程碑九：1.3.0 全量换壳架构升级与 1.3.1 稳定性加固（2026-12-20 – 2026-12-24）
+
+#### `v1.3.1` · `2026-12-24`（程序热更新，保留 `1.3.0` Tauri 原生桌面外壳）
+- **GitHub 核验**：[Release `1.3.1`](https://github.com/xiesjdyka/jiedu/releases/tag/1.3.1) · WO-131-A [`50fc549`](https://github.com/xiesjdyka/jiedu/commit/50fc549) · WO-131-B [`fb7df97`](https://github.com/xiesjdyka/jiedu/commit/fb7df97) · 前端收口 [`230a6bd`](https://github.com/xiesjdyka/jiedu/commit/230a6bd)
+- **采集兼容性与空壳无损治理**：兼容 Claude 桌面端 `3.2.hub` 缓存格式并在全不可读时输出明确升级告警（`/api/local-sources/status` 顶层透出 `current_session_ids` / `current_decode_errors`）；Antigravity 采集器阻断无用户发言纯助手空壳入档并持久化 `subagent_excluded`，对存量 `user_count == 0` 空壳实施 100% 无损可见性隐藏，`butler_tools.py` 归档与附件读取同步过排除表并透传工作区上下文。
+- **检索、脱敏、写入自愈与非 NTFS 兜底**：FTS5 补齐分目录/项目下推过滤、CTE 精确总扫描数（消除无过滤 >128 文件漏检截断）并将 `dirty_files` 提权至 `fts_files` 之前；MCP 检索脱敏扩展至 JSON/单引号/转义引号键值对及标题字段并收紧占位符边界；`Writer.apply`/`undo` 新增延迟审计队列 `audit.pending.jsonl` 与因果保序自愈；`organizer.py` 加固 CommonMark 未闭合围栏闭合与逐会话用户原话锚点核验；补齐 `superseded_by` 大小写无关解析、非 NTFS 硬链接回退清理与 `raw_chat_importer` 写前层级安全回退。
+- **收件箱归位指令、通用 MCP 轻引导与前端收口**：`/api/wiki/guide` 新增工作区强绑定 `inbox_organize_prompt`（配套前端「收件箱独立资料归位」折叠指令卡）；MCP 握手内置面向全体用户的通用 `instructions` 与单连接一次性 `bootstrap_hint`；前端修复管家切库/删会话误清状态、清理无头 `showFirstRunGuide()` 死代码、补充加密态附件明文提示并对齐 `?v=b4-r10` 缓存戳；CI `source-install` 升级为 Python `3.12` + `3.13` 双版本并行矩阵。
 
 #### `v1.3.0` · `2026-12-20 18:31`（完整安装器全量换壳，刷新 Tauri 1.3.0 原生桌面外壳）
 - **GitHub 核验**：[Release `1.3.0`](https://github.com/xiesjdyka/jiedu/releases/tag/1.3.0) · Tag [`9c8d7c2`](https://github.com/xiesjdyka/jiedu/commit/9c8d7c2) · Release [`8ae75f0`](https://github.com/xiesjdyka/jiedu/commit/8ae75f0) · 前端 Wave 1+2 [`ddd5424`](https://github.com/xiesjdyka/jiedu/commit/ddd5424) · 桌面壳改造 [`002cea8`](https://github.com/xiesjdyka/jiedu/commit/002cea8) · 无重启热切工作区 [`a97186a`](https://github.com/xiesjdyka/jiedu/commit/a97186a) / [`8542e0f`](https://github.com/xiesjdyka/jiedu/commit/8542e0f) · FTS5 检索与后台止血 [`3521793`](https://github.com/xiesjdyka/jiedu/commit/3521793) / [`7712f31`](https://github.com/xiesjdyka/jiedu/commit/7712f31) · 管家多协议与文档附件 [`958896e`](https://github.com/xiesjdyka/jiedu/commit/958896e) / [`fa4f1fd`](https://github.com/xiesjdyka/jiedu/commit/fa4f1fd) · 附件冷仓与采集器根治 [`c3ecfc6`](https://github.com/xiesjdyka/jiedu/commit/c3ecfc6) / [`93b06ba`](https://github.com/xiesjdyka/jiedu/commit/93b06ba) / [`3f62cec`](https://github.com/xiesjdyka/jiedu/commit/3f62cec) / [`f6a12cc`](https://github.com/xiesjdyka/jiedu/commit/f6a12cc) / [`f4665c3`](https://github.com/xiesjdyka/jiedu/commit/f4665c3)

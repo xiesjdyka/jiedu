@@ -1,3 +1,7 @@
+# 1.3.1 发布状态
+
+完成 1.3.1 稳定性与边界加固（程序热更新，保留 `1.3.0` Tauri 无边框原生桌面外壳）：兼容 Claude 桌面端 `3.2.hub` 缓存并在全不可读时输出明确升级告警；Antigravity 阻断纯助手空壳入档并实现存量 `user_count==0` 空壳持久化无损隐藏；补齐 FTS5 分目录/项目下推过滤、CTE 精确扫描计数与 `dirty_files` 提权；扩展 MCP 检索 JSON/转义引号/标题脱敏并上线通用 MCP 握手 `instructions` 与一次性 `bootstrap_hint`；`Writer.apply`/`undo` 新增 `audit.pending.jsonl` 延迟审计队列与因果保序自愈；新增工作区强绑定 `inbox_organize_prompt`（`99_收件箱/` 归位整理）及前端收口修复，CI `source-install` 升级为 Python `3.12` + `3.13` 双版本并行矩阵。详见 [GitHub Release `1.3.1`](https://github.com/xiesjdyka/jiedu/releases/tag/1.3.1) 与 [全历史演进编年史](../CHANGELOG.md)。
+
 # 1.3.0 发布状态
 
 完成全量换壳架构升级（完整安装器交付，刷新 Tauri 2 `1.3.0` 无边框原生桌面外壳）：上线智能管家四协议适配/7 项官方 API 预设/思考强度分档/47 种本地文档拖拽解析与产品说明单一来源 v2；落地已有工作区 7 阶段无重启热切换与跨工作区零串台隔离（269 项路由）；新增 SQLite FTS5 2-gram 四作用域全范围倒排索引、短空壳降权、纯日期闭区间校验与外部 MCP 敏感凭据脱敏/切库拦截；升级附件四道安全护栏、CAS 硬链接去重池、50 MiB 大文件冷仓队列、Antigravity `@[文件]` 归档与 Claude 官方导出原位补洞；落地 7 采集器指数退避唤醒、保护存储计数缓存及 Tauri 1.3.0 取消托盘强最大化/原生 Rust 版本校验/WebView2 网页拖拽恢复，CI 扩至 75 个 Python 测试模块 + 1 个 JS 测试 + `product_help --check` + 8 个 Rust 单测。详见 [GitHub Release `1.3.0`](https://github.com/xiesjdyka/jiedu/releases/tag/1.3.0) 与 [全历史演进编年史](../CHANGELOG.md)。

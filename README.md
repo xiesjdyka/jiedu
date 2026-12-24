@@ -4,7 +4,7 @@
 
 > 铁打的个人知识工作台，流水的大模型大脑。不管你换窗口、换模型还是换客户端，你的长期背景、项目状态与原始证据永远留在自己电脑里，随时交给下一个 AI 无缝接续。
 
-当前版本：**`v1.3.0`**　|　平台：**Windows x64（Tauri 1.3.0 无边框一体化桌面端）**　|　协议：**MIT**　|　底层：**本地纯 Markdown + SQLite FTS5 2-gram + 离线向量检索 & OCR**
+当前版本：**`v1.3.1`**　|　平台：**Windows x64（Tauri 1.3.0 无边框一体化桌面端）**　|　协议：**MIT**　|　底层：**本地纯 Markdown + SQLite FTS5 2-gram + 离线向量检索 & OCR**
 
 [下载与安装](#下载与安装) · [三层网状记忆](#核心机制三层网状记忆如何协同) · [支持哪些 AI](#支持哪些-ai-客户端) · [系统架构](docs/architecture.md) · [设计哲学](docs/design-philosophy.md) · [全历史演进编年史](CHANGELOG.md)
 
@@ -123,10 +123,10 @@ flowchart LR
 
 ## 下载与安装
 
-当前最新版本为 **`v1.3.0`**（**完整安装器全量换壳正式版**，同步刷新 `1.3.0` Tauri 无边框原生桌面外壳）。**新用户**直接下载并安装 `v1.3.0` 完整安装器即可一步到位；已安装旧版用户可在设置中点击「检查更新」，应用将校验 Ed25519 签名并自动交接完整安装器完成无损换壳升级：
+当前最新版本为 **`v1.3.1`**（**程序轻量热更新**，沿用 `1.3.0` Tauri 无边框原生桌面外壳）。**新用户**可先下载安装 `v1.3.0` 完整安装器并在设置内一键在线升级至 `v1.3.1`；已安装 `1.3.0` 用户直接在设置中点击「检查更新」，应用将校验 Ed25519 签名并无损完成热更新：
 
 - **最新版完整安装器直达**：[下载 `v1.3.0` 完整安装器 (`Jiedu-1.3.0-windows-x64-setup.exe`)](https://github.com/xiesjdyka/jiedu/releases/tag/1.3.0)
-- **完整更新记录与架构变更**：[v1.3.0 发布页](https://github.com/xiesjdyka/jiedu/releases/tag/1.3.0)　|　[全历史演进编年史](CHANGELOG.md)　|　[发布状态](docs/release-status.md)
+- **最新热更与完整更新记录**：[v1.3.1 发布页](https://github.com/xiesjdyka/jiedu/releases/tag/1.3.1)　|　[全历史演进编年史](CHANGELOG.md)　|　[发布状态](docs/release-status.md)
 
 > **注意**：普通用户请下载发布页里的 **`Jiedu-*-windows-x64-setup.exe`**。仓库顶部绿色按钮里的 `Download ZIP` 是源代码，不是可直接安装运行的成品软件。
 
@@ -167,7 +167,7 @@ flowchart LR
 
 - **[系统架构文档](docs/architecture.md)**：深入了解五层架构、Markdown 轻量本体编译器、活体 Wiki 写入链、反断章取义切块与安全门禁实现。
 - **[界渡设计哲学](docs/design-philosophy.md)**：为什么外置工作台与模型权重互补、为什么绝不靠摘要筛选丢弃原话、以及我们踩坑沉淀下来的 5 条核心设计原则。
-- **[全历史真实演进编年史](CHANGELOG.md)**：真实记录从 2026 年 7 月手工萌芽、8 月 9 日第一行代码雏形，到 `v1.3.0` 全部 41 个正式版本演进的精确时间、GitHub 提交公证链接与改动细节。
+- **[全历史真实演进编年史](CHANGELOG.md)**：真实记录从 2026 年 7 月手工萌芽、8 月 9 日第一行代码雏形，到 `v1.3.1` 全部 42 个正式版本演进的精确时间、GitHub 提交公证链接与改动细节。
 - **[API 与 MCP 接口参考](docs/api.md)**　|　**[权限模型](docs/permission.md)**　|　**[AI 阅读器与代码评审索引（`llms.txt`）](llms.txt)**　|　**[参与贡献](CONTRIBUTING.md)**
 
 ---

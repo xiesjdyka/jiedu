@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "authored_at": "2026-12-20",
+  "authored_at": "2026-12-24",
   "purpose": "1.3.0 产品能力单一来源说明（v2）；包含实现目录与历史验收边界，不含实时状态或用户私人资料。证据文件变化时保留正文并附带复核提醒，实时状态请以本机工具核对。",
   "groups": [
     {
@@ -119,7 +119,7 @@
         },
         {
           "path": "knowledge_bridge/knowledge_objects.py",
-          "sha256": "0629b32e0cc4d69bc87243e001c478bfdc5a0cd2b1a6135ea72c86e7b0456919",
+          "sha256": "a75d6f780dcc12f66154b4b4fc6c408781e61bbd2000733e0f658ea8d14a5a6b",
           "basis": "implementation_inspected"
         },
         {
@@ -146,7 +146,7 @@
           "label": "查看首页"
         }
       },
-      "reviewed_at": "2026-12-20"
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "objects",
@@ -170,7 +170,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/knowledge_objects.py",
-          "sha256": "0629b32e0cc4d69bc87243e001c478bfdc5a0cd2b1a6135ea72c86e7b0456919",
+          "sha256": "a75d6f780dcc12f66154b4b4fc6c408781e61bbd2000733e0f658ea8d14a5a6b",
           "basis": "implementation_inspected"
         },
         {
@@ -201,7 +201,8 @@
           "page": "files",
           "label": "打开知识资料"
         }
-      }
+      },
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "conversion",
@@ -234,14 +235,14 @@
         },
         {
           "path": "knowledge_bridge/knowledge_objects.py",
-          "sha256": "0629b32e0cc4d69bc87243e001c478bfdc5a0cd2b1a6135ea72c86e7b0456919",
+          "sha256": "a75d6f780dcc12f66154b4b4fc6c408781e61bbd2000733e0f658ea8d14a5a6b",
           "basis": "implementation_inspected"
         }
       ],
       "verification_records": [
         {
           "path": "tests/test_import_retrieval_archive.py",
-          "sha256": "7b610182678718b7709b443d626618cd8c3feca6e20ab3f12847d2f3a3fd8d82",
+          "sha256": "1c5ea92e30d0a25a750af60f9a0170445127e19ebcb61b4361758f8b709d7c82",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ],
@@ -255,7 +256,8 @@
           "page": "files",
           "label": "前往知识 · 导入资料"
         }
-      }
+      },
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "ocr",
@@ -317,7 +319,7 @@
       "status": "implemented",
       "summary": "正式知识、原始证据、收件箱与本机普通资料四范围分开定位，带实体别名展开、替代页置顶、版本与连续分页。",
       "usage": "选择范围（formal/evidence/inbox/workspace）搜索，打开命中资料，再连续读取原文和前后文。",
-      "details": "混合检索结合 SQLite FTS5 2-gram 全范围索引、关键词与语义向量；显式关键词不启动嵌入，极短对话空壳自动降权，支持纯日期闭区间过滤校验。正式范围检索前置接入轻量 Ontology 实体别名与多路径展开；命中带 superseded_by 的旧页时自动将最新替代页置顶并保留旧历史；HTTP 与 MCP 检索参数统一安全夹紧。命中有来源路径、版本、片段位置；文档/会话分页可续接并检测变化。",
+      "details": "混合检索结合 SQLite FTS5 2-gram 全范围索引、关键词与语义向量；显式关键词不启动嵌入，极短对话空壳自动降权，支持纯日期闭区间过滤校验、分目录/项目下推过滤、CTE 精确总扫描数与脏文件优先检索。正式范围检索前置接入轻量 Ontology 实体别名与多路径展开；命中带 superseded_by 的旧页时按大小写无关查找自动将最新替代页置顶并去重，同时保留旧历史；HTTP 与 MCP 检索参数统一安全夹紧。命中有来源路径、版本、片段位置；文档/会话分页可续接并检测变化。",
       "limits": "搜索不是完整历史审查；不可用时诚实降级并给原因。管家目前只提供正式/证据两范围，不把收件箱自动纳入正式知识。",
       "verification": "检索、分页与证据权限代码及既往真实混合检索验收存在。",
       "keywords": [
@@ -335,7 +337,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/retrieval.py",
-          "sha256": "4875164461d79539a68a9d5878690627785d1c5b3e48fcdcb74d441faffee852",
+          "sha256": "3348814c630b94e3f7a78f9c2c4c4b082cdec50f596b649fc2707b2dce354e97",
           "basis": "implementation_inspected"
         },
         {
@@ -345,12 +347,12 @@
         },
         {
           "path": "knowledge_bridge/search_scopes.py",
-          "sha256": "dd65b84ad962beffca86f6bb5c9e7fde5c0cd79f366ae0c6618ea7949894c5a3",
+          "sha256": "5bc3108ab12c7203202cedd5437cd54b950e39d883989d0e64848cb071460e75",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/passage_search.py",
-          "sha256": "b4ea18255ae92fa9810dea41d83306b5531232fe16fd3900185660f62cbe2573",
+          "sha256": "98fd005a411aa8051b94443acea995cb41fa0d3fa67e81f7a2e2a7fcdd5bab46",
           "basis": "implementation_inspected"
         }
       ],
@@ -377,7 +379,7 @@
           "label": "打开知识资料"
         }
       },
-      "reviewed_at": "2026-12-20"
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "codex",
@@ -469,7 +471,7 @@
         },
         {
           "path": "knowledge_bridge/conversation_visibility.py",
-          "sha256": "8801bfabf42c6065d80c8ad7caa31c69de41ee85139cf54c823aab534e0565ec",
+          "sha256": "465af9ed0c7595a2e7b919e88e1d5383f8431a523fa80980ed1299629da1e360",
           "basis": "implementation_inspected"
         }
       ],
@@ -496,7 +498,7 @@
           "label": "查看聊天记录"
         }
       },
-      "reviewed_at": "2026-12-20"
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "sources",
@@ -504,7 +506,7 @@
       "status": "limited",
       "summary": "多个客户端预设提供接入入口，统一三态连接状态（已连接/未连接/需处理）跨页同源，并支持只读诊断与手动重试。",
       "usage": "在 AI 连接与聊天来源页查看统一三态状态、失败阶段诊断、手动重试同步及删除连接联动暂停采集；到对话档案按来源核对已保存会话。",
-      "details": "Codex、Hermes、DSH、Claude、Cursor 均有客户端预设。DSH 与 Claude 的本机可读聊天只采集用户正文和助手最终答复；工具、思考和内部记录不作为普通可见聊天。设置 DSH_HOME 时，DSH 采集器和连接配置使用同一自定义根目录。Claude 需由用户在 Claude Desktop 安装准备好的扩展，并经真实读取核验连接。通用 MCP 推送支持稳定消息 ID 及分次附件；保存 idea/link 到收件箱需独立权限。 Cursor 在用户亲自连接并完成真实读取前保持待接入；首次验证后自动采集本机可读历史与新消息，已有暂停和范围保留。Cursor 用户正文和成功结束回合的最终答复进入标准档案；进度原文独立可查看，不进入普通检索或历史提炼。 WorkBuddy、OpenCode、ZCode、Kimi Work 提供独立本机采集器和手动 MCP 接入说明；只有 Owner 主动接入并完成真实读取后才默认开始采集，之前保持暂停。Antigravity 可在聊天来源管理中选择本机可读会话并归档，无需 MCP 配对；保留正文中的代码，不代表全部分支历史。所有来源暴露只读 diagnostics（阶段/游标/跳过与失败计数，不含正文）并支持 POST /api/local-sources/{source_id}/retry 手动重试；会话改名后附件读时自动投影，历史缺失外链不再自动写放大重采；Claude 支持自动定位本机会话日志目录；独立知识库附件升级四道安全护栏、CAS 硬链接去重池与超过 50 MiB 大文件冷仓待确认队列，Antigravity 同步支持 @[文件] 实体归档。",
+      "details": "Codex、Hermes、DSH、Claude、Cursor 均有客户端预设。DSH 与 Claude 的本机可读聊天只采集用户正文和助手最终答复；工具、思考和内部记录不作为普通可见聊天。设置 DSH_HOME 时，DSH 采集器和连接配置使用同一自定义根目录。Claude 需由用户在 Claude Desktop 安装准备好的扩展，并经真实读取核验连接；本机采集兼容 Claude 桌面端 3.2.hub 缓存并在全不可读时触发跨页升级告警。通用 MCP 推送支持稳定消息 ID 及分次附件；保存 idea/link 到收件箱需独立权限。 Cursor 在用户亲自连接并完成真实读取前保持待接入；首次验证后自动采集本机可读历史与新消息，已有暂停和范围保留。Cursor 用户正文和成功结束回合的最终答复进入标准档案；进度原文独立可查看，不进入普通检索或历史提炼。 WorkBuddy、OpenCode、ZCode、Kimi Work 提供独立本机采集器和手动 MCP 接入说明；只有 Owner 主动接入并完成真实读取后才默认开始采集，之前保持暂停。Antigravity 可在聊天来源管理中选择本机可读会话并归档，无需 MCP 配对；保留正文中的代码，不代表全部分支历史，同时阻断无用户发言纯助手空壳入档并对存量零用户发言空壳实施持久化无损可见性隐藏。所有来源暴露只读 diagnostics（阶段/游标/跳过与失败计数，不含正文）并支持 POST /api/local-sources/{source_id}/retry 手动重试；会话改名后附件读时自动投影，历史缺失外链不再自动写放大重采；Claude 支持自动定位本机会话日志目录；独立知识库附件升级四道安全护栏、CAS 硬链接去重池（非 NTFS 自动无覆盖回退）与超过 50 MiB 大文件冷仓待确认队列，Antigravity 同步支持 @[文件] 实体归档。",
       "limits": "预设和配对不表示来源已开启或已采完。本机采集不归因于单个 MCP 身份；当前连接主动提交为 0 不能证明本机档案为 0。DSH/Claude 仅覆盖本机可读且授权的范围；档案目录计数与采集记录不符时提示待核对。本机 ChatGPT 工作/Codex 的采集按实时来源和标准档案核对。不能补造源端已清理内容、缺失附件或尾部。豆包工作版仅已验证的消息可提升归档；ChatGPT 云端普通聊天须由客户端明确提交；均不承诺自动全量历史。 Cursor 仅覆盖本机可读转录与 SQLite 能相互核对的消息；附件结构尚无真实样本验证，不承诺附件完整采集。未结束、失败或未知回合不发布助手最终答复。 四源历史仅覆盖本机可读且完整的会话；缺失的源端历史会明确显示缺口。四源真实附件样本尚未核验，不承诺附件采集。手动接入由用户按客户端当前配置方式完成，复制说明不等于连接成功。",
       "verification": "分别核对 source_connections 的主动提交口径、source_adapters 的本机档案摘要、标准档案列表和来源实时状态。 四源解析已用本机真实来源做只读结构核对；隔离合成验收覆盖默认暂停、完整回合、续增量、去重和边界。实际接入状态仍以实时来源状态为准。",
       "keywords": [
@@ -562,12 +564,12 @@
         },
         {
           "path": "static/app.js",
-          "sha256": "0d17746b64c7c4f2574cd44ab5730aebc641daede6b0387cb7b72e9554a937b3",
+          "sha256": "2a28386fdde9e26df040a02f58b7c3b857bb861ec0157fd790c3cc9366a3a5b7",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/claude_source_adapter.py",
-          "sha256": "3279ee5e9f58dd5387579f3ac1f34fa096d7764dfc4f704e79565bbdd5fe8338",
+          "sha256": "423f85072c14afab4bebeefe63efccfea7d532b502163faa9d8b53c24410c9af",
           "basis": "implementation_inspected"
         },
         {
@@ -587,17 +589,17 @@
         },
         {
           "path": "knowledge_bridge/visible_conversations.py",
-          "sha256": "645eeb7eac11026de51a717c859db67a5e1a6aa63be1296df6794e59b213f7f9",
+          "sha256": "f49ecc2a0f37627deb43b42d82602232e61364b5e603021606b59a4c6a17ad9a",
           "basis": "implementation_inspected"
         },
         {
           "path": "static/local-chat-collectors.js",
-          "sha256": "4588a5266576de2993fb60acf055837f6f304c3efc7c21724d83639624ef6f2f",
+          "sha256": "dc0486ec7c0da4bc6ef0fe2a0ccddfb514837b6a53ca8c09dc91748bef880be0",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/four_local_collectors.py",
-          "sha256": "8d5d96e17be1ec855707fe2080bad6181faf71eb9a09ad0a402bd0e9167b3a2f",
+          "sha256": "777bd8c8fc3bbcb7efee7298dd6801b8264ee525a0320428646755e18f6e6a0b",
           "basis": "implementation_inspected"
         }
       ],
@@ -624,7 +626,7 @@
           "label": "查看聊天记录"
         }
       },
-      "reviewed_at": "2026-12-20"
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "paused",
@@ -700,7 +702,7 @@
       "status": "implemented",
       "summary": "配对、配置、读知识、保存聊天和操作权限分开管理；MCP 工具面按档位瘦身并保持全量调用兼容。",
       "usage": "AI连接新增客户端，检查配置预览再应用；按需要开关权限，可通过 KNOWLEDGE_BRIDGE_TOOL_PROFILE 或 --tool-profile 选择 core/organizer/full 工具档位。",
-      "details": "独立身份令牌、配置确认、密钥轮换、撤销和删除（可选联动暂停对应采集器）；授权可按范围/会话，敏感请求走已有确认。MCP 默认 core 档仅暴露 11 个核心工具并将 15 个批量整理动作折叠至 knowledge_organize(action, payload)，仅在客户端具备受保护作用域合法 ASK 策略时动态露出 5 个受保护工具，其余旧工具名保持 call_tool 按名兼容与全量鉴权审计。AI 连接卡片与本地来源共用统一三态连接判定。MCP读取和候选提交不自动获得正式写权限。",
+      "details": "独立身份令牌、配置确认、密钥轮换、撤销和删除（可选联动暂停对应采集器）；授权可按范围/会话，敏感请求走已有确认。MCP 默认 core 档仅暴露 11 个核心工具并将 15 个批量整理动作折叠至 knowledge_organize(action, payload)，握手内置通用 instructions 与单连接一次性 bootstrap_hint，仅在客户端具备受保护作用域合法 ASK 策略时动态露出 5 个受保护工具，其余旧工具名保持 call_tool 按名兼容与全量鉴权审计；外部 MCP 检索自动脱敏 JSON/转义引号键值对及标题敏感凭据。AI 连接卡片与本地来源共用统一三态连接判定。MCP读取和候选提交不自动获得正式写权限。",
       "limits": "配置文件存在或身份认证通过不等于当前权限下真实读取成功。撤销客户端访问与停止本机归档是不同动作；旧历史不随权限撤销自动删除。受保护读取不授权导出、改写或公开派生内容。",
       "verification": "结合配置严格匹配、当前权限下的实际读取记录及配对/撤销状态核对；卡片标签不代表聊天采集状态。",
       "keywords": [
@@ -732,12 +734,12 @@
         },
         {
           "path": "static/app.js",
-          "sha256": "0d17746b64c7c4f2574cd44ab5730aebc641daede6b0387cb7b72e9554a937b3",
+          "sha256": "2a28386fdde9e26df040a02f58b7c3b857bb861ec0157fd790c3cc9366a3a5b7",
           "basis": "implementation_inspected"
         },
         {
           "path": "knowledge_bridge/mcp_server.py",
-          "sha256": "fb196474e1d4a1252af92fd4f646bde735876d9537c9625e0b0ce29cba8c327f",
+          "sha256": "aafb9cc4f3996bf0715fe7a727bb17fc29b5cc74accdba91cf0d04793f12ea1a",
           "basis": "implementation_inspected"
         },
         {
@@ -774,7 +776,7 @@
           "label": "打开 AI 连接"
         }
       },
-      "reviewed_at": "2026-12-20"
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "core",
@@ -842,7 +844,7 @@
       "status": "implemented",
       "summary": "建议进入候选，支持章节级补丁、同主题原位续并、用户原话锚点门禁，经核对由 Writer 受控应用。",
       "usage": "整理中心→待核对打开建议，检查目标、章节差异、来源与原话锚点告警，审核后预览及应用。",
-      "details": "支持 create/update/supersede 及章节级局部更新 patch_section（128 KiB 上限仅作用于单章节正文，支持按章节哈希校验及可选双目标演进沉淀 archive_previous_to）；支持同主题 merge_key 原位续并。服务端不可伪造反查聊天来源的 source_kind 与真实 message_role（拦截跨消息边界、仅标题行与围栏伪造）；凡聊天来源改写画像、规则、状态或项目决定且缺有效 user 原话锚点，自动合流 fail-closed 拦在待审核并记录告警。来源/目标变化阻止过期覆盖。",
+      "details": "支持 create/update/supersede 及章节级局部更新 patch_section（128 KiB 上限仅作用于单章节正文，支持按章节哈希校验及可选双目标演进沉淀 archive_previous_to）；支持同主题 merge_key 原位续并。服务端不可伪造反查聊天来源的 source_kind 与真实 message_role（含 CommonMark 未闭合围栏闭合与逐会话核验，拦截跨消息边界、仅标题行与围栏伪造）；凡聊天来源改写画像、规则、状态或项目决定且缺有效 user 原话锚点，自动合流 fail-closed 拦在待审核并记录告警。Writer 应用与撤销支持延迟审计队列 audit.pending.jsonl 与因果保序自愈，来源/目标变化阻止过期覆盖。",
       "limits": "收到候选不表示已写入，来源存在也不证明语义正确。受保护派生的通用正式写路径仍有限制，不能绕成公开资料。",
       "verification": "候选、Writer授权、竞态/过期基线测试和既往正式应用回读存在。",
       "keywords": [
@@ -858,7 +860,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/organizer.py",
-          "sha256": "b56822d8e9453e326d41404860712949ac2d393adab2775cc4180304b23129a7",
+          "sha256": "12012dabd92362218a61c93aa7811d2a07f28672307cc0cf38e7db3f6904ed57",
           "basis": "implementation_inspected"
         },
         {
@@ -868,7 +870,7 @@
         },
         {
           "path": "knowledge_bridge/writer_core.py",
-          "sha256": "09a458479ee0ab9676c988d6daf57ff1fabecc130a5209fc500ad924928b5c75",
+          "sha256": "205c192953f1633d71348658ffb01477071dc4c95480fc232cb2b53c3ae4d479",
           "basis": "implementation_inspected"
         },
         {
@@ -894,7 +896,8 @@
           "page": "memory",
           "label": "打开整理知识"
         }
-      }
+      },
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "undo",
@@ -915,7 +918,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/writer_core.py",
-          "sha256": "09a458479ee0ab9676c988d6daf57ff1fabecc130a5209fc500ad924928b5c75",
+          "sha256": "205c192953f1633d71348658ffb01477071dc4c95480fc232cb2b53c3ae4d479",
           "basis": "implementation_inspected"
         },
         {
@@ -946,7 +949,8 @@
           "page": "memory",
           "label": "打开整理知识"
         }
-      }
+      },
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "projects",
@@ -1022,7 +1026,7 @@
         },
         {
           "path": "knowledge_bridge/organizer.py",
-          "sha256": "b56822d8e9453e326d41404860712949ac2d393adab2775cc4180304b23129a7",
+          "sha256": "12012dabd92362218a61c93aa7811d2a07f28672307cc0cf38e7db3f6904ed57",
           "basis": "implementation_inspected"
         },
         {
@@ -1034,7 +1038,7 @@
       "verification_records": [
         {
           "path": "tests/test_continuous_organization.py",
-          "sha256": "2b948a20e344eff85e51fb522b573d3d1d39530f60899c7c50434fdf55a89b0e",
+          "sha256": "848792e0761f778d3207a62afa6d3bcf005d9532f41548a1b879e95bb429683b",
           "kind": "existing_test_not_reexecuted_by_catalog"
         }
       ],
@@ -1048,7 +1052,8 @@
           "page": "memory",
           "label": "打开整理知识"
         }
-      }
+      },
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "wiki",
@@ -1056,7 +1061,7 @@
       "status": "limited",
       "summary": "活体百科沿既有知识目录整理，支持顶栏切换、24h 活跃冷却、空壳过滤、可控低风险自动合流与一键撤销。",
       "usage": "通过顶栏或导航进入知识Wiki/活体百科页，查看页面角色与版本历史、配置冷却与自动合流策略、暂停/继续或一键撤销；每日任务需实际绑定调度，外部整理优先使用 knowledge_organize。",
-      "details": "固定批次来源边界、分页读取、候选及 Writer 共用主链；准入层原生支持 24h 活跃会话冷却（读取真实尾消息时间，不隐藏搜索与档案）与极短空壳跳过；策略页（/api/wiki/policy）默认关闭低风险自动合流，开启后经纯代码确定性门禁（仅限 02_项目/、03_知识/ 已存在页的普通章节 patch_section，并强制校验聊天来源 user 原话锚点）自动落盘并支持 /api/wiki/auto-merges 一键撤销；提示词规范要求未拍板事项入 ## 待确认 留白、可复用经验提炼至 03_知识/ 实战方法卡。daily run 有成功/失败回执，状态采用 SWR 后台预热快照。",
+      "details": "固定批次来源边界、分页读取、候选及 Writer 共用主链；准入层原生支持 24h 活跃会话冷却（读取真实尾消息时间，不隐藏搜索与档案）与极短空壳跳过；策略页（/api/wiki/policy）默认关闭低风险自动合流，开启后经纯代码确定性门禁（仅限 02_项目/、03_知识/ 已存在页的普通章节 patch_section，并强制校验聊天来源 user 原话锚点）自动落盘并支持 /api/wiki/auto-merges 一键撤销；提示词规范要求未拍板事项入 ## 待确认 留白、可复用经验提炼至 03_知识/ 实战方法卡，/api/wiki/guide 同步提供工作区强绑定的收件箱独立资料归位指令（inbox_organize_prompt）。daily run 有成功/失败回执，状态采用 SWR 后台预热快照。",
       "limits": "Wiki启动不自动安装每日调度；读完不等于正式写完。来源变化要复核，历史失败保留，未补跑任务不能宣称完成。",
       "verification": "Wiki每日中断恢复与证据复核代码/既往定向验收存在；当前调度另查运行事实。",
       "keywords": [
@@ -1071,7 +1076,7 @@
       "evidence": [
         {
           "path": "knowledge_bridge/knowledge_wiki.py",
-          "sha256": "41455ba50e33166c8ba24cedda87cd3dae35dcbc8b5ba9c12e352d6fdc9aaabc",
+          "sha256": "2d25a8c25cdb94d65fbae9edc055fbf769920547323b9bb6a0eef4f0aa3295a1",
           "basis": "implementation_inspected"
         },
         {
@@ -1118,7 +1123,7 @@
           "label": "打开知识百科"
         }
       },
-      "reviewed_at": "2026-12-20"
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "butler",
@@ -1154,7 +1159,7 @@
         },
         {
           "path": "knowledge_bridge/butler_tools.py",
-          "sha256": "bbf065f83aeeef70030a14241f8dca0ca2f9a4d7ee4103c25717a72323f9a908",
+          "sha256": "7cacac0ffec6eb56824332706ae22d42a9353d3569f37e83e816f353346e1fb7",
           "basis": "implementation_inspected"
         },
         {
@@ -1221,7 +1226,7 @@
           "label": "回到管家问答"
         }
       },
-      "reviewed_at": "2026-12-20"
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "protection",
@@ -1328,7 +1333,7 @@
         },
         {
           "path": "knowledge_bridge/knowledge_objects.py",
-          "sha256": "0629b32e0cc4d69bc87243e001c478bfdc5a0cd2b1a6135ea72c86e7b0456919",
+          "sha256": "a75d6f780dcc12f66154b4b4fc6c408781e61bbd2000733e0f658ea8d14a5a6b",
           "basis": "implementation_inspected"
         }
       ],
@@ -1355,7 +1360,7 @@
           "label": "查看保护设置"
         }
       },
-      "reviewed_at": "2026-12-20"
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "resources",
@@ -1431,8 +1436,8 @@
       "summary": "程序、运行时和控制资料集中在.jiedu，启动器绑定所属进程并加固 Windows 事件循环。",
       "usage": "使用现有界渡启动入口；设置中检查生命周期状态和错误。",
       "details": "包标记定位工作区与组件，普通文件夹不依赖Obsidian/Git；已有自包含包、Tauri 桌面壳和 Windows 本机运行时。控制台在 Windows 下显式启用 SelectorEventLoop 避免 Proactor accept 假活断监听，启动/停止核验进程身份。",
-      "limits": "Windows x64 正式安装器与程序更新包已公开发布（当前基线 1.2.26）。安装和升级仍需核对下载、校验、磁盘空间与运行结果；失败应报告实际错误，不能承诺每次必定成功。",
-      "verification": "1.2.26 公开发布信息见 VERSION 与 README；实际已安装版本须查询本机状态。",
+      "limits": "Windows x64 正式安装器与程序更新包已公开发布（当前基线 1.3.1）。安装和升级仍需核对下载、校验、磁盘空间与运行结果；失败应报告实际错误，不能承诺每次必定成功。",
+      "verification": "1.3.1 公开发布信息见 VERSION 与 README；实际已安装版本须查询本机状态。",
       "keywords": [
         "安装",
         "启动",
@@ -1470,12 +1475,12 @@
         },
         {
           "path": "VERSION",
-          "sha256": "64d23f858ef51b0f996e4966d4e27c0371b437e2d2787890b1f7ad22d4ec5663",
+          "sha256": "10e2e117b01523891ca271a615ae36e9d5e52348fd7d642f66727602c1b8dcbe",
           "basis": "implementation_inspected"
         },
         {
           "path": "README.md",
-          "sha256": "4a17232b941eccd19a9ee08976c3df1d05b11fcbe80b0d6e032efe7149b48aed",
+          "sha256": "0e081e3ffdf24acd01ed21b08008fb0dd86cdec72f2933331b8c0c488e941dc5",
           "basis": "implementation_inspected"
         }
       ],
@@ -1502,7 +1507,7 @@
           "label": "打开设置"
         }
       },
-      "reviewed_at": "2026-12-20"
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "unfinished",
@@ -1753,7 +1758,7 @@
         },
         {
           "path": "knowledge_bridge/butler_tools.py",
-          "sha256": "bbf065f83aeeef70030a14241f8dca0ca2f9a4d7ee4103c25717a72323f9a908",
+          "sha256": "7cacac0ffec6eb56824332706ae22d42a9353d3569f37e83e816f353346e1fb7",
           "basis": "implementation_inspected"
         }
       ],
@@ -1775,17 +1780,17 @@
           "label": "回到管家"
         }
       },
-      "reviewed_at": "2026-12-20"
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "software_update",
       "title": "桌面安装与检查更新",
       "status": "limited",
-      "summary": "Windows x64 安装器与签名程序更新包已公开发布（当前基线 1.3.0 全量换壳版）；设置页支持原地检查并应用签名更新。",
-      "usage": "从官方发布页下载 Windows x64 setup.exe（当前基线 1.3.0）；安装时联网下载并校验 OCR 与向量资源。已安装用户可在设置 → 关于界渡与更新检查签名更新（支持完整安装包换壳与轻量程序热更）。",
+      "summary": "Windows x64 安装器与签名程序更新包已公开发布（当前基线 1.3.1 轻量程序热更，沿用 1.3.0 桌面外壳）；设置页支持原地检查并应用签名更新。",
+      "usage": "新用户可从官方发布页下载 Windows x64 完整安装器（1.3.0）并在设置中一键热更至 1.3.1；安装时联网下载并校验 OCR 与向量资源。已安装用户可在设置 → 关于界渡与更新检查签名更新（支持完整安装包换壳与轻量程序热更）。",
       "details": "安装器无需预装 Python/Git；缺少 WebView2 时调用微软安装入口。安装器下载并校验 OCR 和语义向量资源，安装完成后两项可离线使用；不附带管家生成模型。更新流程核对签名、有效期、版本和文件哈希，按更新范围选择程序包或完整安装器。",
-      "limits": "1.3.0 公开发布不代表本机已经安装、更新通道当前可达或每次升级必定成功。安装器尚无 Windows 发布者签名，系统可能显示未知发布者。安装和更新需满足联网、校验及磁盘空间等条件；失败时应查看实际状态和错误。",
-      "verification": "VERSION 与 README 记录 1.3.0 公开发布；desktop/installer.iss 定义运行时、OCR 和向量资源的下载校验及生成模型不附带说明。实时已安装版本和更新结果须查本机状态。",
+      "limits": "1.3.1 公开发布不代表本机已经安装、更新通道当前可达或每次升级必定成功。安装器尚无 Windows 发布者签名，系统可能显示未知发布者。安装和更新需满足联网、校验及磁盘空间等条件；失败时应查看实际状态和错误。",
+      "verification": "VERSION 与 README 记录 1.3.1 公开发布；desktop/installer.iss 定义运行时、OCR 和向量资源的下载校验及生成模型不附带说明。实时已安装版本和更新结果须查本机状态。",
       "keywords": [
         "安装器",
         "软件更新",
@@ -1811,12 +1816,12 @@
         },
         {
           "path": "VERSION",
-          "sha256": "64d23f858ef51b0f996e4966d4e27c0371b437e2d2787890b1f7ad22d4ec5663",
+          "sha256": "10e2e117b01523891ca271a615ae36e9d5e52348fd7d642f66727602c1b8dcbe",
           "basis": "implementation_inspected"
         },
         {
           "path": "README.md",
-          "sha256": "4a17232b941eccd19a9ee08976c3df1d05b11fcbe80b0d6e032efe7149b48aed",
+          "sha256": "0e081e3ffdf24acd01ed21b08008fb0dd86cdec72f2933331b8c0c488e941dc5",
           "basis": "implementation_inspected"
         }
       ],
@@ -1843,9 +1848,9 @@
           "label": "打开设置"
         }
       },
-      "reviewed_at": "2026-12-20"
+      "reviewed_at": "2026-12-24"
     }
   ],
-  "release_version": "1.3.0",
-  "review_status": "2026-12-20 v1.3.0 synced"
+  "release_version": "1.3.1",
+  "review_status": "2026-12-24 v1.3.1 synced"
 }
