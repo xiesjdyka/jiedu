@@ -103,7 +103,7 @@ class PerformanceShellStaticTests(unittest.TestCase):
         self.assertIn("getInflight", script)
         self.assertIn("abortPageRequests(outgoing)", script)
         self.assertNotIn("loadFiles().catch(console.error);\nlet liveSyncTimer", script)
-        for label in ("首页", "知识", "对话档案", "整理中心", "AI连接", "设置"):
+        for label in ("首页", "管家", "知识", "聊天记录", "整理知识", "连接 AI", "设置", "故障排查"):
             self.assertIn(f">{label}<", html)
         self.assertIn("localStorage.getItem(BRAND_SEQUENCE_KEY)==='1'", script)
         # Membership matters; adding other uncached APIs must not break this gate.

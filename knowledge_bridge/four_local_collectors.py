@@ -443,17 +443,22 @@ class LocalCompletedCollector:
         self.progress_dir = self.context.sync / f"{source}-visible-progress"
         self._discovery_diagnostics = []
         self._excluded_session_ids = set()
+        self._excluded_session_details = {}
 
     def _load(self):
         row = read_object(self.state_path)
         if self.state_path.exists() and (row.get("policy") not in {"paused", "all", "selected"} or
                                          not isinstance(row.get("sessions"), dict)):
             raise StateCorruptError("采集状态损坏；原游标保留")
-        return {"policy": row.get("policy", "paused"), "resume_policy": row.get("resume_policy", "selected"),
-                "selected_session_ids": row.get("selected_session_ids", []),
-                "selected_sources": row.get("selected_sources", {}),
-                "sessions": row.get("sessions", {}), "last_sync_at": row.get("last_sync_at"),
-                "last_error": row.get("last_error")}
+        loaded = {"policy": row.get("policy", "paused"), "resume_policy": row.get("resume_policy", "selected"),
+                  "selected_session_ids": row.get("selected_session_ids", []),
+                  "selected_sources": row.get("selected_sources", {}),
+                  "sessions": row.get("sessions", {}), "last_sync_at": row.get("last_sync_at"),
+                  "last_error": row.get("last_error")}
+        if self.source == "antigravity" or isinstance(row.get("excluded_sessions"), dict):
+            raw_excluded = row.get("excluded_sessions")
+            loaded["excluded_sessions"] = dict(raw_excluded) if isinstance(raw_excluded, dict) else {}
+        return loaded
 
     def _paths(self):
         home = self.root
@@ -475,6 +480,15 @@ class LocalCompletedCollector:
             self._excluded_session_ids = {
                 d["session_id"] for d in diagnostics
                 if d.get("kind") in {"subagent_excluded", "unregistered_db_skipped"} and d.get("session_id")
+            }
+            self._excluded_session_details = {
+                d["session_id"]: {
+                    "reason": "antigravity_subagent",
+                    "agent_name": str(d.get("agent_name") or ""),
+                    "nesting_depth": int(d.get("nesting_depth") or 0),
+                }
+                for d in diagnostics
+                if d.get("kind") == "subagent_excluded" and d.get("session_id")
             }
             self._discovery_diagnostics = diagnostics[:50]
             return items
@@ -676,6 +690,19 @@ class LocalCompletedCollector:
         transient_failed = bool(missing)
         conflict_present = False
         state_mutated = False
+        excluded_sessions = dict(state.get("excluded_sessions") or {})
+        excluded_before = json.dumps(excluded_sessions, sort_keys=True, ensure_ascii=False)
+        for ex_sid, ex_info in self._excluded_session_details.items():
+            entry = dict(ex_info)
+            prior_row = state["sessions"].get(ex_sid)
+            if isinstance(prior_row, dict) and prior_row.get("session_key"):
+                entry["session_key"] = prior_row["session_key"]
+            elif isinstance(excluded_sessions.get(ex_sid), dict) and excluded_sessions[ex_sid].get("session_key"):
+                entry["session_key"] = excluded_sessions[ex_sid]["session_key"]
+            excluded_sessions[ex_sid] = entry
+        if json.dumps(excluded_sessions, sort_keys=True, ensure_ascii=False) != excluded_before:
+            state["excluded_sessions"] = excluded_sessions
+            state_mutated = True
         for item in found:
             sid = item["session_id"]
             if allowed is not None and sid not in allowed:
@@ -697,7 +724,14 @@ class LocalCompletedCollector:
                 else:
                     retryable_missing = int(row.get("attachment_missing") or 0)
                 manual_recheck_needed = bool(manual and int(row.get("attachment_missing") or 0) > 0)
+                prior_hashes = row.get("message_hashes") or {}
+                legacy_assistant_only = (
+                    bool(prior_hashes)
+                    and all(str(k).startswith("assistant:") for k in prior_hashes)
+                    and sid not in excluded_sessions
+                )
                 if (not manual_recheck_needed
+                        and not legacy_assistant_only
                         and row.get("snapshot") == token
                         and row.get("summary_status") == summary_status
                         and row.get("not_fully_idle") == not_fully_idle
@@ -713,10 +747,28 @@ class LocalCompletedCollector:
                         conflict_present = True
                     continue
                 visible, progress, pending = messages_with_progress(item, cache_root=self.context.cache)
+                hashes = dict(row.get("message_hashes", {}))
+                if not visible and not progress:
+                    if not hashes or all(str(k).startswith("assistant:") for k in hashes):
+                        entry = {"reason": "antigravity_no_user_turn"}
+                        if row.get("session_key"):
+                            entry["session_key"] = row["session_key"]
+                        excluded_sessions[sid] = entry
+                        state["excluded_sessions"] = excluded_sessions
+                        row.update(snapshot=token, summary_status=summary_status,
+                                   not_fully_idle=not_fully_idle, pending_turns=0,
+                                   retryable_attachment_missing=0,
+                                   last_error=None, last_error_kind=None)
+                        state_mutated = True
+                        write_object(self.state_path, state, backup=True)
+                        continue
+                elif any(m.role == "user" for m in visible) and sid in excluded_sessions:
+                    excluded_sessions.pop(sid, None)
+                    state["excluded_sessions"] = excluded_sessions
+                    state_mutated = True
                 for turn_idx, step_idx, pid, content, timestamp in progress:
                     self._save_progress(sid, turn_idx, step_idx, [(pid, content, timestamp)],
                                         source_offset=float(step_idx))
-                hashes = dict(row.get("message_hashes", {}))
                 digests = {m.message_id: hashlib.sha256(m.content.encode()).hexdigest() for m in visible}
                 progress_digests = {
                     pid: hashlib.sha256(content.encode()).hexdigest()

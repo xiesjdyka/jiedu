@@ -320,6 +320,73 @@ class ProtectedStorageObjectTests(unittest.TestCase):
             self.assertTrue(metrics["large_verified"])
             self.assertEqual(128 * 1024, metrics["max_plaintext_chunk_bytes"])
 
+    def test_wo131b_hardlink_unsupported_fallback_in_open_storage_and_protection_exit(self):
+        import errno
+        import os
+        from unittest.mock import patch
+        from knowledge_bridge.knowledge_objects import KnowledgeObjectError, KnowledgeObjectService
+        from knowledge_bridge.protection_control import ProtectionLifecycleManager
+
+        def _win_unsupported_link(_src, _dst):
+            exc = OSError(errno.EOPNOTSUPP, "hardlink unsupported on exFAT")
+            exc.winerror = 50
+            raise exc
+
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            context = initialize_workspace(base / "workspace")
+
+            # 1. OpenFileStorageProvider.write_stream fallback on hardlink-unsupported filesystem
+            open_store = OpenFileStorageProvider(context.root)
+            with patch("knowledge_bridge.storage.os.link", side_effect=_win_unsupported_link):
+                ref = open_store.write_original("99_收件箱/exfat_note.txt", b"exfat-safe-payload", READ_WRITE)
+                same = open_store.write_original("99_收件箱/exfat_note.txt", b"exfat-safe-payload", READ_WRITE)
+                self.assertEqual(ref.sha256, same.sha256)
+                with self.assertRaises(FileExistsError):
+                    open_store.write_original("99_收件箱/exfat_note.txt", b"different-payload", READ_WRITE)
+            self.assertEqual(b"exfat-safe-payload", (context.root / "99_收件箱/exfat_note.txt").read_bytes())
+
+            # 2. KnowledgeObjectService.exit_protection_to_open fallback + rollback + success cleanup
+            settings = base / "machine" / "protection-control.json"
+            settings.parent.mkdir(parents=True, exist_ok=True)
+            settings.write_text(json.dumps({
+                "format_version": 2,
+                "workspaces": {context.workspace_id: {"protected_storage_enabled": False, "access_mode": "manual"}},
+            }), "utf-8")
+            manager = ProtectionLifecycleManager(
+                context, settings_path=settings, default_auto_lock_seconds=0,
+                failure_delay_base=0, initialization_kdf_parameters=TEST_KDF,
+            )
+            self.addCleanup(manager.close)
+            manager.enable_new_storage(PASSPHRASE)
+            service = KnowledgeObjectService(context, manager.provider)
+
+            ext_dir = base / "ext_docs"
+            ext_dir.mkdir()
+            (ext_dir / "doc.txt").write_text("protected exfat body", encoding="utf-8")
+            preview = service.preview_import(str(ext_dir), "protected")
+            service.execute_import(preview["preview_id"], owner_confirmed=True)
+            catalog = service._catalog()
+            target_path = context.root / catalog[0]["logical_path"]
+
+            # 2a. Failure during disable_after_export rolls back cleanly via independent destination_identity
+            with patch("knowledge_bridge.knowledge_objects.os.link", side_effect=_win_unsupported_link), \
+                 patch.object(manager, "disable_after_export", side_effect=OSError("injected")):
+                with self.assertRaises(KnowledgeObjectError):
+                    service.exit_protection_to_open(manager, PASSPHRASE)
+            self.assertTrue(manager.storage_enabled)
+            if os.name == "nt":
+                self.assertFalse(target_path.exists())
+                journal = json.loads((context.state / "protection-exit.json").read_text("utf-8"))
+                self.assertEqual("rolled_back", journal["status"])
+
+            # 2b. Normal exit succeeds on hardlink-unsupported filesystem with full identity & SHA verification
+            with patch("knowledge_bridge.knowledge_objects.os.link", side_effect=_win_unsupported_link):
+                result = service.exit_protection_to_open(manager, PASSPHRASE)
+            self.assertEqual("disabled", result["status"])
+            self.assertIsNone(result["exit_recovery"])
+            self.assertEqual("protected exfat body", target_path.read_text("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

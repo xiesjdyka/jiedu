@@ -602,6 +602,9 @@ class KnowledgeWiki:
             _stat_sig(self.context.state/'wiki-daily-runs.json'),
             _stat_sig(self.context.state/'organization-review-receipt.json'),
             _stat_sig(self.context.state/'conversation-visibility.json'),
+            _stat_sig(self.context.state/'conversation-exclusions.json'),
+            _stat_sig(self.context.sync/'antigravity-source-adapter.json'),
+            _stat_sig(self.context.sync/'hermes-adapter.json'),
             runner_sig,
             sched_cfg_sig,
         )

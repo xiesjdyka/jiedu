@@ -295,13 +295,44 @@ class OpenFileStorageProvider(StorageProvider):
                 if current.sha256 != reference.sha256 or current.size_bytes != reference.size_bytes:
                     raise FileExistsError("原始对象已存在且内容不同，拒绝覆盖")
                 return current
-            try:
-                os.link(temporary, path)
-            except FileExistsError:
+            def _check_existing() -> StoredObject:
                 current = self._reference(path, self.root)
                 if current.sha256 != reference.sha256 or current.size_bytes != reference.size_bytes:
                     raise FileExistsError("原始对象并发写入了不同内容")
                 return current
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                return _check_existing()
+            except OSError as exc:
+                from .attachment_integrity import _is_hardlink_unsupported_error
+                if not _is_hardlink_unsupported_error(exc):
+                    raise
+                if path.exists():
+                    return _check_existing()
+                if os.name == "nt":
+                    try:
+                        os.rename(temporary, path)
+                    except FileExistsError:
+                        return _check_existing()
+                else:
+                    try:
+                        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+                    except FileExistsError:
+                        return _check_existing()
+                    try:
+                        with os.fdopen(fd, "wb") as dst, temporary.open("rb") as src:
+                            while chunk := src.read(1024 * 1024):
+                                dst.write(chunk)
+                            dst.flush()
+                            os.fsync(dst.fileno())
+                    except BaseException:
+                        path.unlink(missing_ok=True)
+                        raise
+                published = self._reference(path, self.root)
+                if published.sha256 != reference.sha256 or published.size_bytes != reference.size_bytes:
+                    raise IOError("普通文件落盘后校验失败")
+                return published
             return reference
         finally:
             temporary.unlink(missing_ok=True)

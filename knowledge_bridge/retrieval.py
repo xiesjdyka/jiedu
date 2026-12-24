@@ -12,22 +12,44 @@ FORMAL_PREFIXES=('00_系统/','01_当前状态/','02_项目/','03_知识/')
 
 MODEL_READY_WAIT_SECONDS = 5.0
 
+def _lookup_entity_doc(entities, target):
+    getter = getattr(entities, 'get_document', None)
+    if callable(getter):
+        return getter(target)
+    docs = getattr(entities, 'documents', None) or {}
+    doc = docs.get(target)
+    if doc is not None:
+        return doc
+    cf = str(target).casefold()
+    for key, value in docs.items():
+        if str(key).casefold() == cf:
+            return value
+    return None
+
+
 def _latest_replacement(entities, source, folder, prefixes):
     """Return the final edge only for a complete, in-scope, acyclic chain."""
-    seen = {source['path']}
+    seen = {str(source['path']).casefold()}
     edge = source['superseded_by']
     while edge:
         target = edge['path']
-        if target in seen or not matches_path(target, folder, prefixes):
+        target_cf = str(target).casefold()
+        if target_cf in seen or not matches_path(target, folder, prefixes):
             return None
         if any(part.casefold() in EXCLUDED_PARTS for part in Path(target).parts[:-1]):
             return None
-        doc = entities.documents.get(target)
+        doc = _lookup_entity_doc(entities, target)
         if not doc:
             return None
+        canonical_path = doc.get('path') or target
+        if not matches_path(canonical_path, folder, prefixes):
+            return None
         if not doc['superseded_by']:
+            if canonical_path != target:
+                return {**edge, 'path': canonical_path, 'title': doc.get('title') or edge.get('title')}
             return edge
-        seen.add(target)
+        seen.add(target_cf)
+        seen.add(str(canonical_path).casefold())
         edge = doc['superseded_by']
 
 def query_model_status(core):
@@ -119,6 +141,7 @@ class RetrievalService:
         superseded_redirects=[]
         pinned_rows=[]
         pinned_paths=set()
+        pinned_paths_ci=set()
         retrospective_history=bool(_RETROSPECTIVE_HISTORY_QUERY_RE.search(query))
         for row in result.get('results',[]):
             src_path=row.get('source_path')
@@ -150,7 +173,8 @@ class RetrievalService:
                     sup=_latest_replacement(entities,doc_info,folder,prefixes)
                     if not sup:continue
                     target_p=sup['path']
-                    if remaining and target_p not in pinned_paths:
+                    target_p_ci=target_p.casefold()
+                    if remaining and target_p_ci not in pinned_paths_ci:
                         abs_target=(self.context.root/target_p).resolve()
                         if self.context.root.resolve() in abs_target.parents and abs_target.is_file():
                             try:
@@ -228,13 +252,14 @@ class RetrievalService:
                                     **({'entity_context':entities.public(target_ent)} if target_ent else {}),
                                 })
                                 pinned_paths.add(target_p)
+                                pinned_paths_ci.add(target_p_ci)
                                 remaining-=len(excerpt)
                             except (OSError,UnicodeError):
                                 pass
-                    if target_p in pinned_paths:
+                    if target_p_ci in pinned_paths_ci:
                         superseded_redirects.append({'from_path':src_path,'to_path':target_p,'title':sup.get('title'),'reason':sup.get('reason')})
         if pinned_rows:
-            existing_non_dup=[r for r in result.get('results',[]) if r.get('source_path') not in pinned_paths]
+            existing_non_dup=[r for r in result.get('results',[]) if str(r.get('source_path') or '').casefold() not in pinned_paths_ci]
             combined=list(pinned_rows)
             for item in existing_non_dup:
                 if not remaining or len(combined)>=limit:break

@@ -111,11 +111,15 @@ def import_chat(source: Path, batch_size: int = 80) -> dict:
 
     # Supports the legacy unnumbered source directory while creating the canonical tree.
     project_root = source.parent.parent
+    if source.parent == project_root or project_root == project_root.parent:
+        raise ValueError("源文件路径层级过浅，无法确定项目目录")
     project = project_root.name
     raw_dir = project_root / "00_原始文件"
     image_dir = project_root / "01_图片附件"
     output_dir = project_root / "02_标准化对话"
     canonical_source = raw_dir / source.name
+    rel_base = project_root.parents[2] if len(project_root.parents) >= 3 else project_root.parent
+    source_rel = canonical_source.relative_to(rel_base).as_posix()
     raw_dir.mkdir(parents=True, exist_ok=True)
     image_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -132,7 +136,6 @@ def import_chat(source: Path, batch_size: int = 80) -> dict:
     duplicates = sorted({number for number in numbers if numbers.count(number) > 1})
     all_refs = [ref for message in messages for ref in message.image_refs]
     distinct_refs = list(dict.fromkeys(all_refs))
-    source_rel = canonical_source.relative_to(project_root.parents[2]).as_posix()
 
     generated: list[dict] = []
     expected_names: set[str] = set()

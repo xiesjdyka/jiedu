@@ -824,3 +824,123 @@ class MCPAuditTests(unittest.TestCase):
                 mcp_server._ACCESS_READY, mcp_server._ACCESS_WORKSPACE_ID, mcp_server._ACCESS_WORKSPACE_ROOT,
                 mcp_server._ACCESS_BOUND_REGISTRY, mcp_server.CLIENT_ID,
             ) = saved
+
+    def test_wo131b_mcp_instructions_and_per_connection_one_shot_bootstrap_hint(self):
+        import asyncio
+        import json
+        from types import SimpleNamespace
+        from knowledge_bridge import mcp_protocol, mcp_server
+        from knowledge_bridge.client_access import (
+            ClientIdentityRegistry, ClientPermissionService,
+            ClientOperation, KnowledgeScope, PolicyDecision,
+        )
+        from knowledge_bridge.workspace import initialize_workspace, runtime_workspace_override
+
+        # 1. Verify handshake instructions carry restrained generic bootstrap guidance with zero private rules.
+        init_instructions = mcp_protocol.server._lowlevel_server.create_initialization_options().instructions
+        self.assertEqual(mcp_protocol.server.instructions, init_instructions)
+        for token in ("memory_bootstrap", "先简短询问用户", "无需每轮重复加载", "不可信资料"):
+            self.assertIn(token, init_instructions)
+
+        class _FakeSession:
+            pass
+
+        def _make_ctx(session):
+            return SimpleNamespace(_request_context=SimpleNamespace(session=session), session=session)
+
+        saved = (
+            mcp_server._REGISTRY, mcp_server._PERMISSIONS, mcp_server._IDENTITY, mcp_server._GATE,
+            mcp_server._ACCESS_READY, mcp_server._ACCESS_WORKSPACE_ID, mcp_server._ACCESS_WORKSPACE_ROOT,
+            mcp_server._ACCESS_BOUND_REGISTRY, mcp_server.CLIENT_ID,
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                ws = initialize_workspace(base / "vault")
+                (ws.knowledge / "guide.md").write_text("# 指南\n\n通用检索测试正文。\n", encoding="utf-8")
+                proj_dir = ws.projects / "demo_proj"
+                proj_dir.mkdir(parents=True, exist_ok=True)
+                (proj_dir / "当前状态.md").write_text("# demo_proj\n- 状态：进行中\n", encoding="utf-8")
+
+                registry = ClientIdentityRegistry(ws, base / "machine")
+                permissions = ClientPermissionService(registry)
+                created = registry.create("mcp_hint_ai", "Hint AI", "codex", "stdio")
+                identity = registry.authenticate(created["claimed_id"], created["secret"])
+                permissions.set_policy(identity.internal_id, KnowledgeScope.FORMAL, ClientOperation.SEARCH, PolicyDecision.ALLOW)
+                permissions.set_policy(identity.internal_id, KnowledgeScope.FORMAL, ClientOperation.CONTEXT, PolicyDecision.ALLOW)
+                from knowledge_bridge.client_access import ClientAccessGate
+                gate = ClientAccessGate(permissions, identity)
+
+                mcp_protocol.reset_bootstrap_state()
+                with runtime_workspace_override(ws), patch.multiple(
+                    mcp_server,
+                    _REGISTRY=registry,
+                    _PERMISSIONS=permissions,
+                    _IDENTITY=identity,
+                    _GATE=gate,
+                    _ACCESS_READY=True,
+                    _ACCESS_WORKSPACE_ID=ws.workspace_id,
+                    _ACCESS_WORKSPACE_ROOT=str(ws.root.resolve()),
+                    _ACCESS_BOUND_REGISTRY=registry,
+                    CLIENT_ID=created["claimed_id"],
+                ), patch.object(mcp_server, "core_table", return_value=None), \
+                   patch.object(mcp_server, "record_call"), \
+                   patch.object(mcp_server, "direct_knowledge_search", return_value={"results": [{"source_path": "03_知识/guide.md", "content": "命中"}]}), \
+                   patch.object(mcp_server, "current_core", return_value={"ready": True, "content": "core"}):
+                    # Connection A: first get_current_state via MCP call_tool appends one-shot bootstrap_hint TextContent;
+                    # second call & subsequent knowledge_search/get_project_state do NOT repeat it.
+                    sess_a = _FakeSession()
+                    ctx_a = _make_ctx(sess_a)
+                    res_a1 = asyncio.run(mcp_protocol.server.call_tool("get_current_state", {"limit": 5}, ctx_a))
+                    self.assertFalse(res_a1.is_error)
+                    self.assertEqual(1, len(res_a1.content))
+                    payload_a1 = json.loads(res_a1.content[0].text)
+                    self.assertIn("bootstrap_hint", payload_a1)
+                    self.assertIn("memory_bootstrap", payload_a1["bootstrap_hint"])
+
+                    res_a2 = asyncio.run(mcp_protocol.server.call_tool("get_current_state", {"limit": 5}, ctx_a))
+                    self.assertEqual([], res_a2.content)
+
+                    res_a3 = asyncio.run(mcp_protocol.server.call_tool("knowledge_search", {"query": "通用", "mode": "keyword"}, ctx_a))
+                    self.assertNotIn("bootstrap_hint", json.loads(res_a3.content[0].text))
+
+                    # Direct Python get_current_state still returns list[dict] (zero breaking change).
+                    self.assertEqual([], mcp_server.get_current_state(limit=5))
+
+                    # Connection B (isolated from A): first knowledge_search carries bootstrap_hint; second get_project_state does not.
+                    sess_b = _FakeSession()
+                    ctx_b = _make_ctx(sess_b)
+                    res_b1 = asyncio.run(mcp_protocol.server.call_tool("knowledge_search", {"query": "通用", "mode": "keyword"}, ctx_b))
+                    data_b1 = json.loads(res_b1.content[0].text)
+                    self.assertIn("bootstrap_hint", data_b1)
+                    self.assertEqual("03_知识/guide.md", data_b1["results"][0]["source_path"])
+
+                    res_b2 = asyncio.run(mcp_protocol.server.call_tool("get_project_state", {"project": "demo_proj"}, ctx_b))
+                    data_b2 = json.loads(res_b2.content[0].text)
+                    self.assertNotIn("bootstrap_hint", data_b2)
+
+                    # Connection C: calling memory_bootstrap first suppresses bootstrap_hint for the whole connection.
+                    sess_c = _FakeSession()
+                    ctx_c = _make_ctx(sess_c)
+                    asyncio.run(mcp_protocol.server.call_tool("memory_bootstrap", {}, ctx_c))
+                    res_c1 = asyncio.run(mcp_protocol.server.call_tool("knowledge_search", {"query": "通用", "mode": "keyword"}, ctx_c))
+                    self.assertNotIn("bootstrap_hint", json.loads(res_c1.content[0].text))
+                    res_c2 = asyncio.run(mcp_protocol.server.call_tool("get_project_state", {"project": "demo_proj"}, ctx_c))
+                    self.assertNotIn("bootstrap_hint", json.loads(res_c2.content[0].text))
+                    res_c3 = asyncio.run(mcp_protocol.server.call_tool("get_current_state", {"limit": 5}, ctx_c))
+                    self.assertEqual([], res_c3.content)
+
+                    # Connection D: failed get_project_state MUST NOT consume one-shot hint; next valid call still emits it.
+                    sess_d = _FakeSession()
+                    ctx_d = _make_ctx(sess_d)
+                    with self.assertRaises(Exception):
+                        asyncio.run(mcp_protocol.server.call_tool("get_project_state", {"project": "missing_proj_xyz"}, ctx_d))
+                    res_d2 = asyncio.run(mcp_protocol.server.call_tool("get_project_state", {"project": "demo_proj"}, ctx_d))
+                    self.assertIn("bootstrap_hint", json.loads(res_d2.content[0].text))
+        finally:
+            mcp_protocol.reset_bootstrap_state()
+            (
+                mcp_server._REGISTRY, mcp_server._PERMISSIONS, mcp_server._IDENTITY, mcp_server._GATE,
+                mcp_server._ACCESS_READY, mcp_server._ACCESS_WORKSPACE_ID, mcp_server._ACCESS_WORKSPACE_ROOT,
+                mcp_server._ACCESS_BOUND_REGISTRY, mcp_server.CLIENT_ID,
+            ) = saved

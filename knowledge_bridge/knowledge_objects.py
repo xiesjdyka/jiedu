@@ -405,16 +405,64 @@ class KnowledgeObjectService:
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     receipt["publish_started"] = True
                     _atomic_json(journal_path, journal)
+                    stage_file = stage / receipt["stage_name"]
                     try:
                         # A hard link is an atomic no-replace publication. Keep
                         # the staging link as a file-identity recovery receipt.
-                        os.link(stage / receipt["stage_name"], destination)
+                        os.link(stage_file, destination)
                     except FileExistsError:
                         receipt["publish_started"] = False
                         raise KnowledgeObjectConflict(f"导出期间出现同名文件：{relative}") from None
+                    except OSError as exc:
+                        from .attachment_integrity import _is_hardlink_unsupported_error
+                        if not _is_hardlink_unsupported_error(exc):
+                            raise
+                        if destination.exists():
+                            receipt["publish_started"] = False
+                            raise KnowledgeObjectConflict(f"导出期间出现同名文件：{relative}") from None
+                        fallback_tmp = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+                        try:
+                            with stage_file.open("rb") as src, fallback_tmp.open("wb") as dst:
+                                while chunk := src.read(1024 * 1024):
+                                    dst.write(chunk)
+                                dst.flush()
+                                os.fsync(dst.fileno())
+                            if _sha_file(fallback_tmp) != (receipt["sha256"], receipt["size_bytes"]):
+                                raise IOError("受保护资料回退复制后校验失败；原密文未变")
+                            receipt["destination_identity"] = file_identity(fallback_tmp)
+                            _atomic_json(journal_path, journal)
+                            if os.name == "nt":
+                                try:
+                                    os.rename(fallback_tmp, destination)
+                                except FileExistsError:
+                                    receipt["publish_started"] = False
+                                    raise KnowledgeObjectConflict(f"导出期间出现同名文件：{relative}") from None
+                            else:
+                                if destination.exists():
+                                    receipt["publish_started"] = False
+                                    raise KnowledgeObjectConflict(f"导出期间出现同名文件：{relative}") from None
+                                try:
+                                    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+                                except FileExistsError:
+                                    receipt["publish_started"] = False
+                                    raise KnowledgeObjectConflict(f"导出期间出现同名文件：{relative}") from None
+                                try:
+                                    with os.fdopen(fd, "wb") as dst, fallback_tmp.open("rb") as src:
+                                        while chunk := src.read(1024 * 1024):
+                                            dst.write(chunk)
+                                        dst.flush()
+                                        os.fsync(dst.fileno())
+                                except BaseException:
+                                    destination.unlink(missing_ok=True)
+                                    raise
+                                receipt["destination_identity"] = file_identity(destination)
+                                _atomic_json(journal_path, journal)
+                        finally:
+                            fallback_tmp.unlink(missing_ok=True)
                     receipt["published"] = True
                     _atomic_json(journal_path, journal)
-                    if (file_identity(destination) != receipt["identity"] or
+                    expected_identity = receipt.get("destination_identity") or receipt["identity"]
+                    if (file_identity(destination) != expected_identity or
                             _sha_file(destination) != (receipt["sha256"], receipt["size_bytes"])):
                         raise IOError("普通文件落盘后校验失败；原密文未变")
                 for destination, identity, digest, size in existing:
@@ -508,7 +556,11 @@ class KnowledgeObjectService:
                     # Reject redirected parents before the identity-bound open.
                     if path.resolve().parent != path.absolute().parent:
                         raise OSError("恢复路径已被重定向")
-                    result = remove_verified_file(path, receipt["identity"],
+                    expected_id = (
+                        receipt.get("destination_identity") or receipt["identity"]
+                        if kind == "destination" else receipt["identity"]
+                    )
+                    result = remove_verified_file(path, expected_id,
                                                   receipt["sha256"], receipt["size_bytes"])
                 except Exception:
                     result = "retained_cleanup_failed"

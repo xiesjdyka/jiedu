@@ -765,9 +765,9 @@ class KnowledgeEntities:
             decl_canonical = safe_formal_path(_pick(fm, 'canonical_state', '当前状态页'))
             if decl_canonical is None and page_role == 'live_state':
                 decl_canonical = rel
-            decl_supersedes = [p for p in (safe_formal_path(x) for x in _as_str_list(_pick(fm, 'supersedes', '取代'))) if p and p != rel]
+            decl_supersedes = [p for p in (safe_formal_path(x) for x in _as_str_list(_pick(fm, 'supersedes', '取代'))) if p and p.casefold() != rel.casefold()]
             decl_sup_by = safe_formal_path(_pick(fm, 'superseded_by', '被取代'))
-            if decl_sup_by == rel:
+            if decl_sup_by and decl_sup_by.casefold() == rel.casefold():
                 decl_sup_by = None
             decl_sup_reason = _pick(fm, 'superseded_reason', '取代原因')
             raw_related = _pick(fm, 'related', '关联')
@@ -881,10 +881,19 @@ class KnowledgeEntities:
 
         # Helper to resolve a target string (path or entity name/alias or unique stem)
         # Returns (display_name, existing_md_path_or_None, group_name_or_None)
+        parsed_docs_ci: dict[str, str] = {}
+        for rel_key in parsed_docs:
+            parsed_docs_ci.setdefault(rel_key.casefold(), rel_key)
+
         def _existing_md(cand: str | None) -> str | None:
             if not cand or not cand.casefold().endswith('.md'):
                 return None
-            return cand if (cand in parsed_docs or (self.root / cand).is_file()) else None
+            if cand in parsed_docs:
+                return cand
+            ci_hit = parsed_docs_ci.get(cand.casefold())
+            if ci_hit:
+                return ci_hit
+            return cand if (self.root / cand).is_file() else None
 
         def resolve_ref(raw_ref: str, *, allow_ambiguous_name: bool = False) -> tuple[str | None, str | None, str | None]:
             if not isinstance(raw_ref, str) or not raw_ref.strip():
@@ -897,9 +906,16 @@ class KnowledgeEntities:
             if cand_path:
                 if cand_path in parsed_docs:
                     return parsed_docs[cand_path]['title'], cand_path, None
-                if not cand_path.endswith('.md') and (cand_path + '.md') in parsed_docs:
-                    p = cand_path + '.md'
-                    return parsed_docs[p]['title'], p, None
+                ci_hit = parsed_docs_ci.get(cand_path.casefold())
+                if ci_hit:
+                    return parsed_docs[ci_hit]['title'], ci_hit, None
+                if not cand_path.casefold().endswith('.md'):
+                    with_md = cand_path + '.md'
+                    if with_md in parsed_docs:
+                        return parsed_docs[with_md]['title'], with_md, None
+                    ci_md = parsed_docs_ci.get(with_md.casefold())
+                    if ci_md:
+                        return parsed_docs[ci_md]['title'], ci_md, None
                 if cand_path.casefold().endswith('.md') and (self.root / cand_path).is_file():
                     return Path(cand_path).stem, cand_path, None
                 # Valid formal prefix matching an entity: only set path if canonical_state is a real .md file
@@ -929,14 +945,19 @@ class KnowledgeEntities:
         documents: dict[str, dict] = {}
         for rel, doc in parsed_docs.items():
             sup_by_obj = None
-            if doc['superseded_by_path'] and doc['superseded_by_path'] != rel:
-                target_p = doc['superseded_by_path']
-                target_doc = parsed_docs.get(target_p)
-                sup_by_obj = {
-                    'path': target_p,
-                    'title': target_doc['title'] if target_doc else Path(target_p).stem,
-                    'reason': doc['superseded_reason'],
-                }
+            if doc['superseded_by_path'] and doc['superseded_by_path'].casefold() != rel.casefold():
+                raw_target = doc['superseded_by_path']
+                if raw_target in parsed_docs:
+                    target_p = raw_target
+                else:
+                    target_p = parsed_docs_ci.get(raw_target.casefold(), raw_target)
+                if target_p.casefold() != rel.casefold():
+                    target_doc = parsed_docs.get(target_p)
+                    sup_by_obj = {
+                        'path': target_p,
+                        'title': target_doc['title'] if target_doc else Path(target_p).stem,
+                        'reason': doc['superseded_reason'],
+                    }
 
             doc_edges: list[dict] = []
             # Declared frontmatter related
@@ -1038,6 +1059,7 @@ class KnowledgeEntities:
             if hit and hit[0] == sig:
                 self.entities = copy.deepcopy(hit[1]['entities'])
                 self.documents = copy.deepcopy(hit[1]['documents'])
+                self._sync_documents_ci()
                 return
         compiled = self._compile(md_files)
         with _ONTOLOGY_LOCK:
@@ -1046,6 +1068,25 @@ class KnowledgeEntities:
             _ONTOLOGY_CACHE[ws_key] = (sig, copy.deepcopy(compiled))
         self.entities = compiled['entities']
         self.documents = compiled['documents']
+        self._sync_documents_ci()
+
+    def _sync_documents_ci(self) -> None:
+        ci: dict[str, str] = {}
+        for rel in self.documents:
+            ci.setdefault(rel.casefold(), rel)
+        self._documents_ci = ci
+
+    def get_document(self, path: str | None) -> dict | None:
+        if not path:
+            return None
+        norm = safe_formal_path(str(path)) or str(path).replace('\\', '/')
+        doc = self.documents.get(norm)
+        if doc is not None:
+            return doc
+        canonical = getattr(self, '_documents_ci', {}).get(norm.casefold())
+        if canonical is not None:
+            return self.documents.get(canonical)
+        return None
 
     def rebuild(self, *, write_cache: bool = True) -> dict:
         """Deterministically recompile formal Markdown Ontology and optionally write v2 sidecar."""
@@ -1056,6 +1097,7 @@ class KnowledgeEntities:
         compiled = self._compile(md_files)
         self.entities = compiled['entities']
         self.documents = compiled['documents']
+        self._sync_documents_ci()
         payload = {
             'schema_version': 2,
             'workspace_id': getattr(self.context, 'workspace_id', None),
@@ -1088,12 +1130,13 @@ class KnowledgeEntities:
                 return None
         if path:
             norm = safe_formal_path(str(path)) or str(path).replace('\\', '/')
-            doc = self.documents.get(norm)
+            doc = self.get_document(norm)
             if doc and doc.get('entity_id'):
                 ent = next((r for r in self.entities if r['entity_id'] == doc['entity_id']), None)
                 if ent:
                     return ent
-            rows = [r for r in self.entities if any(norm == p or norm.startswith(p.rstrip('/') + '/') for p in r.get('paths', []))]
+            norm_cf = norm.casefold()
+            rows = [r for r in self.entities if any(norm_cf == p.casefold() or norm_cf.startswith(p.rstrip('/').casefold() + '/') for p in r.get('paths', []))]
             return rows[0] if len(rows) == 1 else None
         return None
 
@@ -1119,7 +1162,7 @@ class KnowledgeEntities:
 
     def document_info(self, path: str | None) -> dict:
         norm = safe_formal_path(str(path or '')) or str(path or '').replace('\\', '/')
-        doc = self.documents.get(norm)
+        doc = self.get_document(norm)
         if doc:
             return copy.deepcopy(doc)
         return {
@@ -1140,7 +1183,7 @@ class KnowledgeEntities:
     def evaluate_document_conditions(self, path: str | None, query: str | None = None) -> dict:
         """Deterministically evaluate optional triggers/applies_when/not_when against query."""
         norm = safe_formal_path(str(path or '')) or str(path or '').replace('\\', '/')
-        doc = self.documents.get(norm) or {}
+        doc = self.get_document(norm) or {}
         triggers = list(doc.get('triggers') or [])
         applies_when = list(doc.get('applies_when') or [])
         not_when = list(doc.get('not_when') or [])

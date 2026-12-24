@@ -176,7 +176,7 @@ class ProductTools:
             {'target_path':(str,text(1024)),'content':(str,text(131072)),'reason':(str,text(1000)),
              'evidence_json':(str,text(65536)),'action':(Literal['create','update','supersede'],'create'),
              'expected_target_hash':(str,Field(...,pattern=r'^(missing|[a-f0-9]{64})$')),'request_id':(str,text(120))},
-            self._submit,lambda args:{'formal','inbox'}|result_scopes(json.loads(args['evidence_json'])),True)
+            self._submit,self._candidate_submit_scopes,True)
         self.add('candidate_review','接受或拒绝候选，接受仍不写入正式知识','candidates',{'candidate_id':key,'decision':(Literal['accept','reject'],...)},lambda args,check:memory.review_candidate(**args),'formal',True)
         self.add('candidate_preview','核对证据并生成正式知识写入差异','writer',{'candidate_id':key},self._preview,'formal')
         self.add('candidate_apply','应用已经生成的差异，经授权才进入Writer','writer',{'candidate_id':key,'preview_id':key,'review_uncertainties':(bool,False)},self._apply,'formal',True,self._saved_writer_preview)
@@ -306,15 +306,48 @@ class ProductTools:
     def _wiki_claim(self,args,check):
         return self.wiki.claim(self._actor(check),lambda source:self._authorize_source(source,check),**args)
 
+    def _candidate_submit_scopes(self,args):
+        try:
+            parsed=json.loads(args['evidence_json'])
+        except (ValueError,TypeError):
+            raise ValueError('证据必须是有效 JSON') from None
+        return {'formal','inbox'}|result_scopes(parsed,self.context)
+
+    def _archive_session_excluded(self,item,*,visibility=None,blocked=None):
+        from .conversation_visibility import exclusion_aliases,exclusion_reason,visibility_snapshot
+        vis=visibility if visibility is not None else visibility_snapshot(self.context)
+        rel_path=item.get('relative_path') if isinstance(item,dict) else None
+        if isinstance(rel_path,str) and rel_path and vis.reason(rel_path):
+            return True
+        blk=blocked if blocked is not None else exclusion_aliases([],self.context.state)
+        meta_folder=(self.context.root/rel_path/'03_元数据') if isinstance(rel_path,str) and rel_path else None
+        return bool(exclusion_reason(item,blk,meta_folder if (meta_folder and meta_folder.is_dir()) else None))
+
     def _archives(self,args,check):
         from .archive_store import ArchiveStore
-        rows=list(ArchiveStore(self.context)._registry().get('sessions',{}).values())
+        from .conversation_visibility import exclusion_aliases,visibility_operation,visibility_snapshot
+        @visibility_operation
+        def _load():
+            vis=visibility_snapshot(self.context)
+            blk=exclusion_aliases([],self.context.state)
+            return [
+                row for row in ArchiveStore(self.context)._registry().get('sessions',{}).values()
+                if not self._archive_session_excluded(row,visibility=vis,blocked=blk)
+            ]
+        rows=_load()
         rows.sort(key=lambda row:row.get('updated_at',''),reverse=True)
+        check()
         return {'sessions':rows[:50],'more':len(rows)>50}
 
     def _archive_attachments(self,args,check):
         from .archive_store import ArchiveStore
-        return ArchiveStore(self.context).attachment_status(args['session_key'])
+        store=ArchiveStore(self.context)
+        item=store._registry().get('sessions',{}).get(args['session_key'])
+        if item is not None and self._archive_session_excluded(item):
+            raise PermissionError('此归档会话不进入公开读取')
+        result=store.attachment_status(args['session_key'])
+        check()
+        return result
 
     def _archive_conversation(self,args,check):
         if not self.conversation:raise ValueError('当前对话归档入口尚未连接')
@@ -418,7 +451,10 @@ class ProductTools:
         check();return result
 
     def _submit(self,args,check):
-        evidence=json.loads(args['evidence_json'])
+        try:
+            evidence=json.loads(args['evidence_json'])
+        except (ValueError,TypeError):
+            raise ValueError('证据必须是有效 JSON') from None
         if not isinstance(evidence,list):raise ValueError('证据必须是列表')
         for source in evidence:
             if not isinstance(source,dict):raise ValueError('证据格式无效')

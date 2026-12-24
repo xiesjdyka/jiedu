@@ -1140,3 +1140,190 @@ class AntigravityCollectorTests(unittest.TestCase):
         with patch.object(antigravity_source, "messages_with_progress", wraps=antigravity_source.messages_with_progress) as spy_after_mig:
             self.ad.sync()
         self.assertEqual(0, spy_after_mig.call_count)
+
+    def test_wo131b_pure_assistant_blocked_subagent_persisted_and_legacy_shells_losslessly_hidden(self):
+        import hashlib
+        from unittest.mock import patch
+        from knowledge_bridge import conversation_visibility as cv, session_archive as sa
+        from knowledge_bridge.archive_store import ArchiveStore, NormalizedMessage
+        from knowledge_bridge.durable_state import read_object, write_object
+        from knowledge_bridge.knowledge_wiki import KnowledgeWiki
+        from knowledge_bridge.search_scopes import files_for_scope
+        from knowledge_bridge.visible_conversations import conversation as visible_conv, list_conversations as visible_list
+
+        self.index.unlink()
+        main_sid = str(uuid.uuid4())
+        pure_asst_sid = str(uuid.uuid4())
+        leading_asst_sid = str(uuid.uuid4())
+        sub_sid = str(uuid.uuid4())
+        legacy_shell_sid = str(uuid.uuid4())
+        pure_img_sid = str(uuid.uuid4())
+
+        with closing(sqlite3.connect(self.index)) as db, db:
+            db.execute(
+                "create table conversation_summaries("
+                "conversation_id,title,last_modified_time,"
+                "parent_conversation_id,nesting_depth,agent_name,status,not_fully_idle)"
+            )
+            db.executemany(
+                "insert into conversation_summaries values (?,?,?,?,?,?,?,?)",
+                [
+                    (main_sid, "正常主对话", 10, "", 0, "", "CASCADE_RUN_STATUS_IDLE", 0),
+                    (pure_asst_sid, "纯助手回执", 11, "", 0, "", "CASCADE_RUN_STATUS_IDLE", 0),
+                    (leading_asst_sid, "前置孤立后正常", 12, "", 0, "", "CASCADE_RUN_STATUS_IDLE", 0),
+                    (sub_sid, "历史已入档子代理", 13, main_sid, 1, "research", "CASCADE_RUN_STATUS_IDLE", 0),
+                    (legacy_shell_sid, "历史空壳", 14, "", 0, "", "CASCADE_RUN_STATUS_IDLE", 0),
+                    (pure_img_sid, "纯图片提问", 15, "", 0, "", "CASCADE_RUN_STATUS_IDLE", 0),
+                ],
+            )
+
+        def _write_conv(sid, rows):
+            p = self.directory / (sid + ".db")
+            with closing(sqlite3.connect(p)) as db, db:
+                db.execute("create table trajectory_meta(cascade_id)")
+                db.execute("insert into trajectory_meta values (?)", (sid,))
+                db.execute("create table steps(idx integer primary key,step_type,status,step_format,step_payload,render_info)")
+                db.executemany("insert into steps values (?,?,?,?,?,?)", [(i, *r) for i, r in enumerate(rows)])
+            return p
+
+        _write_conv(main_sid, [step(14, "真实用户提问", "u-main"), step(15, "真实最终回复", "a-main")])
+        # Pure assistant trajectory (including an incomplete step 15) must emit 0 visible/progress/pending & never create archive.
+        _write_conv(pure_asst_sid, [step(15, "只有助手回执", "a-only-1"), (15, 2, 0, b"", b"")])
+        # Leading orphan assistant turn followed by genuine user/assistant turn keeps only genuine turn.
+        _write_conv(leading_asst_sid, [
+            step(15, "孤立前置回执", "a-lead-orphan"),
+            step(14, "后续真实提问", "u-lead-real"),
+            step(15, "后续真实答复", "a-lead-real"),
+        ])
+        _write_conv(sub_sid, [step(14, "子代理内部提示词", "u-sub"), step(15, "子代理结论", "a-sub")])
+        _write_conv(legacy_shell_sid, [step(15, "升级前留下的纯助手空壳", "a-legacy-shell")])
+        media_img = field(1, "image/png") + field(2, b"\x89PNG\r\n\x1a\nimg-user-turn") + field(9, "pic.png")
+        _write_conv(pure_img_sid, [step(14, "", "u-img-only", media=[media_img]), step(15, "看到图片了", "a-img-only")])
+
+        # Pre-seed TWO legacy archived sessions BEFORE upgrade:
+        # 1) sub_sid (even containing a user prompt, previously archived as subagent)
+        # 2) legacy_shell_sid (assistant-only shell, user_count == 0)
+        store = ArchiveStore(self.context, recover=False)
+        sub_archive = store.ensure_session(
+            source_key="antigravity", source_session_id=sub_sid,
+            source_instance="antigravity:legacy", title="历史已入档子代理",
+            acquisition_method="antigravity_local_readonly",
+        )
+        store.append_normalized_message(sub_archive["session_key"], NormalizedMessage("user:sub-1", "user", "子代理内部提示词"))
+        store.append_normalized_message(sub_archive["session_key"], NormalizedMessage("assistant:sub-2", "assistant", "子代理结论"))
+
+        shell_archive = store.ensure_session(
+            source_key="antigravity", source_session_id=legacy_shell_sid,
+            source_instance="antigravity:legacy", title="历史空壳",
+            acquisition_method="antigravity_local_readonly",
+        )
+        a_legacy_mid = "assistant:" + hashlib.sha256(b"a-legacy-shell").hexdigest()
+        store.append_normalized_message(shell_archive["session_key"], NormalizedMessage(a_legacy_mid, "assistant", "升级前留下的纯助手空壳"))
+
+        # Snapshot original archive bytes to prove 100% lossless hiding (0 deletes, 0 byte edits).
+        sub_raw_path = self.context.raw_message_store / f"{sub_archive['session_key']}.jsonl"
+        shell_raw_path = self.context.raw_message_store / f"{shell_archive['session_key']}.jsonl"
+        sub_raw_before = sub_raw_path.read_bytes()
+        shell_raw_before = shell_raw_path.read_bytes()
+
+        # Pre-seed legacy state containing assistant-only hash for legacy_shell_sid (must not trigger false deterministic_conflict).
+        write_object(self.ad.state_path, {
+            "policy": "all",
+            "resume_policy": "all",
+            "selected_session_ids": [],
+            "selected_sources": {},
+            "sessions": {
+                legacy_shell_sid: {
+                    "session_key": shell_archive["session_key"],
+                    "message_hashes": {a_legacy_mid: hashlib.sha256("升级前留下的纯助手空壳".encode()).hexdigest()},
+                    "saved_messages": 1,
+                },
+            },
+            "last_sync_at": None,
+            "last_error": None,
+        })
+
+        res = self.ad.sync()
+        self.assertIsNone(res["last_error"], res)
+        self.assertIsNone(res["sessions"][legacy_shell_sid].get("last_error"))
+
+        # Verify persisted excluded_sessions contains both subagent and assistant-only shell IDs.
+        persisted = read_object(self.ad.state_path)
+        self.assertIn(sub_sid, persisted["excluded_sessions"])
+        self.assertEqual("antigravity_subagent", persisted["excluded_sessions"][sub_sid]["reason"])
+        self.assertIn(pure_asst_sid, persisted["excluded_sessions"])
+        self.assertEqual("antigravity_no_user_turn", persisted["excluded_sessions"][pure_asst_sid]["reason"])
+        self.assertIn(legacy_shell_sid, persisted["excluded_sessions"])
+        self.assertEqual("antigravity_no_user_turn", persisted["excluded_sessions"][legacy_shell_sid]["reason"])
+
+        # Pure assistant trajectory NEVER created a session in ArchiveStore; leading orphan assistant was dropped.
+        reg_source_ids = {row["source_session_id"] for row in store._registry()["sessions"].values()}
+        self.assertNotIn(pure_asst_sid, reg_source_ids)
+        self.assertIn(main_sid, reg_source_ids)
+        self.assertIn(leading_asst_sid, reg_source_ids)
+        self.assertIn(pure_img_sid, reg_source_ids)
+
+        lead_key = persisted["sessions"][leading_asst_sid]["session_key"]
+        lead_texts = [r["original_text"] for r in store._message_rows(self.context.raw_message_store / f"{lead_key}.jsonl")]
+        self.assertEqual(["后续真实提问", "后续真实答复"], lead_texts)
+
+        # Silent no-write check: immediate unchanged sync MUST NOT rewrite state_path.
+        from knowledge_bridge import four_local_collectors as flc
+        with patch.object(flc, "write_object", wraps=flc.write_object) as spy_write:
+            res_idle = self.ad.sync()
+        self.assertEqual(0, res_idle["saved_this_sync"])
+        self.assertEqual(0, spy_write.call_count)
+
+        # Visibility verification across session_archive, files_for_scope, KnowledgeWiki, and visible_conversations.
+        sa._clear_caches()
+        with patch.object(sa, "active_workspace", return_value=self.context), \
+             patch.object(sa, "CANONICAL_ROOT", self.context.raw_archive), \
+             patch.object(sa, "SESSIONS_PATH", self.context.sessions_state), \
+             patch("knowledge_bridge.original_archive_import.session_records", return_value=[]):
+            visible_sids = {row["source_session_id"] for row in sa.list_archive_summaries(0, 50)["items"]}
+            all_internal_sids = {row.get("source_session_id") for row in sa.list_archives(read_only=True, include_conversation=False, include_internal=True)}
+        self.assertEqual({main_sid, leading_asst_sid, pure_img_sid}, visible_sids)
+        self.assertIn(sub_sid, all_internal_sids)
+        self.assertIn(legacy_shell_sid, all_internal_sids)
+
+        evidence_paths = {p.as_posix() for p in files_for_scope(self.context, "evidence")}
+        self.assertFalse(any("历史已入档子代理" in p or "历史空壳" in p for p in evidence_paths))
+        self.assertTrue(any("正常主对话" in p for p in evidence_paths))
+        self.assertTrue(any("纯图片提问" in p for p in evidence_paths))
+
+        wiki_admission = KnowledgeWiki(self.context)._scan_evidence_admission({"cooldown_hours": 0, "filter_short_shells": False})
+        admitted_paths = [rel for _, rel in wiki_admission["admitted"]]
+        self.assertFalse(any("历史已入档子代理" in rel or "历史空壳" in rel for rel in admitted_paths))
+
+        vc_sids = {row["session_id"] for row in visible_list("antigravity", self.context)["sessions"]}
+        self.assertEqual({main_sid, leading_asst_sid, pure_img_sid}, vc_sids)
+        with self.assertRaises(ValueError):
+            visible_conv("antigravity", sub_sid, self.context)
+        with self.assertRaises(ValueError):
+            visible_conv("antigravity", legacy_shell_sid, self.context)
+
+        # Raw evidence bytes untouched (100% lossless).
+        self.assertEqual(sub_raw_before, sub_raw_path.read_bytes())
+        self.assertEqual(shell_raw_before, shell_raw_path.read_bytes())
+
+        # Even if antigravity-source-adapter.json is removed (paused / pre-sync upgrade), legacy user_count==0 shell stays hidden!
+        self.ad.state_path.unlink()
+        sa._clear_caches()
+        with patch.object(sa, "active_workspace", return_value=self.context), \
+             patch.object(sa, "CANONICAL_ROOT", self.context.raw_archive), \
+             patch.object(sa, "SESSIONS_PATH", self.context.sessions_state), \
+             patch("knowledge_bridge.original_archive_import.session_records", return_value=[]):
+            post_unlink_sids = {row["source_session_id"] for row in sa.list_archive_summaries(0, 50)["items"]}
+        self.assertNotIn(legacy_shell_sid, post_unlink_sids)
+        self.assertIn(main_sid, post_unlink_sids)
+        self.assertIn(pure_img_sid, post_unlink_sids)
+
+        # _file_has_user early-stop on first user line & fail-open on corrupt JSONL without user.
+        early_stop_file = self.root / "early_stop.jsonl"
+        early_stop_file.write_text('{"role":"user","original_text":"hi"}\n{corrupt_trailing_line\n', encoding="utf-8")
+        self.assertIs(True, cv.has_user_file(early_stop_file))
+
+        corrupt_no_user = self.root / "corrupt_no_user.jsonl"
+        corrupt_no_user.write_text('{"role":"assistant","original_text":"only"}\n{corrupt_line\n', encoding="utf-8")
+        self.assertIsNone(cv.has_user_file(corrupt_no_user))
+        self.assertIsNone(cv.exclusion_reason({"source_key": "antigravity", "archive_path": str(corrupt_no_user)}))

@@ -4,7 +4,12 @@ from pathlib import Path
 from threading import Lock
 from typing import Annotated
 from pydantic import Field
-from .mcp_protocol import server
+from .mcp_protocol import (
+    consume_bootstrap_hint_if_needed,
+    mark_bootstrapped,
+    reset_bootstrap_state as reset_connection_bootstrap_state,
+    server,
+)
 from .core import message_context,table as core_table
 from .redaction import redact_search_result
 from .source_reading import read_source
@@ -258,6 +263,17 @@ def _knowledge_search_impl(query:str,limit:int=10,include_raw:bool=False,approva
         if revision and (hashlib.sha256(_PERMISSIONS.path.read_bytes()).hexdigest()!=revision or (_IDENTITY and _IDENTITY.authenticated and not _PERMISSIONS.registry.identity_current(_IDENTITY))):raise PermissionError('检索期间权限或身份已变化')
         _mark_read(scope,audit_name);return redact_search_result(result)
 
+def _attach_bootstrap_hint(result):
+    if not isinstance(result, dict):
+        return result
+    if result.get("status") == "owner_confirmation_required":
+        return result
+    hint = consume_bootstrap_hint_if_needed()
+    if hint is None:
+        return result
+    return {**result, "bootstrap_hint": hint}
+
+
 @server.tool()
 def knowledge_search(query:str,limit:int=10,include_raw:bool=False,approval_token:str|None=None,scope:Annotated[str,Field(description='检索范围：formal=正式知识；evidence=原始对话与证据；inbox=待确认收件箱；workspace=本机资料。默认 formal。include_raw=true 时使用 evidence。',json_schema_extra={'enum':['formal','evidence','inbox','workspace']})]='formal',mode:str='hybrid',source_type:str|None=None,folder:str|None=None,project:str|None=None,candidate_budget:int=80,excerpt_budget:int=6000):
     """Locate candidate passages within one explicit scope. Results are not answers.
@@ -268,7 +284,7 @@ def knowledge_search(query:str,limit:int=10,include_raw:bool=False,approval_toke
     Ordinary calls use hybrid retrieval through the authenticated local Console.
     Explicit keyword mode never starts embedding; cold or unavailable Console
     falls back honestly with a reason."""
-    return _knowledge_search_impl(query,limit,include_raw,approval_token,scope,mode,source_type,folder,project,candidate_budget,excerpt_budget)
+    return _attach_bootstrap_hint(_knowledge_search_impl(query,limit,include_raw,approval_token,scope,mode,source_type,folder,project,candidate_budget,excerpt_budget))
 @server.tool()
 def context_state(project:str|None=None,approval_token:str|None=None):
     with audited(CLIENT_ID,"context_state",{"project":project,"approval_token":approval_token},_IDENTITY.internal_id if _IDENTITY else None,_IDENTITY.status if _IDENTITY else "unavailable"):
@@ -331,9 +347,12 @@ def _query_current_state_rows(limit:int)->list[dict]:
 @server.tool()
 def get_current_state(limit:int=20):return _call("get_project_state",{"limit":limit},lambda:_query_current_state_rows(limit))
 @server.tool()
-def get_project_state(project:str,limit:int=20):return _call("get_project_state",{"project":project,"limit":limit},lambda:project_detail(project))
+def get_project_state(project:str,limit:int=20):return _attach_bootstrap_hint(_call("get_project_state",{"project":project,"limit":limit},lambda:project_detail(project)))
 @server.tool()
-def memory_bootstrap(approval_token:str|None=None):return _call("memory_bootstrap",{"approval_token":approval_token},lambda:current_core())
+def memory_bootstrap(approval_token:str|None=None):
+    result=_call("memory_bootstrap",{"approval_token":approval_token},lambda:current_core())
+    mark_bootstrapped()
+    return result
 @server.tool()
 def search_memory(query:str,limit:int=10,include_context:bool=True,approval_token:str|None=None):
     result=_knowledge_search_impl(query,limit,False,approval_token,'formal','hybrid',None,None,None,80,6000,'search_memory')

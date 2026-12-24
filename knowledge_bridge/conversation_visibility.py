@@ -143,6 +143,20 @@ def exclusion_aliases(manifests, state_root):
     adapter = read_json(Path(state_root) / 'sync' / 'hermes-adapter.json', {})
     for sid in adapter.get('excluded_sessions', {}):
         blocked.add(f'hermes:{sid}')
+    ag_adapter = read_json(Path(state_root) / 'sync' / 'antigravity-source-adapter.json', {})
+    ag_excluded = ag_adapter.get('excluded_sessions', {})
+    if isinstance(ag_excluded, dict):
+        for sid, meta in ag_excluded.items():
+            if isinstance(sid, str) and sid:
+                blocked.add(sid if ':' in sid else f'antigravity:{sid}')
+            if isinstance(meta, dict):
+                skey = meta.get('session_key')
+                if isinstance(skey, str) and skey:
+                    blocked.add(skey if ':' in skey else f'antigravity:{skey}')
+    elif isinstance(ag_excluded, list):
+        for sid in ag_excluded:
+            if isinstance(sid, str) and sid:
+                blocked.add(sid if ':' in sid else f'antigravity:{sid}')
     return blocked
 
 
@@ -221,26 +235,89 @@ def has_public_file(path):
     return _file_has_public(str(path), stat.st_size, stat.st_mtime_ns)
 
 
+def _is_user_message_row(row):
+    return isinstance(row, dict) and str(row.get('role') or '').casefold() == 'user'
+
+
+@lru_cache(maxsize=1024)
+def _file_has_user(path, size, mtime):
+    try:
+        with Path(path).open('r', encoding='utf-8-sig') as stream:
+            if Path(path).suffix == '.json':
+                rows = json.load(stream)
+                if not isinstance(rows, list):
+                    return None
+                for row in rows:
+                    if _is_user_message_row(row):
+                        return True
+                return False
+            invalid = False
+            for line in stream:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    invalid = True
+                    continue
+                if not isinstance(row, dict):
+                    invalid = True
+                    continue
+                if _is_user_message_row(row):
+                    return True
+            return None if invalid else False
+    except (OSError, ValueError, UnicodeError):
+        return None
+
+
+def has_user_file(path):
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return _file_has_user(str(path), stat.st_size, stat.st_mtime_ns)
+
+
 def exclusion_reason(row, blocked=(), metadata_folder=None):
     reason = declared_exclusion(row)
     if reason:
         return reason
     if aliases(row).intersection(blocked):
         return 'source_classification'
+    is_antigravity = str(row.get('source_key') or row.get('client') or row.get('client_id') or '').casefold() == 'antigravity'
     if 'messages' in row:
-        return None if any(public_message(message) for message in row['messages']) else 'no_public_messages'
-    if metadata_folder is None and row.get('archive_path'):
+        if not any(public_message(message) for message in row['messages']):
+            return 'no_public_messages'
+        if is_antigravity and not any(_is_user_message_row(message) for message in row['messages']):
+            return 'antigravity_no_user_turn'
+        return None
+    resolved_folder = metadata_folder
+    file_target = None
+    if resolved_folder is None and row.get('archive_path'):
         folder = Path(row['archive_path'])
         if folder.is_file():
-            return 'no_public_messages' if has_public_file(folder) is False else None
-        metadata_folder = folder / '03_元数据' if (folder / '03_元数据').is_dir() else folder
-    if metadata_folder is not None:
+            file_target = folder
+            if has_public_file(folder) is False:
+                return 'no_public_messages'
+        else:
+            resolved_folder = folder / '03_元数据' if (folder / '03_元数据').is_dir() else folder
+    if file_target is not None:
+        if is_antigravity and has_user_file(file_target) is False:
+            return 'antigravity_no_user_turn'
+        return None
+    if resolved_folder is not None:
         for name in ('messages.jsonl', 'messages.json'):
-            path = Path(metadata_folder) / name
+            path = Path(resolved_folder) / name
             if path.is_file():
-                return 'no_public_messages' if has_public_file(path) is False else None
+                if has_public_file(path) is False:
+                    return 'no_public_messages'
+                if is_antigravity and has_user_file(path) is False:
+                    return 'antigravity_no_user_turn'
+                return None
     if row.get('message_count') == 0:
         return 'no_public_messages'
+    if is_antigravity and 'user_count' in row and row.get('user_count') == 0 and row.get('messages_state') != 'partial':
+        return 'antigravity_no_user_turn'
     return None
 
 

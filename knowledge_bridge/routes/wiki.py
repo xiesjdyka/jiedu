@@ -24,6 +24,7 @@ def api_knowledge_wiki_guide(request:Request):
         daily_organization_prompt,
         daily_schedule_setup_prompt,
         project_audit_merge_prompt,
+        inbox_organize_prompt,
     )
     context=w.active_workspace(required=True)
     project_audit=project_audit_merge_prompt(context)
@@ -31,7 +32,8 @@ def api_knowledge_wiki_guide(request:Request):
             'daily_prompt':daily_organization_prompt(context),
             'schedule_setup_prompt':daily_schedule_setup_prompt(context),
             'project_audit_prompt':project_audit['combined'],
-            'project_audit_prompts':{'stage1':project_audit['stage1'],'stage2':project_audit['stage2']}}
+            'project_audit_prompts':{'stage1':project_audit['stage1'],'stage2':project_audit['stage2']},
+            'inbox_organize_prompt':inbox_organize_prompt(context)}
 
 
 def _organization_auth_revision(client,scopes):

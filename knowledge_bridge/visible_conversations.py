@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from .archive_store import ArchiveStore
+from .conversation_visibility import exclusion_aliases, exclusion_reason, visibility_snapshot
 from .workspace import WorkspaceContext, require_active_workspace
 
 
@@ -12,8 +13,19 @@ def _records(context: WorkspaceContext, source: str):
     if source not in {"dsh", "cursor", "antigravity", "workbuddy", "opencode", "zcode", "kimi"}:
         raise ValueError("该来源没有可查看的进度原文")
     store = ArchiveStore(context, recover=False)
-    sessions = [item for item in store._registry().get("sessions", {}).values()
-                if item.get("source_key") == source]
+    visibility = visibility_snapshot(context)
+    blocked = exclusion_aliases([], context.state)
+    sessions = []
+    for item in store._registry().get("sessions", {}).values():
+        if item.get("source_key") != source:
+            continue
+        rel_path = item.get("relative_path")
+        if isinstance(rel_path, str) and rel_path and visibility.reason(rel_path):
+            continue
+        meta_folder = (context.root / rel_path / "03_元数据") if isinstance(rel_path, str) and rel_path else None
+        if exclusion_reason(item, blocked, meta_folder if (meta_folder and meta_folder.is_dir()) else None):
+            continue
+        sessions.append(item)
     sessions.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
     return store, sessions[:100], len(sessions) > 100
 

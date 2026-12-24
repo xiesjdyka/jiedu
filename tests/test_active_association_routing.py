@@ -959,6 +959,73 @@ class ActiveAssociationRoutingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 svc.search("空键核验", mode="keyword", scope="formal", as_of=bad_as_of)
 
+    def test_wo131b_superseded_by_case_insensitive_resolution_and_canonical_casing(self):
+        v3_rel = "03_知识/FinalSpec_V3.md"
+        v2_rel = "03_知识/NewGuide_V2.md"
+        v1_rel = "03_知识/OldGuide_V1.md"
+        self._write_md(
+            v3_rel,
+            "---\n"
+            "document_role: current_snapshot\n"
+            "---\n"
+            "# 最终规范 V3\n\n采用统一零信任边界方案。\n",
+        )
+        self._write_md(
+            v2_rel,
+            "---\n"
+            "document_role: historical_record\n"
+            "superseded_by: 03_知识/finalspec_v3.md\n"
+            "superseded_reason: 已升级至最终规范\n"
+            "---\n"
+            "# 中间版 V2\n\n过渡方案内容。\n",
+        )
+        self._write_md(
+            v1_rel,
+            "---\n"
+            "document_role: historical_record\n"
+            "superseded_by: 03_知识/newguide_v2.md\n"
+            "superseded_reason: 已升级至最终规范\n"
+            "---\n"
+            "# 早期旧版 V1\n\n独有旧词条大小写替代链测试。\n",
+        )
+        # Case-variant self-reference and 2-node cycle must be safely rejected (never loop).
+        self._write_md(
+            "03_知识/SelfLoop_Doc.md",
+            "---\nsuperseded_by: 03_知识/selfloop_doc.md\n---\n# 自指页\n\n自指测试。\n",
+        )
+        self._write_md(
+            "03_知识/CycleA.md",
+            "---\nsuperseded_by: 03_知识/cycleb.md\n---\n# 环A\n\n闭环哨兵玄武。\n",
+        )
+        self._write_md(
+            "03_知识/CycleB.md",
+            "---\nsuperseded_by: 03_知识/cyclea.md\n---\n# 环B\n\n环路B。\n",
+        )
+
+        entities = KnowledgeEntities(self.context)
+        # Canonical disk casing preserved in documents dict and resolved superseded_by target path.
+        self.assertIn(v3_rel, entities.documents)
+        self.assertEqual(v2_rel, entities.documents[v1_rel]["superseded_by"]["path"])
+        self.assertEqual(v3_rel, entities.documents[v2_rel]["superseded_by"]["path"])
+        self.assertEqual(v3_rel, entities.document_info("03_知识/finalspec_v3.md")["path"])
+        self.assertIsNone(entities.documents["03_知识/SelfLoop_Doc.md"]["superseded_by"])
+
+        from knowledge_bridge.retrieval import _latest_replacement
+        self.assertIsNone(_latest_replacement(entities, entities.document_info("03_知识/CycleA.md"), None, None))
+
+        svc = RetrievalService(self.context, vector_backend=False)
+        res = svc.search("独有旧词条大小写替代链测试", mode="keyword", scope="formal", limit=5)
+        self.assertTrue(res["results"])
+        self.assertEqual(v3_rel, res["results"][0]["source_path"])
+        self.assertTrue(res["results"][0]["canonical_redirect"])
+        self.assertEqual(
+            [{"from_path": v1_rel, "to_path": v3_rel, "title": "最终规范 V3", "reason": "已升级至最终规范"}],
+            res["ontology_routing"]["superseded_redirects"],
+        )
+
+        res_cycle = svc.search("闭环哨兵玄武", mode="keyword", scope="formal", limit=5)
+        self.assertEqual([], res_cycle["ontology_routing"]["superseded_redirects"])
+
 
 if __name__ == "__main__":
     unittest.main()

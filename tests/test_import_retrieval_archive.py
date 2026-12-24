@@ -153,6 +153,103 @@ class ImportRetrievalArchiveTests(unittest.TestCase):
             self.assertEqual(["部分归档"],[row["display_title"] for row in attention["items"]])
             self.assertEqual("归档需检查",attention["items"][0]["completeness"])
 
+    def test_wo131b_raw_chat_importer_guards_shallow_root_before_write_and_handles_shallow_dir(self):
+        from importers import raw_chat_importer
+
+        sample_text = (
+            "[MESSAGE 000001]\n[USER]\n你好\n"
+            "========================\n"
+            "[MESSAGE 000002]\n[ASSISTANT]\n收到\n"
+            "========================\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Shallow valid directory (< 3 parents above project_root): safely falls back to project_root.parent without IndexError.
+            shallow_src = root / "proj" / "raw" / "chat.txt"
+            shallow_src.parent.mkdir(parents=True)
+            shallow_src.write_text(sample_text, encoding="utf-8")
+
+            manifest = raw_chat_importer.import_chat(shallow_src, batch_size=50)
+            self.assertEqual(2, manifest["total_messages"])
+            self.assertTrue((root / "proj" / "00_原始文件" / "chat.txt").is_file())
+            self.assertTrue(manifest["source_file"].endswith("00_原始文件/chat.txt"))
+
+            # Verify <3 parents fallback branch directly without touching host root drive.
+            class _FakeShallowRoot:
+                def __init__(self, real_path: Path):
+                    self._p = real_path
+                    self.name = real_path.name
+                    self.parent = real_path.parent
+                    self.parents = (real_path.parent,)
+
+                def __truediv__(self, other):
+                    return self._p / other
+
+                def __fspath__(self):
+                    return str(self._p)
+
+                def __eq__(self, other):
+                    return self._p == getattr(other, "_p", other)
+
+            class _FakeSourceParent:
+                def __init__(self, real_parent: Path, fake_root):
+                    self._p = real_parent
+                    self.parent = fake_root
+
+                def __eq__(self, other):
+                    return self._p == getattr(other, "_p", other)
+
+            shallow2_src = root / "proj2" / "raw" / "chat2.txt"
+            shallow2_src.parent.mkdir(parents=True)
+            shallow2_src.write_text(sample_text, encoding="utf-8")
+
+            class _FakeSource:
+                def __init__(self, real_src: Path, fake_parent):
+                    self._p = real_src
+                    self.name = real_src.name
+                    self.parent = fake_parent
+
+                def resolve(self):
+                    return self
+
+                def read_bytes(self):
+                    return self._p.read_bytes()
+
+                def __fspath__(self):
+                    return str(self._p)
+
+            fake_proj2 = _FakeShallowRoot(root / "proj2")
+            fake_src2 = _FakeSource(shallow2_src, _FakeSourceParent(shallow2_src.parent, fake_proj2))
+            manifest2 = raw_chat_importer.import_chat(fake_src2, batch_size=50)
+            self.assertEqual("proj2/00_原始文件/chat2.txt", manifest2["source_file"])
+
+            # 2. Filesystem-root shallow path MUST fail with ValueError BEFORE any mkdir / copyfile / chmod(S_IREAD)!
+            bad_src = root / "bad.txt"
+            bad_src.write_text(sample_text, encoding="utf-8")
+
+            class _FakeFSRoot:
+                def __init__(self, p: Path):
+                    self._p = p
+                    self.name = ""
+                    self.parent = self
+                    self.parents = ()
+
+                def __truediv__(self, other):
+                    return self._p / other
+
+                def __eq__(self, other):
+                    return other is self
+
+            fs_root = _FakeFSRoot(root)
+            fake_root_src = _FakeSource(bad_src, _FakeSourceParent(root / "raw", fs_root))
+            with patch.object(raw_chat_importer.shutil, "copyfile", side_effect=AssertionError("must not copy")) as spy_copy, \
+                 patch.object(raw_chat_importer.os, "chmod", side_effect=AssertionError("must not chmod")) as spy_chmod:
+                with self.assertRaisesRegex(ValueError, "层级过浅"):
+                    raw_chat_importer.import_chat(fake_root_src, batch_size=50)
+            self.assertEqual(0, spy_copy.call_count)
+            self.assertEqual(0, spy_chmod.call_count)
+            self.assertFalse((root / "00_原始文件").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

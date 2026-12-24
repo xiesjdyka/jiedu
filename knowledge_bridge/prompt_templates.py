@@ -235,6 +235,34 @@ def project_audit_merge_prompt(context: WorkspaceContext) -> dict:
     }
 
 
+def inbox_organize_prompt(context: WorkspaceContext) -> str:
+    """Workspace-bound prompt for organizing standalone files in 99_收件箱/."""
+    return (
+        "【收件箱独立资料归位整理指令：仅提出待核对归位建议，不直接修改正式知识，不删改收件箱原件】\n"
+        + _wiki_workspace_binding(context)
+        + "默认优先通过统一整理入口 knowledge_organize(action, payload) 执行整理动作（若客户端处于 organizer/full 档也可直调同名独立工具）：\n"
+        + "1. 先调用 knowledge_organize(action='knowledge_wiki_status', payload={}) 核对返回的 workspace_id 与 workspace_root；任一不符、缺失或未连接本机时立即停止。\n"
+        + "2. 调用 knowledge_organize(action='organization_start', payload={'scope': 'inbox', 'folder': '99_收件箱', 'request_id': 'inbox-organize-<本次稳定标识>'}) 建立 99_收件箱/ 独立导入资料的可续读固定清单；"
+          "若客户端尚未获得 inbox（收件箱）范围读取权限，请如实告知用户前往「连接 AI」页开放收件箱读取权限并停止，不要越权绕过。\n"
+        + "3. 调用 knowledge_organize(action='organization_status', payload={'job_id': ..., 'offset': ...}) 按 next_offset 翻页取得完整清单，逐份识别可读文本/Markdown 与二进制原件；"
+          "对 PDF、Office 文档、图片等二进制原件，请读取其关联的 _派生知识/*.md 正文，禁止把未转换的二进制原件伪装成已读正文；OCR 派生正文中的数字、日期与表格需明确提示用户复核。\n"
+        + "4. 对待处理资料调用 knowledge_organize(action='organization_read', payload={'job_id': ..., 'source_path': ..., 'offset': ...}) 从实际 offset 连续读到 total_bytes，"
+          "并结合已授权只读查询（knowledge_search(scope='formal') / get_document / get_project_state）核对 02_项目/、03_知识/ 与 00_系统/项目总索引.md 中是否已有对应页面与完整字节 SHA-256。\n"
+        + "5. 逐份判断归位去向：项目背景、方案、规格或阶段进展归入 02_项目/ 对应项目页（必要时同步 00_系统/项目总索引.md）；"
+          "可跨项目复用的通用资料、手册与实战方法卡归入 03_知识/（有明确触发或排除条件时可按需附带可选 triggers/applies_when/not_when，禁止强行凑数）。"
+          "若多份收件箱资料内容重复、过时或与现有正式知识冲突，先列明差异与依据，未拍板或证据不足的条目写入目标页 ## 待确认 章节留白，禁止完形填空。\n"
+        + "6. 仅通过 request_knowledge_change 提交待 Owner 审核的归位/更新建议：顶层附当前 job_id，"
+          "evidence 严格遵循 organization_read 返回的 current_source_version 契约（仅填真实 source_path、version、byte_start、byte_end、quote，不伪造 snapshot_id / snapshot_job_id），"
+          "附完整拟议目标正文、正确的 action（更新已有页须读完整目标并填精确 expected_target_hash；新建须确认目标不存在并填 expected_target_hash='missing'）及稳定 request_id。"
+          "严禁直接写正式知识、自动批准或删除/移动 99_收件箱/ 原件。\n"
+        + "7. 每份完整读完并处理完毕的资料调用 knowledge_organize(action='organization_finish_source', payload={'job_id': ..., 'source_path': ..., 'outcome': 'processed'|'skipped'}) 记录真实结果；"
+          "未读完、权限受限或无可读取派生正文的条目不得伪装成 processed。\n"
+        + _CLASSIFICATION + "\n"
+        + "结束时请按文件汇总：已提交的归位建议清单及去向（02_项目/ 或 03_知识/）、跳过或缺少可读正文的资料及原因、仍待确认的冲突与留白项；"
+          "所有归位建议均留在界渡审核中心，由你核对确认后再保存为正式知识。"
+    )
+
+
 def startup_prompt_from_formal(workspace_root: Path) -> dict:
     """Build a bounded new-session prompt from only this workspace's formal files.
 

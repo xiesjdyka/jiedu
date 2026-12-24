@@ -864,7 +864,12 @@ def messages_with_progress(item, *, cache_root=None):
     if current_turn["steps"] or current_turn["user_idx"] is not None:
         turns.append(current_turn)
 
+    if not any(turn["user_idx"] is not None for turn in turns):
+        return [], [], 0
+
     for t_pos, turn in enumerate(turns):
+        if turn["user_idx"] is None:
+            continue
         is_last_turn = t_pos == len(turns) - 1
         steps = turn["steps"]
         last_assistant_pos = max(
