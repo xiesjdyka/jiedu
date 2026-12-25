@@ -61,63 +61,126 @@ def _same_volume(target, path):
     return path.stat().st_dev == target.parent.stat().st_dev
 
 
-def update_store(target, *, create=False, vault=None, local_data=None):
-    """Pin one verified same-volume location across workspace and program swaps."""
+def _is_managed_store_path(target, root, stem):
+    if root.is_relative_to(target) or target.is_relative_to(root):
+        return False
+    return (
+        root == target.with_name(target.name + '.updates')
+        or (root.name == stem and root.parent.name == 'update-maintenance')
+    )
+
+
+_MISSING_STORE_WINERRORS = frozenset({2, 3, 15, 21, 53, 67, 123, 161})
+
+
+def _is_missing_store_oserror(exc):
+    if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+        return True
+    winerror = getattr(exc, 'winerror', None)
+    return isinstance(winerror, int) and winerror in _MISSING_STORE_WINERRORS
+
+
+def _resolve_recorded_store(raw_text):
+    raw = str(raw_text or '').strip('\r\n')
+    if not raw:
+        raise ValueError('更新目录与安装目录的归属或卷不匹配')
+    candidate = Path(raw)
+    if not candidate.is_absolute() or '..' in candidate.parts:
+        raise ValueError('更新目录与安装目录的归属或卷不匹配')
+    try:
+        recorded = no_links(raw)
+    except ValueError:
+        raise
+    except OSError as exc:
+        if _is_missing_store_oserror(exc):
+            return Path(os.path.abspath(raw)), False
+        raise
+    try:
+        recorded.lstat()
+    except OSError as exc:
+        if _is_missing_store_oserror(exc):
+            return recorded, False
+        raise
+    return recorded, True
+
+
+def _write_locator(locator, root, *, replace=False):
+    locator.parent.mkdir(parents=True, exist_ok=True)
+    # Publish an entire locator or none, even on process interruption.
+    tmp = locator.with_suffix('.' + uuid.uuid4().hex + '.tmp')
+    try:
+        tmp.write_text(str(root), 'utf-8', newline='\n')
+        if replace:
+            os.replace(tmp, locator)
+        else:
+            os.link(tmp, locator)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def update_store(target, *, create=False, vault=None, local_data=None, maintenance_token=None):
+    """Pin one verified same-volume location independent of any user workspace."""
     target = no_links(target)
+    if target.parent == target:
+        raise ValueError('更新目录与安装目录的归属或卷不匹配')
     locator = _store_locator(target)
+    rebind_locator = False
     if locator.exists():
-        root = no_links(locator.read_text('utf-8'))
+        recorded, recorded_exists = _resolve_recorded_store(locator.read_text('utf-8'))
+        if not _is_managed_store_path(target, recorded, locator.stem):
+            raise ValueError('更新目录与安装目录的归属或卷不匹配')
+        if recorded_exists:
+            root = recorded
+        else:
+            from .update_quiesce import maintenance_identity, read_maintenance
+            maintenance = read_maintenance(target / '.jiedu' / 'program')
+            if maintenance:
+                allowed_self_draining = (
+                    isinstance(maintenance_token, str)
+                    and bool(maintenance_token)
+                    and maintenance.get('phase') == 'draining'
+                    and maintenance.get('token') == maintenance_token
+                    and maintenance.get('owner') == maintenance_identity(os.getpid())
+                )
+                if not allowed_self_draining:
+                    raise ValueError('更新维护正在进行中，不能重绑更新目录')
+            root = no_links(target.with_name(target.name + '.updates'))
+            if not create and not root.exists():
+                if not _is_managed_store_path(target, root, locator.stem) or not _same_volume(target, root):
+                    raise ValueError('更新目录与安装目录的归属或卷不匹配')
+                return root
+            rebind_locator = True
     else:
-        root = target.with_name(target.name + '.updates')
+        root = no_links(target.with_name(target.name + '.updates'))
         if not create and not root.exists():
-            return no_links(root)  # Nothing managed has been initialized yet.
-        candidates = []
-        if local_data and Path(local_data).name == 'control' and Path(local_data).parent.name == '.jiedu':
-            candidates.append(Path(local_data).parent)
-        if vault:
-            candidates.append(Path(vault) / '.jiedu')
-        appdata = locator.parent.parent
-        for candidate in ([*candidates, appdata] if create else []):
-            candidate = no_links(candidate)
-            if (candidate.is_dir() or candidate == appdata) and not candidate.is_relative_to(target) and _same_volume(target, candidate):
-                root = candidate / 'update-maintenance' / locator.stem
-                break
+            return root  # Nothing managed has been initialized yet.
     root = no_links(root)
-    if (root.is_relative_to(target) or target.is_relative_to(root) or not _same_volume(target, root)
-            or (root != target.with_name(target.name + '.updates') and
-                (root.name != locator.stem or root.parent.name != 'update-maintenance'))):
+    if not _is_managed_store_path(target, root, locator.stem) or not _same_volume(target, root):
         raise ValueError('更新目录与安装目录的归属或卷不匹配')
     marker = no_links(root / 'installation.txt')
-    if create and not root.exists() and not locator.exists():
+    if create and not root.exists() and (not locator.exists() or rebind_locator):
         root.mkdir(parents=True)
         with marker.open('x', encoding='utf-8') as stream:
             stream.write(str(target))
     if not marker.is_file() or marker.read_text('utf-8') != str(target):
         raise ValueError('更新目录已被占用或归属不匹配')
-    if create and not locator.exists():
-        locator.parent.mkdir(parents=True, exist_ok=True)
-        # Publish an entire locator or none, even on process interruption.
-        tmp = locator.with_suffix('.' + uuid.uuid4().hex + '.tmp')
-        try:
-            tmp.write_text(str(root), 'utf-8')
-            os.link(tmp, locator)
-        finally:
-            tmp.unlink(missing_ok=True)
+    if create and (not locator.exists() or rebind_locator):
+        _write_locator(locator, root, replace=rebind_locator)
     return root
 
 
-def transaction_paths(target, token, *, legacy=False):
+def transaction_paths(target, token, *, legacy=False, maintenance_token=None):
     if not re.fullmatch('[0-9a-f]{32}', token):
         raise ValueError('更新事务标识无效')
     target = no_links(target)
-    parent = target.parent if legacy else update_store(target)
+    parent = target.parent if legacy else update_store(target, maintenance_token=maintenance_token)
     return tuple(no_links(parent / name) for name in
                  ('.jiedu-update-' + token, target.name + '.previous-' + token,
                   target.name + '.failed-' + token))
 
 
-def transaction_roots(target):
-    return (update_store(target), target.parent)
+def transaction_roots(target, *, maintenance_token=None):
+    return (update_store(target, maintenance_token=maintenance_token), target.parent)
 
 
 def tree_inventory(root, *, excluded=()):
@@ -291,7 +354,7 @@ def verify_finished_trees(work, backup, job):
         raise ValueError('旧更新助手材料后来新增或变化，自动清理已暂停')
 
 
-def retention_plan(target):
+def retention_plan(target, *, maintenance_token=None):
     """Only old successful, fully attributed transactions may be retired.
 
     Failed or unresolved material blocks another full update; it is never
@@ -300,7 +363,7 @@ def retention_plan(target):
     """
     target = no_links(target)
     result = []
-    for work in (work for root in transaction_roots(target) for work in root.glob('.jiedu-update-*')):
+    for work in (work for root in transaction_roots(target, maintenance_token=maintenance_token) for work in root.glob('.jiedu-update-*')):
         no_links(work)
         file = work / 'job.json'
         if not file.is_file():
@@ -316,7 +379,8 @@ def retention_plan(target):
                 or job.get('format') != HANDOFF_FORMAT
                 or (work / 'helper-identity.txt').read_text('ascii').strip() != HANDOFF_FORMAT):
             raise ValueError('旧更新材料归属无法核验；请先审阅恢复材料，未删除任何内容')
-        _, backup, failed = transaction_paths(target, token, legacy=work.parent == target.parent)
+        _, backup, failed = transaction_paths(target, token, legacy=work.parent == target.parent,
+                                              maintenance_token=maintenance_token)
         try:
             state = json.loads((work / 'result.json').read_text('utf-8')).get('state')
         except (OSError, ValueError):
@@ -331,7 +395,7 @@ def retention_plan(target):
         result.append({'token': token, 'work': str(work), 'backup': str(backup),
                        'target': str(target), 'old_native_sha256': job.get('old_native_sha256')})
     attributed = {row['backup'] for row in result}
-    for backup in (b for root in transaction_roots(target) for b in root.glob(target.name + '.previous-*')):
+    for backup in (b for root in transaction_roots(target, maintenance_token=maintenance_token) for b in root.glob(target.name + '.previous-*')):
         if str(no_links(backup)) not in attributed:
             raise ValueError('发现未归属的回退目录；请先审阅，未删除任何内容')
     return result
@@ -488,15 +552,25 @@ def start_helper(request):
     launcher = Launcher(Path(request['program']))
     check_workspace_boundary(request['target'], launcher.vault,
                              selected=launcher.config_path.exists() or (Path(request['program']) / 'config.json').exists())
-    cleanup = retention_plan(request['target']) if request['kind'] == 'complete-installer' else []
+    cleanup = (
+        retention_plan(request['target'], maintenance_token=request['token'])
+        if request['kind'] == 'complete-installer'
+        else []
+    )
     if request['kind'] == 'complete-installer':
         verify_installation_inventory(request['program'])
     proof = launcher.snapshot_update_processes()
     if not proof.get('launch_id') or not proof.get('processes'):
         raise ValueError('无法核验当前服务身份，未关闭或安装任何程序')
     target = no_links(request['target'])
-    update_store(target, create=True, vault=launcher.vault, local_data=launcher.local_data)
-    work, backup, failed = transaction_paths(target, request['token'])
+    update_store(
+        target,
+        create=True,
+        vault=launcher.vault,
+        local_data=launcher.local_data,
+        maintenance_token=request['token'],
+    )
+    work, backup, failed = transaction_paths(target, request['token'], maintenance_token=request['token'])
     if work.exists():
         raise ValueError('更新助手目录已存在，请重新开始更新')
     host = _powershell(target)

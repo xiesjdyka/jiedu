@@ -4,6 +4,7 @@ import argparse
 import os
 import webbrowser
 from .bridge_launcher import Launcher
+from .package_layout import migrate_legacy_control_reference
 from .workspace import PROGRAM_ROOT
 
 
@@ -14,6 +15,8 @@ def main():
     args=parser.parse_args()
     launcher=None
     try:
+        if args.command in {"start", "restart"} and not os.environ.get("KNOWLEDGE_BRIDGE_LOCAL_DATA"):
+            migrate_legacy_control_reference(PROGRAM_ROOT)
         launcher=Launcher(PROGRAM_ROOT)
         getattr(launcher,args.command)()
         if args.command!='stop' and not args.no_open:

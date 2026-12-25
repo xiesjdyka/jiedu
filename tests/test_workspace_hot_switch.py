@@ -2035,5 +2035,647 @@ class WorkspaceHotSwitchAuditRegressionTests(_HotSwitchEnvMixin, unittest.TestCa
                 self._cleanup_env(env_patch2)
 
 
+class ControlReferenceMigrationTests(unittest.TestCase):
+    """WO-132-A regression suite: atomic control migration, delete-A survival, and MCP redirect."""
+
+    def tearDown(self) -> None:
+        from knowledge_bridge import package_layout
+        package_layout._invalidate_migration_cache()
+        workspace._reset_runtime_for_tests(clear_hooks=False)
+        web._STATUS_CACHE.invalidate()
+        web._WIKI_SNAPSHOT.invalidate()
+
+    @staticmethod
+    def _tree_hashes(root: Path) -> dict[str, str]:
+        import hashlib
+        snapshot: dict[str, str] = {}
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                snapshot[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return snapshot
+
+    @staticmethod
+    def _build_legacy_app(base: Path, ws_a: workspace.WorkspaceContext, *, layout: str = "jiedu-application-v1") -> tuple[Path, Path, Path]:
+        app_pkg = base / "app" / ".jiedu"
+        program = app_pkg / "program"
+        program.mkdir(parents=True, exist_ok=True)
+        py_bin = app_pkg / "runtime" / "python" / "python.exe"
+        py_bin.parent.mkdir(parents=True, exist_ok=True)
+        py_bin.write_bytes(b"")
+        pkg_payload = {
+            "format_version": 1,
+            "layout": layout,
+            "program": "program",
+            "control": "control",
+            "python": "runtime/python/python.exe",
+        }
+        if layout == "jiedu-self-contained-v1":
+            pkg_payload["workspace"] = ".."
+        (app_pkg / "package.json").write_text(json.dumps(pkg_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        old_control = ws_a.root / ".jiedu" / "control"
+        old_control.mkdir(parents=True, exist_ok=True)
+        (app_pkg / "control-reference.json").write_text(
+            json.dumps({
+                "format": "jiedu-workspace-connection-v1",
+                "workspace": str(ws_a.root.resolve()),
+                "workspace_id": ws_a.workspace_id,
+            }, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        return app_pkg, program, old_control
+
+    def test_legacy_control_migration_end_to_end_switch_delete_a_and_cold_start_b(self):
+        from knowledge_bridge import client_access, package_layout, windows_trust
+
+        with tempfile.TemporaryDirectory(prefix="jiedu-wo132a-e2e-") as tmp:
+            base = Path(tmp)
+            ws_a = _make_workspace(base, "ws-a", "Alpha Legacy Doc")
+            ws_b = _make_workspace(base, "ws-b", "Beta Target Doc")
+            app_pkg, program, old_control = self._build_legacy_app(base, ws_a)
+
+            # Populate full legacy control assets + transient runtime files.
+            (old_control / "knowledge-base.json").write_text(
+                json.dumps({
+                    "vault_path": "@package-workspace",
+                    "workspace_id": ws_a.workspace_id,
+                    "core_files": [],
+                    "initialized": True,
+                }, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            (old_control / "bridge-settings.json").write_text(
+                json.dumps({"console": {"host": "127.0.0.1", "port": 8765}}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            (old_control / "device-keys").mkdir()
+            (old_control / "device-keys" / f"{ws_a.workspace_id}.json").write_text(
+                json.dumps({"format": 1, "workspace_id": ws_a.workspace_id, "sealed": "synthetic-dpapi"}) + "\n",
+                encoding="utf-8",
+            )
+            reg_old = client_access.ClientIdentityRegistry(ws_a, root=old_control / "client-identities")
+            paired = reg_old.create("codex_legacy", "Codex Legacy", "codex", "stdio")
+            (old_control / "client-config").mkdir()
+            (old_control / "client-config" / "audit.jsonl").write_text('{"action":"install"}\n', encoding="utf-8")
+            (old_control / "codex-adapter").mkdir()
+            (old_control / "codex-adapter" / "state.json").write_text('{"cursor":42}\n', encoding="utf-8")
+            (old_control / "software-update").mkdir()
+            (old_control / "software-update" / "reminder.json").write_text('{"remind_at":123}\n', encoding="utf-8")
+            runtime = old_control / "runtime"
+            runtime.mkdir()
+            (runtime / "runtime-profile.json").write_text(
+                json.dumps({"version": 1, "model_precision": "fp32", "embedding_batch_size": 32}) + "\n",
+                encoding="utf-8",
+            )
+            for transient in (
+                "launcher.lock",
+                "process-console-deadbeef.json",
+                "process-watch-deadbeef.json",
+                "update-stop.json",
+                "update-stop-abc-native.json",
+                "bridge-runtime.json",
+                "workspace-switch.json",
+                "workspace-switch-ack-op1.json",
+            ):
+                (runtime / transient).write_text("{}", encoding="utf-8")
+
+            before_a_snapshot = self._tree_hashes(old_control)
+
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(base / "appdata")}):
+                result = package_layout.migrate_legacy_control_reference(program)
+                self.assertEqual("migrated", result["status"])
+                self.assertTrue(result["expanded_package_workspace"])
+
+                # Top-level .jiedu/ stays clean; reference deleted; A completely untouched.
+                self.assertEqual({"package.json", "program", "runtime", "control"}, {p.name for p in app_pkg.iterdir()})
+                self.assertEqual(before_a_snapshot, self._tree_hashes(old_control))
+
+                native_control = app_pkg / "control"
+                self.assertEqual(native_control.resolve(), package_layout.component("control", program))
+                migrated_kb = json.loads((native_control / "knowledge-base.json").read_text("utf-8"))
+                self.assertEqual(str(ws_a.root.resolve()), migrated_kb["vault_path"])
+
+                # Migration receipt & backup live strictly inside native control/.
+                marker = json.loads((native_control / "control-migrated.json").read_text("utf-8"))
+                self.assertEqual("jiedu-control-migrated-v1", marker["format"])
+                self.assertEqual(str(old_control.resolve()), marker["from_control"])
+                self.assertEqual(str(ws_a.root.resolve()), marker["from_workspace"])
+                self.assertEqual(ws_a.workspace_id, marker["workspace_id"])
+                self.assertTrue((native_control / "legacy-control-reference.json").is_file())
+
+                # Persistent assets & runtime-profile.json preserved; transient runtime files skipped.
+                self.assertTrue((native_control / "device-keys" / f"{ws_a.workspace_id}.json").is_file())
+                self.assertTrue((native_control / "client-identities" / "verifier.key").is_file())
+                self.assertTrue((native_control / "client-config" / "audit.jsonl").is_file())
+                self.assertTrue((native_control / "codex-adapter" / "state.json").is_file())
+                self.assertTrue((native_control / "software-update" / "reminder.json").is_file())
+                self.assertTrue((native_control / "runtime" / "runtime-profile.json").is_file())
+                for transient in (
+                    "launcher.lock",
+                    "process-console-deadbeef.json",
+                    "process-watch-deadbeef.json",
+                    "update-stop.json",
+                    "update-stop-abc-native.json",
+                    "bridge-runtime.json",
+                    "workspace-switch.json",
+                    "workspace-switch-ack-op1.json",
+                ):
+                    self.assertFalse((native_control / "runtime" / transient).exists(), transient)
+
+                # Idempotent re-run via function and CLI.
+                self.assertEqual("skipped", package_layout.migrate_legacy_control_reference(program)["status"])
+                self.assertEqual(0, package_layout.main(["migrate-control", "--program", str(program)]))
+
+                # External MCP holding old KNOWLEDGE_BRIDGE_LOCAL_DATA seamlessly verifies identity.
+                with patch.object(workspace, "PROGRAM_ROOT", program), patch.dict(
+                    os.environ,
+                    {"KNOWLEDGE_BRIDGE_LOCAL_DATA": str(old_control.resolve()).lower() + "/"},
+                    clear=False,
+                ):
+                    self.assertEqual(native_control.resolve(), workspace.local_path().resolve())
+                    reg_migrated = client_access.ClientIdentityRegistry(ws_a)
+                    self.assertEqual((native_control / "client-identities").resolve(), reg_migrated.root)
+                    auth = reg_migrated.authenticate("codex_legacy", paired["secret"], mark_seen=False)
+                    self.assertTrue(auth.authenticated)
+
+                # Hot-switch A -> B after migration writes real path (not @package-workspace) and zero legacy warning.
+                env_patch = patch.dict(
+                    os.environ,
+                    {
+                        "KNOWLEDGE_BRIDGE_VAULT": str(ws_a.root.resolve()),
+                        "KNOWLEDGE_BRIDGE_LOCAL_DATA": str(native_control.resolve()),
+                        "KNOWLEDGE_BRIDGE_PROTECTION_TEST_MODE": "1",
+                    },
+                    clear=False,
+                )
+                env_patch.start()
+                os.environ.pop("KNOWLEDGE_BRIDGE_LAUNCH_ID", None)
+                try:
+                    workspace.switch_runtime_workspace(ws_a, local_data=native_control, notify=False)
+                    with patch.object(web, "ROOT", program), patch.object(workspace, "PROGRAM_ROOT", program), \
+                         patch.object(windows_trust, "verify_current_user_peer", return_value=None):
+                        with TestClient(web.app, base_url=ORIGIN, client=("127.0.0.1", 50000)) as client:
+                            headers = _device_owner_headers(client)
+                            r_sw = client.post(
+                                "/api/knowledge-base/switch",
+                                json={"path": str(ws_b.root), "owner_confirmed": True},
+                                headers=headers,
+                            )
+                            self.assertEqual(202, r_sw.status_code)
+                            done = _poll_switch(client, r_sw.json()["operation_id"])
+                            self.assertEqual("completed", done["status"])
+                            self.assertFalse(any("仍存放程序设置" in w for w in done["warnings"]), done["warnings"])
+                            saved_kb = json.loads((native_control / "knowledge-base.json").read_text("utf-8"))
+                            self.assertEqual(str(ws_b.root.resolve()), saved_kb["vault_path"])
+                            self.assertNotEqual("@package-workspace", saved_kb["vault_path"])
+                finally:
+                    workspace._reset_runtime_for_tests(clear_hooks=False)
+                    env_patch.stop()
+
+                # Completely remove old workspace A; cold startup must load workspace B cleanly.
+                shutil.rmtree(ws_a.root)
+                self.assertFalse(ws_a.root.exists())
+                cold_control = package_layout.component("control", program)
+                self.assertEqual(native_control.resolve(), cold_control)
+                cold_vault = workspace.resolve_workspace_root(program, cold_control)
+                self.assertEqual(ws_b.root.resolve(), cold_vault)
+                loaded_b = workspace.load_workspace(cold_vault)
+                self.assertEqual(ws_b.workspace_id, loaded_b.workspace_id)
+
+                # Even after A is deleted, old KNOWLEDGE_BRIDGE_LOCAL_DATA still redirects cleanly.
+                self.assertEqual(
+                    native_control.resolve(),
+                    package_layout.resolve_migrated_local_data(str(old_control), program),
+                )
+
+    def test_external_mcp_redirect_dynamic_stat_awareness_and_test_isolation(self):
+        from knowledge_bridge import package_layout
+        from knowledge_bridge.bridge_launcher import Launcher
+
+        with tempfile.TemporaryDirectory(prefix="jiedu-wo132a-redirect-") as tmp:
+            base = Path(tmp)
+            ws_a = _make_workspace(base, "ws-a", "Doc A")
+            app_pkg, program, old_control = self._build_legacy_app(base, ws_a)
+            unrelated_tmp = base / "isolated-test-local"
+            unrelated_tmp.mkdir()
+
+            # Before migration (control-reference.json still exists), no redirect happens.
+            self.assertEqual(
+                old_control.resolve(),
+                package_layout.resolve_migrated_local_data(old_control, program),
+            )
+
+            # Real stat-cache invalidation test (WITHOUT calling _invalidate_migration_cache):
+            # 1. Remove reference while native control/ does not exist yet -> populates negative cache.
+            ref_backup = (app_pkg / "control-reference.json").read_text("utf-8")
+            (app_pkg / "control-reference.json").unlink()
+            self.assertEqual(
+                old_control.resolve(),
+                package_layout.resolve_migrated_local_data(old_control, program),
+            )
+
+            # 2. External process creates native control/ + control-migrated.json -> cache refreshes via stat.
+            native_control = (app_pkg / "control").resolve()
+            native_control.mkdir(parents=True, exist_ok=True)
+            marker_path = native_control / "control-migrated.json"
+            marker_path.write_text(
+                json.dumps({
+                    "format": "jiedu-control-migrated-v1",
+                    "from_control": str(old_control.resolve()),
+                    "from_workspace": str(ws_a.root.resolve()),
+                    "workspace_id": ws_a.workspace_id,
+                    "migrated_at": "2026-12-25T00:00:00+00:00",
+                }) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                native_control,
+                package_layout.resolve_migrated_local_data(str(old_control).upper(), program),
+            )
+
+            # 3. Transient OSError during marker read MUST NOT poison the negative cache.
+            alt_old = (base / "ws-a-alt" / ".jiedu" / "control").resolve()
+            marker_path.write_text(
+                json.dumps({
+                    "format": "jiedu-control-migrated-v1",
+                    "from_control": str(alt_old),
+                    "from_workspace": str(ws_a.root.resolve()),
+                    "workspace_id": ws_a.workspace_id,
+                    "migrated_at": "2026-12-25T00:00:01+00:00",
+                }) + "\n",
+                encoding="utf-8",
+            )
+            orig_read_text = Path.read_text
+            def transient_lock(self_p, *args, **kwargs):
+                if self_p.name == "control-migrated.json":
+                    raise PermissionError("transient av lock")
+                return orig_read_text(self_p, *args, **kwargs)
+            with patch.object(Path, "read_text", transient_lock):
+                self.assertEqual(alt_old, package_layout.resolve_migrated_local_data(alt_old, program))
+            # Next call succeeds without any manual cache clear.
+            self.assertEqual(native_control, package_layout.resolve_migrated_local_data(alt_old, program))
+
+            # 4. Tampered parent-traversal root ("C:\\a\\..") and empty input never redirect.
+            marker_path.write_text(
+                json.dumps({
+                    "format": "jiedu-control-migrated-v1",
+                    "from_control": str(Path(base.anchor) / "x" / ".."),
+                    "from_workspace": str(ws_a.root.resolve()),
+                    "workspace_id": ws_a.workspace_id,
+                    "migrated_at": "2026-12-25T00:00:02+00:00",
+                }) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(Path(base.anchor), package_layout.resolve_migrated_local_data(base.anchor, program))
+            self.assertEqual(Path.cwd().resolve(), package_layout.resolve_migrated_local_data("", program))
+
+            # 5. Deleting control-migrated.json invalidates redirect; restoring valid marker re-enables it.
+            marker_path.unlink()
+            self.assertEqual(alt_old, package_layout.resolve_migrated_local_data(alt_old, program))
+
+            # Restore legacy state and run full migration for Launcher / workspace checks.
+            shutil.rmtree(native_control)
+            (app_pkg / "control-reference.json").write_text(ref_backup, encoding="utf-8")
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(base / "appdata")}):
+                package_layout.migrate_legacy_control_reference(program)
+
+            with patch.object(workspace, "PROGRAM_ROOT", program), patch.dict(
+                os.environ,
+                {"KNOWLEDGE_BRIDGE_LOCAL_DATA": str(old_control), "KNOWLEDGE_BRIDGE_VAULT": ""},
+                clear=False,
+            ):
+                self.assertEqual(native_control, workspace.local_path().resolve())
+                launcher = Launcher(program)
+                self.assertEqual(native_control, launcher.local_data)
+
+            # Isolation red line: arbitrary tempfile or non-matching path NEVER redirects.
+            with patch.object(workspace, "PROGRAM_ROOT", program), patch.dict(
+                os.environ,
+                {"KNOWLEDGE_BRIDGE_LOCAL_DATA": str(unrelated_tmp), "KNOWLEDGE_BRIDGE_VAULT": ""},
+                clear=False,
+            ):
+                self.assertEqual(unrelated_tmp.resolve(), workspace.local_path().resolve())
+                launcher_iso = Launcher(program)
+                self.assertEqual(unrelated_tmp.resolve(), launcher_iso.local_data)
+
+            # Source-repo (unpackaged) PROGRAM_ROOT never redirects.
+            self.assertEqual(
+                old_control.resolve(),
+                package_layout.resolve_migrated_local_data(old_control, Path(__file__).resolve().parents[1]),
+            )
+
+            # ContextVar local_data_override takes precedence over env redirect.
+            with patch.object(workspace, "PROGRAM_ROOT", program), patch.dict(
+                os.environ,
+                {"KNOWLEDGE_BRIDGE_LOCAL_DATA": str(old_control), "KNOWLEDGE_BRIDGE_VAULT": ""},
+                clear=False,
+            ), workspace.local_data_override(unrelated_tmp):
+                self.assertEqual(unrelated_tmp.resolve(), workspace.local_path().resolve())
+
+            # Re-introducing control-reference.json immediately disables redirect.
+            (app_pkg / "control-reference.json").write_text(ref_backup, encoding="utf-8")
+            self.assertEqual(old_control.resolve(), package_layout.resolve_migrated_local_data(old_control, program))
+
+    def test_migration_portable_noop_target_conflict_empty_takeover_and_rollback(self):
+        from knowledge_bridge import package_layout
+
+        with tempfile.TemporaryDirectory(prefix="jiedu-wo132a-edge-") as tmp:
+            base = Path(tmp)
+            ws_a = _make_workspace(base, "ws-a", "Doc A")
+
+            # 1. Portable layout (jiedu-self-contained-v1) is strictly a no-op.
+            portable_pkg, portable_prog, _ = self._build_legacy_app(
+                base / "portable", ws_a, layout="jiedu-self-contained-v1"
+            )
+            res_portable = package_layout.migrate_legacy_control_reference(portable_prog)
+            self.assertEqual("skipped", res_portable["status"])
+            self.assertEqual("not_application_layout", res_portable["reason"])
+            self.assertTrue((portable_pkg / "control-reference.json").is_file())
+
+            # 2. Target conflict protection (strict 1A): any user file or non-empty runtime/ refuses overwrite.
+            app_pkg, program, old_control = self._build_legacy_app(base / "conflict", ws_a)
+            (old_control / "knowledge-base.json").write_text(
+                json.dumps({"vault_path": "@package-workspace", "workspace_id": ws_a.workspace_id}) + "\n",
+                encoding="utf-8",
+            )
+            target_control = app_pkg / "control"
+            (target_control / "runtime").mkdir(parents=True)
+            (target_control / "runtime" / "launcher.lock").write_bytes(b"")
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(base / "appdata")}):
+                with self.assertRaisesRegex(ValueError, "拒绝覆盖"):
+                    package_layout.migrate_legacy_control_reference(program)
+                self.assertTrue((app_pkg / "control-reference.json").is_file())
+                self.assertTrue((target_control / "runtime" / "launcher.lock").is_file())
+
+                (target_control / "runtime" / "launcher.lock").unlink()
+                (target_control / "bridge-settings.json").write_text('{"console":{"port":8765}}\n', encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "拒绝覆盖"):
+                    package_layout.migrate_legacy_control_reference(program)
+                self.assertTrue((target_control / "bridge-settings.json").is_file())
+                (target_control / "bridge-settings.json").unlink()
+
+                # 3. Active update-stop.json and active maintenance lock block migration.
+                with patch("knowledge_bridge.update_quiesce.read_maintenance", return_value={"token": "a" * 32, "phase": "helper"}):
+                    with self.assertRaisesRegex(RuntimeError, "维护更新"):
+                        package_layout.migrate_legacy_control_reference(program)
+
+                now_ts = time.time()
+                (old_control / "runtime").mkdir(exist_ok=True)
+                (old_control / "runtime" / "update-stop.json").write_text(
+                    json.dumps({
+                        "schema": 1,
+                        "format": "jiedu-update-stop-v1",
+                        "token": "a" * 32,
+                        "launch_id": "b" * 32,
+                        "bridge_dir": str(program.resolve()),
+                        "local_data": str(old_control.resolve()),
+                        "roles": ["console", "watch", "native"],
+                        "created_at_epoch": now_ts - 5,
+                        "expires_at_epoch": now_ts + 300,
+                    }),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(RuntimeError, "软件更新正在安全退出"):
+                    package_layout.migrate_legacy_control_reference(program)
+                (old_control / "runtime" / "update-stop.json").unlink()
+
+                # 3b. Symlink/junction on target control or inside source tree is rejected before any move.
+                orig_is_link = package_layout._is_link_or_junction
+                with patch.object(
+                    package_layout,
+                    "_is_link_or_junction",
+                    side_effect=lambda p: True if p.resolve() == target_control.resolve() else orig_is_link(p),
+                ):
+                    with self.assertRaisesRegex(ValueError, "符号链接|目录联接"):
+                        package_layout.migrate_legacy_control_reference(program)
+                with patch.object(
+                    package_layout,
+                    "_is_link_or_junction",
+                    side_effect=lambda p: True if p.name == "knowledge-base.json" else orig_is_link(p),
+                ):
+                    with self.assertRaisesRegex(ValueError, "符号链接"):
+                        package_layout.migrate_legacy_control_reference(program)
+                self.assertEqual([], list(app_pkg.glob("control.migrating-*")))
+
+                # 4. Mid-flight copy failure cleans staging and leaves reference & empty runtime/ intact.
+                with patch.object(package_layout.shutil, "copy2", side_effect=OSError("disk full")):
+                    with self.assertRaisesRegex(OSError, "disk full"):
+                        package_layout.migrate_legacy_control_reference(program)
+                self.assertEqual([], list(app_pkg.glob("control.migrating-*")))
+                self.assertTrue((app_pkg / "control-reference.json").is_file())
+                self.assertTrue((target_control / "runtime").is_dir())
+
+                # 5. Unlink failure after promotion rolls back target_control & displaced cleanly.
+                orig_unlink = Path.unlink
+                def fail_ref_unlink(self_path, *args, **kwargs):
+                    if self_path.name == "control-reference.json":
+                        raise PermissionError("locked reference")
+                    return orig_unlink(self_path, *args, **kwargs)
+
+                with patch.object(Path, "unlink", fail_ref_unlink):
+                    with self.assertRaisesRegex(PermissionError, "locked reference"):
+                        package_layout.migrate_legacy_control_reference(program)
+                self.assertEqual([], list(app_pkg.glob("control.migrating-*")))
+                self.assertEqual([], list(app_pkg.glob("control.displaced-*")))
+                self.assertTrue((app_pkg / "control-reference.json").is_file())
+                self.assertTrue((target_control / "runtime").is_dir())
+                self.assertFalse((target_control / "control-migrated.json").exists())
+
+                # 6. Retry cleans orphaned empty displaced dir, takes over empty runtime/ and completes migration.
+                orphan_displaced = app_pkg / "control.displaced-deadbeef"
+                orphan_displaced.mkdir()
+                ok = package_layout.migrate_legacy_control_reference(program)
+                self.assertEqual("migrated", ok["status"])
+                self.assertFalse((app_pkg / "control-reference.json").exists())
+                self.assertEqual([], list(app_pkg.glob("control.migrating-*")))
+                self.assertEqual([], list(app_pkg.glob("control.displaced-*")))
+                self.assertTrue((target_control / "control-migrated.json").is_file())
+
+            # 7. Pure empty target_control (without runtime/) also cleanly migrates.
+            app_pkg2, program2, old_control2 = self._build_legacy_app(base / "empty-target", ws_a)
+            (app_pkg2 / "control").mkdir()
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(base / "appdata")}):
+                res2 = package_layout.migrate_legacy_control_reference(program2)
+                self.assertEqual("migrated", res2["status"])
+                self.assertEqual({"package.json", "program", "runtime", "control"}, {p.name for p in app_pkg2.iterdir()})
+
+    def test_migration_power_loss_resume_transient_retry_p2_guards_and_desktop_launcher(self):
+        from unittest.mock import MagicMock
+        from knowledge_bridge import desktop_launcher, package_layout
+
+        with tempfile.TemporaryDirectory(prefix="jiedu-wo132a-p1p2-") as tmp:
+            base = Path(tmp)
+            ws_a = _make_workspace(base, "ws-a", "Power Loss Doc")
+            app_pkg, program, old_control = self._build_legacy_app(base / "resume", ws_a)
+            (old_control / "knowledge-base.json").write_text(
+                json.dumps({"vault_path": "@package-workspace", "workspace_id": ws_a.workspace_id}) + "\n",
+                encoding="utf-8",
+            )
+            (old_control / "bridge-settings.json").write_text('{"console":{"port":8765}}\n', encoding="utf-8")
+            ref_path = app_pkg / "control-reference.json"
+            original_ref_bytes = ref_path.read_bytes()
+
+            # 1. Transient Windows lock retries on os.replace (winerror=32) and ref unlink (winerror=5).
+            replace_attempts = {"n": 0}
+            unlink_attempts = {"n": 0}
+            real_replace = package_layout.os.replace
+            real_unlink = Path.unlink
+
+            def flaky_replace(src, dst):
+                replace_attempts["n"] += 1
+                if replace_attempts["n"] <= 2:
+                    raise PermissionError(13, "sharing violation", None, 32)
+                return real_replace(src, dst)
+
+            def flaky_unlink(self_p, *args, **kwargs):
+                if self_p.name == "control-reference.json":
+                    unlink_attempts["n"] += 1
+                    if unlink_attempts["n"] <= 2:
+                        raise PermissionError(13, "access denied", None, 5)
+                return real_unlink(self_p, *args, **kwargs)
+
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(base / "appdata")}), \
+                 patch.object(package_layout.os, "replace", side_effect=flaky_replace), \
+                 patch.object(Path, "unlink", flaky_unlink), \
+                 patch.object(package_layout.time, "sleep") as sleep_mock:
+                res = package_layout.migrate_legacy_control_reference(program)
+            self.assertEqual("migrated", res["status"])
+            self.assertEqual(3, replace_attempts["n"])
+            self.assertEqual(3, unlink_attempts["n"])
+            self.assertEqual(4, sleep_mock.call_count)
+            target_control = app_pkg / "control"
+            self.assertEqual(original_ref_bytes, (target_control / "legacy-control-reference.json").read_bytes())
+
+            # 2. Simulate power loss after target_control promotion before control-reference.json was unlinked.
+            ref_path.write_bytes(original_ref_bytes)
+            orphan_mig = app_pkg / "control.migrating-orphan1"
+            orphan_mig.mkdir()
+            orphan_disp = app_pkg / "control.displaced-orphan1"
+            (orphan_disp / "runtime").mkdir(parents=True)
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(base / "appdata")}):
+                resumed = package_layout.migrate_legacy_control_reference(program)
+            self.assertEqual("migrated", resumed["status"])
+            self.assertTrue(resumed.get("resumed_finalization"))
+            self.assertFalse(ref_path.exists())
+            self.assertFalse(orphan_mig.exists())
+            self.assertFalse(orphan_disp.exists())
+            self.assertTrue((target_control / "bridge-settings.json").is_file())
+
+            # 3. Strict 1A negative checks: byte mismatch on legacy-control-reference.json or link inside target refuses resume.
+            ref_path.write_bytes(original_ref_bytes + b" ")
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(base / "appdata")}):
+                with self.assertRaisesRegex(ValueError, "拒绝覆盖"):
+                    package_layout.migrate_legacy_control_reference(program)
+            ref_path.write_bytes(original_ref_bytes)
+            orig_is_link = package_layout._is_link_or_junction
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(base / "appdata")}), patch.object(
+                package_layout,
+                "_is_link_or_junction",
+                side_effect=lambda p: True if p.name == "bridge-settings.json" else orig_is_link(p),
+            ):
+                with self.assertRaisesRegex(ValueError, "拒绝覆盖"):
+                    package_layout.migrate_legacy_control_reference(program)
+            ref_path.unlink()
+
+            # 4. P2 guards: Path("") / Path(".") never redirect even if cwd matches from_control;
+            #    bool format_version/schema & non-str token/launch_id & linked runtime dir are rejected.
+            orig_cwd = os.getcwd()
+            try:
+                os.chdir(old_control)
+                self.assertEqual(old_control.resolve(), package_layout.resolve_migrated_local_data(Path(""), program))
+                self.assertEqual(old_control.resolve(), package_layout.resolve_migrated_local_data(Path("."), program))
+                self.assertEqual(old_control.resolve(), package_layout.resolve_migrated_local_data(".", program))
+            finally:
+                os.chdir(orig_cwd)
+
+            pkg_json_path = app_pkg / "package.json"
+            saved_pkg_json = pkg_json_path.read_text("utf-8")
+            pkg_json_path.write_text(
+                json.dumps({"format_version": True, "layout": "jiedu-application-v1", "program": "program", "control": "control"}),
+                encoding="utf-8",
+            )
+            self.assertEqual(old_control.resolve(), package_layout.resolve_migrated_local_data(old_control, program))
+            with self.assertRaisesRegex(ValueError, "Unsupported Jiedu package layout"):
+                package_layout.package_root(program)
+            pkg_json_path.write_text(saved_pkg_json, encoding="utf-8")
+
+            now_ts = time.time()
+            (old_control / "runtime").mkdir(exist_ok=True)
+            stop_file = old_control / "runtime" / "update-stop.json"
+            stop_file.write_text(
+                json.dumps({
+                    "schema": True,
+                    "format": "jiedu-update-stop-v1",
+                    "token": "a" * 32,
+                    "launch_id": "b" * 32,
+                    "bridge_dir": str(program.resolve()),
+                    "local_data": str(old_control.resolve()),
+                    "roles": ["console"],
+                    "created_at_epoch": now_ts - 5,
+                    "expires_at_epoch": now_ts + 300,
+                }),
+                encoding="utf-8",
+            )
+            self.assertFalse(package_layout._has_active_update_stop(old_control, program))
+            stop_file.write_text(
+                json.dumps({
+                    "schema": 1,
+                    "format": "jiedu-update-stop-v1",
+                    "token": 12345,
+                    "launch_id": "b" * 32,
+                    "bridge_dir": str(program.resolve()),
+                    "local_data": str(old_control.resolve()),
+                    "roles": ["console"],
+                    "created_at_epoch": now_ts - 5,
+                    "expires_at_epoch": now_ts + 300,
+                }),
+                encoding="utf-8",
+            )
+            self.assertFalse(package_layout._has_active_update_stop(old_control, program))
+            stop_file.write_text(
+                json.dumps({
+                    "schema": 1,
+                    "format": "jiedu-update-stop-v1",
+                    "token": "a" * 32,
+                    "launch_id": "b" * 32,
+                    "bridge_dir": str(program.resolve()),
+                    "local_data": str(old_control.resolve()),
+                    "roles": ["console"],
+                    "created_at_epoch": now_ts - 5,
+                    "expires_at_epoch": now_ts + 300,
+                }),
+                encoding="utf-8",
+            )
+            with patch.object(
+                package_layout,
+                "_is_link_or_junction",
+                side_effect=lambda p: True if p.resolve() == (old_control / "runtime").resolve() else orig_is_link(p),
+            ):
+                self.assertFalse(package_layout._has_active_update_stop(old_control, program))
+
+            # 5. desktop_launcher.main(): migrates ONLY on start/restart without KNOWLEDGE_BRIDGE_LOCAL_DATA override.
+            fake_launcher = MagicMock()
+            fake_launcher.settings.return_value = {"console": {"port": 8765}}
+            with patch.object(desktop_launcher, "Launcher", return_value=fake_launcher), \
+                 patch.object(desktop_launcher.webbrowser, "open"), \
+                 patch.object(desktop_launcher, "migrate_legacy_control_reference") as mig_mock:
+                with patch.dict(os.environ, {"KNOWLEDGE_BRIDGE_LOCAL_DATA": ""}, clear=False):
+                    with patch("sys.argv", ["jiedu", "start", "--no-open"]):
+                        self.assertEqual(0, desktop_launcher.main())
+                    self.assertEqual(1, mig_mock.call_count)
+
+                    with patch("sys.argv", ["jiedu", "restart", "--no-open"]):
+                        self.assertEqual(0, desktop_launcher.main())
+                    self.assertEqual(2, mig_mock.call_count)
+
+                    with patch("sys.argv", ["jiedu", "stop", "--no-open"]):
+                        self.assertEqual(0, desktop_launcher.main())
+                    self.assertEqual(2, mig_mock.call_count)
+
+                with patch.dict(os.environ, {"KNOWLEDGE_BRIDGE_LOCAL_DATA": str(base / "override")}, clear=False):
+                    with patch("sys.argv", ["jiedu", "start", "--no-open"]):
+                        self.assertEqual(0, desktop_launcher.main())
+                    self.assertEqual(2, mig_mock.call_count)
+
+
 if __name__ == "__main__":
     unittest.main()

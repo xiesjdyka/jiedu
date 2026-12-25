@@ -15,7 +15,7 @@ from typing import Callable
 
 
 from ._lazy_paths import lazy_paths
-from .package_layout import component, connected_workspace, package_root
+from .package_layout import component, connected_workspace, package_root, resolve_migrated_local_data
 
 PROGRAM_ROOT = Path(__file__).resolve().parents[1]
 STANDARD_DIRS = ("00_系统", "01_当前状态", "02_项目", "03_知识", "90_原始档案", "99_收件箱")
@@ -44,7 +44,7 @@ def _resolve_local_data_root(_get=None) -> Path:
         return pinned
     env = os.environ.get("KNOWLEDGE_BRIDGE_LOCAL_DATA")
     if env:
-        return Path(env).expanduser().resolve()
+        return resolve_migrated_local_data(Path(env).expanduser(), PROGRAM_ROOT)
     return Path(component("control", PROGRAM_ROOT) or (PROGRAM_ROOT / "data")).expanduser().resolve()
 
 

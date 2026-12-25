@@ -14,7 +14,7 @@ from .process_runtime import atomic_json, identity, matches, terminate_owned, la
 from datetime import datetime, timezone
 from pathlib import Path
 from .workspace import resolve_workspace_root
-from .package_layout import component, python_executable
+from .package_layout import component, python_executable, resolve_migrated_local_data
 
 
 def now(): return datetime.now(timezone.utc).isoformat()
@@ -23,9 +23,14 @@ def now(): return datetime.now(timezone.utc).isoformat()
 class Launcher:
     def __init__(self, bridge_dir: Path, vault: Path | None = None, *, local_data: Path | None = None):
         self.bridge_dir = bridge_dir.resolve()
-        self.local_data = Path(
-            local_data or os.environ.get("KNOWLEDGE_BRIDGE_LOCAL_DATA") or component("control", self.bridge_dir) or self.bridge_dir / "data"
-        ).expanduser().resolve()
+        if local_data is not None:
+            self.local_data = Path(local_data).expanduser().resolve()
+        else:
+            env_local = os.environ.get("KNOWLEDGE_BRIDGE_LOCAL_DATA")
+            if env_local:
+                self.local_data = resolve_migrated_local_data(Path(env_local).expanduser(), self.bridge_dir)
+            else:
+                self.local_data = Path(component("control", self.bridge_dir) or (self.bridge_dir / "data")).expanduser().resolve()
         self.config_path = self.local_data / "knowledge-base.json"
         if vault is None:
             vault=resolve_workspace_root(self.bridge_dir,self.local_data,

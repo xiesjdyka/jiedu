@@ -566,6 +566,20 @@ fn run_python(program:&Path,module:&str,args:&[&str])->Result<String,String> {
     if !output.status.success(){return Err(String::from_utf8_lossy(&output.stderr).chars().take(900).collect())}
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
+fn should_migrate_legacy_control_with_env(program:&Path,env_override:Option<std::ffi::OsString>)->bool {
+    if env_override.filter(|v|!v.is_empty()).is_some() {return false;}
+    let Some(package)=program.parent() else {return false;};
+    if std::fs::symlink_metadata(package.join("control-reference.json")).is_err() {return false;}
+    if let Ok(bytes)=std::fs::read(package.join("package.json")) {
+        if let Ok(value)=serde_json::from_slice::<serde_json::Value>(&bytes) {
+            if value["layout"].as_str()==Some("jiedu-self-contained-v1") {return false;}
+        }
+    }
+    true
+}
+fn should_migrate_legacy_control(program:&Path)->bool {
+    should_migrate_legacy_control_with_env(program,std::env::var_os("KNOWLEDGE_BRIDGE_LOCAL_DATA"))
+}
 fn port(program:&Path)->u16 {
     let Ok(local)=update_stop::local_data(program) else {return 8765};
     let p=local.join("bridge-settings.json");
@@ -621,6 +635,15 @@ fn main(){
         if !python(&program).is_file() || !program.join("knowledge_bridge/desktop_launcher.py").is_file(){
             app.dialog().message("未找到完整的界渡运行环境。请选择包含 .jiedu 的已有工作区。").title("界渡").kind(MessageDialogKind::Error).blocking_show();
             app.handle().exit(1);return Ok(())
+        }
+        if should_migrate_legacy_control(&program){
+            if let Some(request)=update_stop::pending(&program){
+                let _=update_stop::acknowledge(&program,&request);app.handle().exit(0);return Ok(());
+            }
+            if let Err(error)=run_python(&program,"knowledge_bridge.package_layout",&["migrate-control"]){
+                app.dialog().message(format!("控制目录迁移未完成：{error}")).title("界渡").kind(MessageDialogKind::Error).blocking_show();
+                app.handle().exit(1);return Ok(())
+            }
         }
         if let Err(error)=update_stop::local_data(&program){
             app.dialog().message(format!("工作区连接无效：{error}")).title("界渡").kind(MessageDialogKind::Error).blocking_show();
@@ -1033,6 +1056,46 @@ mod version_tests {
         assert_eq!(err_rep["version_error"].as_str(), Some("mismatch"));
         assert!(err_rep["about_message"].as_str().unwrap().contains("版本未确认"));
         assert!(err_rep["tray_tooltip"].as_str().unwrap().contains("版本未确认"));
+    }
+
+    #[test]
+    fn legacy_control_migration_precheck_respects_layout_reference_and_env() {
+        let dir = TestProgramDir::new();
+        let pkg = dir.path().join("app/.jiedu");
+        let program = pkg.join("program");
+        std::fs::create_dir_all(&program).unwrap();
+
+        assert!(!should_migrate_legacy_control_with_env(&program, None));
+
+        std::fs::write(
+            pkg.join("package.json"),
+            br#"{"format_version":1,"layout":"jiedu-application-v1","program":"program","control":"control"}"#,
+        ).unwrap();
+        let reference = pkg.join("control-reference.json");
+        std::fs::write(
+            &reference,
+            br#"{"format":"jiedu-workspace-connection-v1","workspace":"C:\\old","workspace_id":"id-1"}"#,
+        ).unwrap();
+
+        assert!(should_migrate_legacy_control_with_env(&program, None));
+        assert!(should_migrate_legacy_control_with_env(&program, Some(std::ffi::OsString::new())));
+        assert!(!should_migrate_legacy_control_with_env(
+            &program,
+            Some(std::ffi::OsString::from("C:\\custom-control")),
+        ));
+
+        std::fs::write(
+            pkg.join("package.json"),
+            br#"{"format_version":1,"layout":"jiedu-self-contained-v1","program":"program","workspace":"..","control":"control"}"#,
+        ).unwrap();
+        assert!(!should_migrate_legacy_control_with_env(&program, None));
+
+        std::fs::write(
+            pkg.join("package.json"),
+            br#"{"format_version":1,"layout":"jiedu-application-v1","program":"program","control":"control"}"#,
+        ).unwrap();
+        std::fs::remove_file(&reference).unwrap();
+        assert!(!should_migrate_legacy_control_with_env(&program, None));
     }
 }
 

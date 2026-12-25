@@ -307,7 +307,8 @@ class WorkflowTests(unittest.TestCase):
         vault=self.root/'vault'; (vault/'.jiedu').mkdir(parents=True)
         with patch.dict(os.environ, LOCALAPPDATA=str(self.root/'appdata')):
             root=update_store(self.target,create=True,vault=vault)
-            self.assertEqual(root.parent, vault/'.jiedu/update-maintenance')
+            self.assertEqual(root, self.target.with_name(self.target.name+'.updates'))
+            self.assertEqual(list((vault/'.jiedu').iterdir()), [])
             work,backup,failed=transaction_paths(self.target,'a'*32)
             self.assertTrue(all(path.parent == root for path in (work,backup,failed)))
             self.target.rename(backup)
@@ -324,9 +325,293 @@ class WorkflowTests(unittest.TestCase):
                 'knowledge_bridge.full_installer_update._same_volume',
                 side_effect=lambda target,path:not path.is_relative_to(vault)):
             root=update_store(self.target,create=True,vault=vault)
-            self.assertTrue(root.is_relative_to(local/'Jiedu/update-maintenance'))
+            self.assertEqual(root, self.target.with_name(self.target.name+'.updates'))
             self.assertEqual(list((vault/'.jiedu').iterdir()),[])
-            self.assertFalse(self.target.with_name(self.target.name+'.updates').exists())
+            self.assertTrue((root/'installation.txt').is_file())
+
+    def test_update_store_heals_deleted_legacy_workspace_and_missing_drive(self):
+        from knowledge_bridge.full_installer_update import _store_locator
+        appdata = self.root / 'appdata'
+        old_vault = self.root / 'deleted-vault-a'
+        with patch.dict(os.environ, LOCALAPPDATA=str(appdata)):
+            locator = _store_locator(self.target)
+            old_store = old_vault / '.jiedu' / 'update-maintenance' / locator.stem
+            old_store.mkdir(parents=True)
+            (old_store / 'installation.txt').write_text(str(self.target.resolve()), 'utf-8')
+            locator.parent.mkdir(parents=True, exist_ok=True)
+            locator.write_text(str(old_store.resolve()), 'utf-8')
+
+            # Delete old workspace A completely.
+            shutil.rmtree(old_vault)
+            expected_updates = self.target.with_name(self.target.name + '.updates').resolve()
+
+            # create=False (used by retention_plan before start_helper) must heal read-only.
+            self.assertEqual(update_store(self.target, create=False), expected_updates)
+            self.assertFalse(expected_updates.exists())
+            self.assertEqual(locator.read_text('utf-8'), str(old_store.resolve()))
+            self.assertEqual(retention_plan(self.target), [])
+
+            # create=True creates .updates and atomically rebinds the locator.
+            healed = update_store(self.target, create=True, vault=self.root / 'vault-b')
+            self.assertEqual(healed, expected_updates)
+            self.assertEqual((healed / 'installation.txt').read_text('utf-8'), str(self.target.resolve()))
+            self.assertEqual(locator.read_text('utf-8'), str(expected_updates))
+
+            # Missing drive / unmounted volume in old locator must not crash in _same_volume.
+            shutil.rmtree(expected_updates)
+            missing_drive = next(
+                (f'{letter}:\\' for letter in 'ZYXWVUTSRQPONMLKJIHGF' if not Path(f'{letter}:\\').exists()),
+                None,
+            )
+            if missing_drive is not None:
+                vanished = Path(missing_drive) / 'vanished-vault' / '.jiedu' / 'update-maintenance' / locator.stem
+                locator.write_text(str(vanished), 'utf-8')
+                self.assertEqual(update_store(self.target, create=False), expected_updates)
+                self.assertFalse(expected_updates.exists())
+                healed2 = update_store(self.target, create=True)
+                self.assertEqual(healed2, expected_updates)
+                self.assertEqual(locator.read_text('utf-8'), str(expected_updates))
+            else:
+                vanished = self.root / 'vanished-vol' / '.jiedu' / 'update-maintenance' / locator.stem
+                locator.write_text(str(vanished), 'utf-8')
+                with patch(
+                    'knowledge_bridge.full_installer_update._same_volume',
+                    side_effect=lambda tgt, p: not p.is_relative_to(vanished.parent),
+                ):
+                    self.assertEqual(update_store(self.target, create=False), expected_updates)
+                    healed2 = update_store(self.target, create=True)
+                    self.assertEqual(healed2, expected_updates)
+
+    def test_update_store_preserves_fail_closed_when_legacy_store_exists_or_blocked(self):
+        from knowledge_bridge.full_installer_update import _store_locator
+        appdata = self.root / 'appdata'
+        old_vault = self.root / 'existing-vault-a'
+        with patch.dict(os.environ, LOCALAPPDATA=str(appdata)):
+            locator = _store_locator(self.target)
+            old_store = old_vault / '.jiedu' / 'update-maintenance' / locator.stem
+            old_store.mkdir(parents=True)
+            (old_store / 'installation.txt').write_text(str(self.target.resolve()), 'utf-8')
+            locator.parent.mkdir(parents=True, exist_ok=True)
+            locator.write_text(str(old_store.resolve()), 'utf-8')
+
+            # Existing legacy store with an unfinished/failed transaction MUST stay fail-closed.
+            token = 'f' * 32
+            work = old_store / ('.jiedu-update-' + token)
+            work.mkdir()
+            (work / 'helper-identity.txt').write_text(HANDOFF_FORMAT, 'ascii')
+            (work / 'job.json').write_text(json.dumps({
+                'format': HANDOFF_FORMAT, 'token': token, 'target': str(self.target.resolve()),
+                'kind': 'complete-installer',
+            }), 'utf-8')
+            (work / 'result.json').write_text(json.dumps({'state': 'recovery_required', 'token': token}), 'utf-8')
+            self.assertEqual(update_store(self.target, create=False), old_store.resolve())
+            self.assertEqual(update_store(self.target, create=True), old_store.resolve())
+            with self.assertRaisesRegex(ValueError, '失败的更新恢复材料'):
+                retention_plan(self.target)
+
+            # Existing legacy store with missing/tampered marker MUST NOT self-heal.
+            (old_store / 'installation.txt').unlink()
+            with self.assertRaisesRegex(ValueError, '更新目录已被占用或归属不匹配'):
+                update_store(self.target, create=True)
+
+            # Deleted legacy store under active maintenance lock MUST NOT rebind (both create=True and False).
+            shutil.rmtree(old_vault)
+            with patch('knowledge_bridge.update_quiesce.read_maintenance', return_value={'token': 'a' * 32, 'phase': 'helper'}):
+                with self.assertRaisesRegex(ValueError, '更新维护正在进行中'):
+                    update_store(self.target, create=True)
+                with self.assertRaisesRegex(ValueError, '更新维护正在进行中'):
+                    update_store(self.target, create=False)
+
+            # _helper_outcome pointing to a deleted legacy store safely degrades to {}.
+            self.updater._save('helper.json', {'work': str(old_store / ('.jiedu-update-' + token)), 'token': token, 'helper_pid': 12345})
+            self.assertEqual(self.updater._helper_outcome(), {})
+
+            # Deleted legacy store when .updates is occupied by another owner MUST fail closed.
+            expected_updates = self.target.with_name(self.target.name + '.updates')
+            expected_updates.mkdir()
+            (expected_updates / 'installation.txt').write_text(str(self.root / 'other-install'), 'utf-8')
+            with self.assertRaisesRegex(ValueError, '更新目录已被占用或归属不匹配'):
+                update_store(self.target, create=True)
+            with self.assertRaisesRegex(ValueError, '更新目录已被占用或归属不匹配'):
+                update_store(self.target, create=False)
+            shutil.rmtree(expected_updates)
+
+            # Tampered locator pointing outside managed namespace or using a relative path MUST NEVER self-heal.
+            locator.write_text(str(self.root / 'arbitrary-deleted-dir'), 'utf-8')
+            with self.assertRaisesRegex(ValueError, '归属或卷不匹配'):
+                update_store(self.target, create=True)
+            locator.write_text('update-maintenance/' + locator.stem, 'utf-8')
+            with self.assertRaisesRegex(ValueError, '归属或卷不匹配'):
+                update_store(self.target, create=True)
+
+    def test_begin_maintenance_then_start_helper_heals_deleted_legacy_store_for_both_kinds(self):
+        from unittest.mock import MagicMock
+        from knowledge_bridge.full_installer_update import _store_locator, start_helper
+        from knowledge_bridge.update_quiesce import begin_maintenance, end_maintenance
+
+        appdata = self.root / 'appdata-e2e'
+        expected_updates = self.target.with_name(self.target.name + '.updates').resolve()
+        runtime = self.program.parent / 'runtime' / 'python'
+        runtime.mkdir(parents=True, exist_ok=True)
+        (runtime / 'python.exe').write_bytes(b'synthetic python')
+
+        with patch.dict(os.environ, LOCALAPPDATA=str(appdata)):
+            locator = _store_locator(self.target)
+            old_vault = self.root / 'deleted-legacy-vault'
+            old_store = old_vault / '.jiedu' / 'update-maintenance' / locator.stem
+            old_store.mkdir(parents=True)
+            (old_store / 'installation.txt').write_text(str(self.target.resolve()), 'utf-8')
+            locator.parent.mkdir(parents=True, exist_ok=True)
+            locator.write_text(str(old_store.resolve()), 'utf-8')
+            shutil.rmtree(old_vault)
+
+            fake_proc = MagicMock(pid=os.getpid())
+            fake_launcher = MagicMock()
+            fake_launcher.bridge_dir = self.program.resolve()
+            fake_launcher.vault = (self.root / 'vault-b').resolve()
+            fake_launcher.local_data = self.updater.root.parent.resolve()
+            fake_launcher.config_path = fake_launcher.local_data / 'knowledge-base.json'
+            fake_launcher.python = runtime / 'python.exe'
+            fake_launcher.load.return_value = {'launch_id': 'a' * 32}
+            fake_launcher._receipt.return_value = None
+            fake_launcher._owned.return_value = False
+            fake_launcher.snapshot_update_processes.return_value = {
+                'launch_id': 'a' * 32,
+                'processes': [{'pid': os.getpid(), 'created': 1, 'role': 'console'}],
+            }
+
+            # 1. program-only: begin_maintenance (draining, current pid) -> start_helper heals deleted legacy store.
+            self.updater._save('channel-envelope.json', json.loads(self.envelope()))
+            artifact = self.updater.root / 'verified.jiedu'
+            artifact.write_bytes(self.package)
+            req_prog = prepare_handoff(self.program, self.updater.root, self.record, artifact, registry_reader=self.registry)
+            begin_maintenance(self.program, req_prog['token'])
+            try:
+                with patch('knowledge_bridge.full_installer_update.registrations', self.registry), \
+                     patch('knowledge_bridge.bridge_launcher.Launcher', return_value=fake_launcher), \
+                     patch('knowledge_bridge.full_installer_update._powershell', return_value='pwsh.exe'), \
+                     patch('knowledge_bridge.full_installer_update.subprocess.Popen', return_value=fake_proc), \
+                     patch('knowledge_bridge.update_quiesce.handoff_maintenance', return_value={'pid': os.getpid(), 'created': 1, 'executable': 'pwsh.exe'}):
+                    started = start_helper(req_prog)
+                self.assertEqual(Path(started['work']).parent, expected_updates)
+                self.assertEqual(locator.read_text('utf-8'), str(expected_updates))
+                self.assertTrue((expected_updates / 'installation.txt').is_file())
+            finally:
+                end_maintenance(self.program, req_prog['token'])
+
+            # 2. complete-installer: reset locator to deleted legacy store, verify retention_plan + update_store heal under self draining lock.
+            shutil.rmtree(expected_updates)
+            locator.write_text(str(old_store.resolve()), 'utf-8')
+            manifest_path = self.program.parent / 'install-files.json'
+            manifest_path.write_text(json.dumps({'format': INVENTORY_FORMAT, 'files': tree_inventory(self.target)}), 'utf-8')
+            installer_body = b'MZ' + b'synthetic-full-installer' * 1024
+            full_record = {
+                **self.record,
+                'kind': 'complete-installer',
+                'installer_name': 'Jiedu-1.1.0-windows-x64-setup.exe',
+                'size': len(installer_body),
+                'sha256': hashlib.sha256(installer_body).hexdigest(),
+            }
+            self.updater._save('channel-envelope.json', json.loads(self.envelope(full_record)))
+            full_artifact = self.updater.root / 'verified-installer.exe'
+            full_artifact.write_bytes(installer_body)
+            with patch('desktop.update_release.pe_product_version', return_value='1.1.0'):
+                req_full = prepare_handoff(self.program, self.updater.root, full_record, full_artifact, registry_reader=self.registry)
+                begin_maintenance(self.program, req_full['token'])
+                try:
+                    with patch('knowledge_bridge.full_installer_update.registrations', self.registry), \
+                         patch('knowledge_bridge.bridge_launcher.Launcher', return_value=fake_launcher), \
+                         patch('knowledge_bridge.full_installer_update._powershell', return_value='pwsh.exe'), \
+                         patch('knowledge_bridge.full_installer_update.subprocess.Popen', return_value=fake_proc), \
+                         patch('knowledge_bridge.update_quiesce.handoff_maintenance', return_value={'pid': os.getpid(), 'created': 1, 'executable': 'pwsh.exe'}):
+                        started_full = start_helper(req_full)
+                    self.assertEqual(Path(started_full['work']).parent, expected_updates)
+                    self.assertEqual(locator.read_text('utf-8'), str(expected_updates))
+                finally:
+                    end_maintenance(self.program, req_full['token'])
+
+    def test_update_store_maintenance_self_heal_rejects_helper_foreign_mismatch_recovery_and_permission_error(self):
+        from knowledge_bridge.full_installer_update import _store_locator, start_recovery
+        from knowledge_bridge.update_quiesce import begin_maintenance, end_maintenance, maintenance_identity
+
+        appdata = self.root / 'appdata-strict'
+        expected_updates = self.target.with_name(self.target.name + '.updates').resolve()
+        tok = '1' * 32
+        other_tok = '2' * 32
+
+        with patch.dict(os.environ, LOCALAPPDATA=str(appdata)):
+            locator = _store_locator(self.target)
+            old_store = self.root / 'vanished-a' / '.jiedu' / 'update-maintenance' / locator.stem
+            locator.parent.mkdir(parents=True, exist_ok=True)
+            locator.write_text(str(old_store.resolve()), 'utf-8')
+
+            begin_maintenance(self.program, tok)
+            try:
+                # Self draining with matching token succeeds.
+                self.assertEqual(update_store(self.target, create=False, maintenance_token=tok), expected_updates)
+                # Missing token or mismatched token fails closed.
+                with self.assertRaisesRegex(ValueError, '更新维护正在进行中'):
+                    update_store(self.target, create=True)
+                with self.assertRaisesRegex(ValueError, '更新维护正在进行中'):
+                    update_store(self.target, create=True, maintenance_token=other_tok)
+
+                # phase='helper' fails closed even with same pid and matching token.
+                self_owner = maintenance_identity(os.getpid())
+                with patch('knowledge_bridge.update_quiesce.read_maintenance', return_value={
+                    'token': tok, 'phase': 'helper', 'owner': self_owner,
+                }):
+                    with self.assertRaisesRegex(ValueError, '更新维护正在进行中'):
+                        update_store(self.target, create=True, maintenance_token=tok)
+
+                # Foreign process owner in phase='draining' fails closed even with matching token.
+                foreign_owner = {**self_owner, 'pid': self_owner['pid'] + 9999}
+                with patch('knowledge_bridge.update_quiesce.read_maintenance', return_value={
+                    'token': tok, 'phase': 'draining', 'owner': foreign_owner,
+                }):
+                    with self.assertRaisesRegex(ValueError, '更新维护正在进行中'):
+                        update_store(self.target, create=True, maintenance_token=tok)
+
+                # start_recovery NEVER passes maintenance_token and stays fail-closed under active maintenance.
+                self.updater._save('helper.json', {
+                    'token': tok, 'work': str(old_store / ('.jiedu-update-' + tok)), 'helper_pid': 12345,
+                })
+                with patch('knowledge_bridge.full_installer_update.registrations', self.registry):
+                    with self.assertRaisesRegex(ValueError, '更新维护正在进行中'):
+                        start_recovery(self.program, self.updater.root)
+                self.assertFalse(expected_updates.exists())
+            finally:
+                end_maintenance(self.program, tok)
+
+            # P1-1: PermissionError on no_links or lstat MUST fail closed (never treated as deleted store).
+            perm_err = PermissionError(13, 'Access is denied', None, 5)
+            orig_lstat = Path.lstat
+            def deny_old_store_lstat(self_p, *args, **kwargs):
+                if str(self_p).casefold() == str(old_store.resolve()).casefold():
+                    raise perm_err
+                return orig_lstat(self_p, *args, **kwargs)
+
+            with patch.object(Path, 'lstat', deny_old_store_lstat):
+                with self.assertRaises(PermissionError):
+                    update_store(self.target, create=False)
+                with self.assertRaises(PermissionError):
+                    update_store(self.target, create=True)
+            self.assertFalse(expected_updates.exists())
+
+            with patch('knowledge_bridge.full_installer_update.no_links', side_effect=lambda p: (_ for _ in ()).throw(perm_err) if str(p).casefold() == str(old_store.resolve()).casefold() else Path(p).resolve()):
+                with self.assertRaises(PermissionError):
+                    update_store(self.target, create=True)
+            self.assertFalse(expected_updates.exists())
+
+            # Device-not-ready (WinError 21) IS a missing-volume error and heals cleanly.
+            not_ready_err = OSError(22, 'The device is not ready', None, 21)
+            def missing_dev_lstat(self_p, *args, **kwargs):
+                if str(self_p).casefold() == str(old_store.resolve()).casefold():
+                    raise not_ready_err
+                return orig_lstat(self_p, *args, **kwargs)
+            with patch.object(Path, 'lstat', missing_dev_lstat):
+                self.assertEqual(update_store(self.target, create=False), expected_updates)
+                self.assertEqual(update_store(self.target, create=True), expected_updates)
+            self.assertEqual(locator.read_text('utf-8'), str(expected_updates))
 
     def test_archive_finished_retries_pointer_and_preserves_program_job(self):
         token='d'*32
@@ -356,7 +641,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.updater._helper_outcome()['state'],'complete')
             moved=archive_finished(self.program,token)
             self.assertFalse(old.exists())
-            self.assertEqual(moved.parent.parent, vault/'.jiedu/update-maintenance')
+            self.assertEqual(moved.parent, self.target.with_name(self.target.name+'.updates'))
             self.assertEqual(self.updater._read('helper.json'),{**pointer,'work':str(moved)})
             self.assertEqual(json.loads((moved/'job.json').read_text()),job)
             self.assertEqual(retention_plan(self.target),[])

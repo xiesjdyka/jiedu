@@ -1,12 +1,15 @@
 //! Cooperative update exit. Fixed local files carry no executable commands.
-use std::{fs, io::Write, path::{Path,PathBuf}, time::{SystemTime,UNIX_EPOCH}};
+use std::{ffi::OsString, fs, io::Write, path::{Path,PathBuf}, time::{SystemTime,UNIX_EPOCH}};
 use std::os::windows::fs::MetadataExt;
 use serde_json::Value;
 
 pub struct StopRequest { pub token:String, pub launch_id:String }
 
 pub fn local_data(program:&Path)->Result<PathBuf,String> {
-    if let Some(path)=std::env::var_os("KNOWLEDGE_BRIDGE_LOCAL_DATA").filter(|v|!v.is_empty()) {
+    local_data_with_env(program,std::env::var_os("KNOWLEDGE_BRIDGE_LOCAL_DATA"))
+}
+fn local_data_with_env(program:&Path,env_override:Option<OsString>)->Result<PathBuf,String> {
+    if let Some(path)=env_override.filter(|v|!v.is_empty()) {
         return Ok(PathBuf::from(path));
     }
     let package=program.parent().ok_or("Program package location is invalid")?;
@@ -119,5 +122,121 @@ mod tests {
             assert!(validate(&changed,launch,&program,&local,1100.).is_none(),"{field}");
         }
         assert!(validate(&value,"new-launch-00000000",&program,&local,1100.).is_none());
+    }
+
+    struct TestTempDir(PathBuf);
+    impl TestTempDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "jiedu-update-stop-{label}-{}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn local_data_validates_legacy_reference_before_migration_and_returns_native_after_removal() {
+        let dir = TestTempDir::new("migration");
+        let app_pkg = dir.path().join("app/.jiedu");
+        let program = app_pkg.join("program");
+        fs::create_dir_all(&program).unwrap();
+        fs::write(
+            app_pkg.join("package.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "format_version": 1,
+                "layout": "jiedu-application-v1",
+                "program": "program",
+                "control": "control"
+            })).unwrap(),
+        ).unwrap();
+
+        let ws_a = dir.path().join("workspace-a");
+        let ws_a_control = ws_a.join(".jiedu/control");
+        fs::create_dir_all(&ws_a_control).unwrap();
+        fs::write(
+            ws_a.join(".jiedu/workspace.json"),
+            serde_json::to_vec(&serde_json::json!({"workspace_id": "ws-a-identity"})).unwrap(),
+        ).unwrap();
+
+        let reference = app_pkg.join("control-reference.json");
+        let valid_ref = serde_json::to_vec(&serde_json::json!({
+            "format": "jiedu-workspace-connection-v1",
+            "workspace": ws_a.to_string_lossy(),
+            "workspace_id": "ws-a-identity"
+        })).unwrap();
+        fs::write(&reference, &valid_ref).unwrap();
+
+        assert_eq!(local_data_with_env(&program, None).unwrap(), ws_a_control);
+
+        fs::write(
+            &reference,
+            serde_json::to_vec(&serde_json::json!({
+                "format": "jiedu-workspace-connection-v1",
+                "workspace": ws_a.to_string_lossy(),
+                "workspace_id": "wrong-identity"
+            })).unwrap(),
+        ).unwrap();
+        assert!(local_data_with_env(&program, None).is_err());
+
+        fs::write(&reference, &valid_ref).unwrap();
+        fs::remove_dir_all(&ws_a_control).unwrap();
+        assert!(local_data_with_env(&program, None).is_err());
+
+        // After migration removes control-reference.json, deleting workspace A no longer blocks startup.
+        fs::remove_file(&reference).unwrap();
+        fs::remove_dir_all(&ws_a).unwrap();
+        let native_control = app_pkg.join("control");
+        fs::create_dir_all(&native_control).unwrap();
+        assert_eq!(local_data_with_env(&program, None).unwrap(), native_control);
+    }
+
+    #[test]
+    fn local_data_keeps_portable_layout_native_and_respects_env_override() {
+        let dir = TestTempDir::new("portable");
+        let portable_pkg = dir.path().join("portable/.jiedu");
+        let program = portable_pkg.join("program");
+        fs::create_dir_all(&program).unwrap();
+        fs::write(
+            portable_pkg.join("package.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "format_version": 1,
+                "layout": "jiedu-self-contained-v1",
+                "program": "program",
+                "workspace": "..",
+                "control": "control"
+            })).unwrap(),
+        ).unwrap();
+        fs::write(
+            portable_pkg.join("control-reference.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "format": "jiedu-workspace-connection-v1",
+                "workspace": dir.path().join("missing").to_string_lossy(),
+                "workspace_id": "ignored-in-portable"
+            })).unwrap(),
+        ).unwrap();
+
+        let expected_native = portable_pkg.join("control");
+        assert_eq!(local_data_with_env(&program, None).unwrap(), expected_native);
+        assert_eq!(local_data_with_env(&program, Some(OsString::new())).unwrap(), expected_native);
+
+        let explicit = dir.path().join("explicit-local-data");
+        assert_eq!(
+            local_data_with_env(&program, Some(explicit.as_os_str().to_os_string())).unwrap(),
+            explicit
+        );
     }
 }
