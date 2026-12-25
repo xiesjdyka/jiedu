@@ -44,6 +44,8 @@ def main():
         service.add_argument("--launch-id")
         service.add_argument("--vault")
         service.add_argument("--local-data")
+        if role == "console":
+            service.add_argument("--port", type=int)
         service.add_argument("--isolated-test", action="store_true")
         service.add_argument("--test-owner-seconds", type=int)
         service.add_argument("--model-precision", choices=["fp32","fp16"])
@@ -51,6 +53,9 @@ def main():
         service.add_argument("--embedding-duty-cycle", type=float)
     a=p.parse_args()
     os.environ["KNOWLEDGE_BRIDGE_PROCESS_ROLE"] = a.cmd
+    if a.cmd == "console" and getattr(a, "port", None) is not None:
+        if type(a.port) is not int or not 1024 <= a.port <= 65535:
+            raise ValueError("控制台端口必须在1024到65535之间")
     if a.cmd in {"console", "watch", "sync", "search", "mcp"}:
         from .update_quiesce import MAINTENANCE_MESSAGE, read_maintenance
         if read_maintenance(Path(__file__).resolve().parents[1]):
@@ -90,12 +95,15 @@ def main():
     elif a.cmd=="search": print(json.dumps(search(a.query,a.mode),ensure_ascii=False,indent=2))
     elif a.cmd=="status": print(json.dumps(overview(),ensure_ascii=False,indent=2))
     elif a.cmd=="console":
-        import uvicorn; from .web import app; from .bridge_settings import load_settings,validate_settings
+        from .bridge_settings import load_settings,validate_settings
         settings=load_settings(); validate_settings(settings)
+        bind_port=a.port if a.port is not None else settings["console"]["port"]
+        os.environ["KNOWLEDGE_BRIDGE_CONSOLE_PORT"]=str(bind_port)
+        import uvicorn; from .web import app
         import threading
         from .update_quiesce import monitor_shutdown, acknowledge_shutdown
         from .workspace import LOCAL_DATA_ROOT
-        server=uvicorn.Server(build_console_uvicorn_config(app,settings["console"]["host"],settings["console"]["port"]))
+        server=uvicorn.Server(build_console_uvicorn_config(app,settings["console"]["host"],bind_port))
         stopped=threading.Event();accepted=[]
         def watch_update():
             row=monitor_shutdown(LOCAL_DATA_ROOT,os.environ.get('KNOWLEDGE_BRIDGE_LAUNCH_ID'),

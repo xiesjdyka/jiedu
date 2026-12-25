@@ -24,7 +24,7 @@ from .client_access import (ClientIdentityRegistry,ClientPermissionService,Polic
     ClientAccessGate,normalize_query_selector)
 from .ai_access import knowledge_search as direct_knowledge_search,context_state as direct_context_state,request_change
 from .session_archive import list_archive_summaries as list_session_archives,materialize_page as materialize_session_page
-from .bridge_settings import load_settings, validate_settings
+from .bridge_settings import active_console_port, load_settings, validate_settings
 from .mcp_console import ConsoleHTTPError, post_console
 CLIENT_ID=os.getenv("KNOWLEDGE_BRIDGE_CLIENT_ID","other").casefold()
 if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,63}",CLIENT_ID):CLIENT_ID="other"
@@ -420,7 +420,7 @@ def _organizer_broker(action,payload,channel='organizer'):
     _check_workspace_bound()
     secret=os.getenv('KNOWLEDGE_BRIDGE_CLIENT_SECRET') or ''
     try:
-        return post_console(load_settings()['console']['port'], f'/api/client-access/{channel}/{action}', payload,
+        return post_console(active_console_port(), f'/api/client-access/{channel}/{action}', payload,
             authorization=f'JieduClient {CLIENT_ID}:{secret}', timeout=30.0)
     except ConsoleHTTPError as exc:
         if exc.status==428:return {'status':'owner_confirmation_required','formal_write_performed':False}
@@ -596,7 +596,7 @@ def read_protected_object(object_id:str,approval_token:str|None=None):
     if not _IDENTITY or not _IDENTITY.authenticated:raise PermissionError("客户端认证失败")
     secret=os.getenv("KNOWLEDGE_BRIDGE_CLIENT_SECRET") or ""
     payload={"object_id":object_id,"approval_token":approval_token}
-    port=load_settings()["console"]["port"]
+    port=active_console_port()
     try:
         return post_console(port, "/api/client-access/protected/read", payload,
             authorization=f"JieduClient {CLIENT_ID}:{secret}")
@@ -607,7 +607,7 @@ def read_protected_object(object_id:str,approval_token:str|None=None):
 def _object_broker(action:str,payload:dict):
     _check_workspace_bound()
     secret=os.getenv('KNOWLEDGE_BRIDGE_CLIENT_SECRET') or ''
-    port=load_settings()['console']['port']
+    port=active_console_port()
     try:
         result=post_console(port, f'/api/client-access/knowledge/{action}', payload,
             authorization=f'JieduClient {CLIENT_ID}:{secret}')

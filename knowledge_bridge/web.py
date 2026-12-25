@@ -911,10 +911,10 @@ def health(request:Request):
     if workspace["workspace_ready"]:
         try: table_ready=core.table() is not None
         except Exception: pass
-    from .bridge_settings import load_settings
+    from .bridge_settings import active_console_port, load_settings
     settings=load_settings()
     model_state=core.local_model_status()
-    return {"status":"ready","console":"ready","watcher":"external","launch_id":os.environ.get("KNOWLEDGE_BRIDGE_LAUNCH_ID"),"lancedb":"ready" if table_ready else "unavailable","bge_m3":model_state["state"],"vector_model":model_state,"mcp":"ready","environment":"isolated_test" if os.environ.get("KNOWLEDGE_BRIDGE_PROTECTION_TEST_MODE")=="1" else "production","vault":core.VAULT.name if workspace["workspace_ready"] else None,"program_root":str(core.ROOT),"pid":__import__('os').getpid(),"port":_serving_port(request,settings["console"]["port"]),"configured_port":settings["console"]["port"],**workspace}
+    return {"status":"ready","console":"ready","watcher":"external","launch_id":os.environ.get("KNOWLEDGE_BRIDGE_LAUNCH_ID"),"lancedb":"ready" if table_ready else "unavailable","bge_m3":model_state["state"],"vector_model":model_state,"mcp":"ready","environment":"isolated_test" if os.environ.get("KNOWLEDGE_BRIDGE_PROTECTION_TEST_MODE")=="1" else "production","vault":core.VAULT.name if workspace["workspace_ready"] else None,"program_root":str(core.ROOT),"pid":__import__('os').getpid(),"port":_serving_port(request,active_console_port(settings=settings)),"configured_port":settings["console"]["port"],**workspace}
 
 def _protection_manager(request:Request):
     manager=getattr(request.app.state,"protection_control",None)
@@ -1102,6 +1102,8 @@ def api_lifecycle_action(action:str,request:OwnerConfirmRequest):
     # Keeping a stale candidate here would restart every module against A again.
     environment.pop("KNOWLEDGE_BRIDGE_VAULT",None)
     environment.pop("KNOWLEDGE_BRIDGE_LAUNCH_ID",None)
+    environment.pop("KNOWLEDGE_BRIDGE_CONSOLE_PORT",None)
+    environment.pop("KNOWLEDGE_BRIDGE_PROCESS_ROLE",None)
     try:
         subprocess.Popen([str(python),"-m","knowledge_bridge.bridge_launcher",action],cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,stderr=log,creationflags=flags,close_fds=True,env=environment)
     finally:log.close()

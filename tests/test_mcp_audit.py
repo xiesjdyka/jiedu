@@ -944,3 +944,47 @@ class MCPAuditTests(unittest.TestCase):
                 mcp_server._ACCESS_READY, mcp_server._ACCESS_WORKSPACE_ID, mcp_server._ACCESS_WORKSPACE_ROOT,
                 mcp_server._ACCESS_BOUND_REGISTRY, mcp_server.CLIENT_ID,
             ) = saved
+
+    def test_mcp_server_brokers_use_active_console_port(self):
+        import json
+        from types import SimpleNamespace
+        from knowledge_bridge import mcp_server, workspace
+
+        saved_identity = mcp_server._IDENTITY
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                local_data = Path(tmp) / "control"
+                (local_data / "runtime").mkdir(parents=True)
+                (local_data / "bridge-settings.json").write_text(
+                    json.dumps({"console": {"host": "127.0.0.1", "port": 8765}}), encoding="utf-8",
+                )
+                (local_data / "runtime" / "bridge-runtime.json").write_text(
+                    json.dumps({"status": "connected", "bridge_dir": str(workspace.PROGRAM_ROOT), "port": 8774}),
+                    encoding="utf-8",
+                )
+                ports_seen = []
+
+                def fake_post(port, path, payload, **kwargs):
+                    ports_seen.append((port, path))
+                    return {"ok": True}
+
+                fake_id = SimpleNamespace(authenticated=True, internal_id="cid-1", status="authenticated")
+                mcp_server._IDENTITY = fake_id
+                with workspace.local_data_override(local_data), \
+                     patch.dict(os.environ, {"KNOWLEDGE_BRIDGE_CLIENT_SECRET": "secret"}, clear=False), \
+                     patch.object(mcp_server, "_check_workspace_bound"), \
+                     patch.object(mcp_server, "_mark_read"), \
+                     patch.object(mcp_server, "post_console", side_effect=fake_post):
+                    mcp_server._organizer_broker("status", {}, "wiki")
+                    mcp_server.read_protected_object("obj-1")
+                    mcp_server._object_broker("list", {"scope": "protected"})
+                self.assertEqual(
+                    [
+                        (8774, "/api/client-access/wiki/status"),
+                        (8774, "/api/client-access/protected/read"),
+                        (8774, "/api/client-access/knowledge/list"),
+                    ],
+                    ports_seen,
+                )
+        finally:
+            mcp_server._IDENTITY = saved_identity

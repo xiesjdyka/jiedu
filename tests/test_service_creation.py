@@ -89,5 +89,39 @@ class ServiceCreationTests(unittest.TestCase):
         with patch('knowledge_bridge.bridge_launcher.spawn_service',return_value=self.record|{'executable':'foreign.exe'}),self.assertRaisesRegex(OSError,'不属于本次服务'):
             launcher._spawn('console',TOKEN,None)
 
+    def test_spawn_service_port_argument_validation_and_launcher_forwarding(self):
+        args_with_port = self.args + ['--port', '8767']
+        record_with_port = self.record | {'argv': args_with_port}
+        result = SimpleNamespace(returncode=0, stdout=json.dumps({'ReturnValue': 0, 'ProcessId': 12345, 'Created': 100}).encode())
+        with patch.dict(os.environ, {'SystemRoot': 'C:/Windows'}, clear=True), \
+             patch.object(runtime.subprocess, 'run', return_value=result) as run, \
+             patch.object(runtime, 'identity', return_value=record_with_port):
+            out = runtime.spawn_service(
+                self.args[0], 'synthetic-program', 'console', TOKEN,
+                'synthetic-workspace', 'synthetic-control', port=8767,
+            )
+        self.assertEqual(TOKEN, out['argv'][6])
+        self.assertEqual(['--port', '8767'], out['argv'][-2:])
+        self.assertIn('--port 8767', run.call_args.args[0][-1])
+
+        for bad_role, bad_port in (('watch', 8767), ('console', 80), ('console', 65536), ('console', True), ('console', '8767')):
+            with self.subTest(role=bad_role, port=bad_port), self.assertRaises(ValueError):
+                runtime.spawn_service(
+                    self.args[0], 'synthetic-program', bad_role, TOKEN,
+                    'synthetic-workspace', 'synthetic-control', port=bad_port,
+                )
+
+        launcher = self.launcher()
+        launcher._pending_console_port = 8767
+        with patch('knowledge_bridge.bridge_launcher.spawn_service', return_value=record_with_port | {'creation_method': 'wmi-breakaway'}) as spy:
+            captured = launcher._spawn('console', TOKEN, None)
+        self.assertEqual(8767, spy.call_args.kwargs['port'])
+        self.assertEqual(TOKEN, captured['launch_id'])
+
+        watch_record = self.record | {'argv': [v if v != 'console' else 'watch' for v in self.args]}
+        with patch('knowledge_bridge.bridge_launcher.spawn_service', return_value=watch_record | {'creation_method': 'wmi-breakaway'}) as spy:
+            launcher._spawn('watch', TOKEN, None)
+        self.assertNotIn('port', spy.call_args.kwargs)
+
 
 if __name__=='__main__':unittest.main()

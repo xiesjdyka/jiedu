@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import stat
 from pathlib import Path
 
 from ._lazy_paths import lazy_paths
@@ -89,3 +90,123 @@ def reminder_state(session: dict, settings: dict | None = None) -> dict:
     elif cfg["reminders"] and turns_since >= cfg["turn_threshold"]: status = "suggested"
     else: status = "normal"
     return {"status": status, "due": status == "suggested", "turns_since": turns_since, "threshold": cfg["turn_threshold"]}
+
+
+_MAX_RUNTIME_STATE_BYTES = 65536
+_INACTIVE_RUNTIME_STATUSES = frozenset({"stopped", "failed", "not_configured"})
+
+
+def _valid_console_port(value) -> int | None:
+    return value if type(value) is int and 1024 <= value <= 65535 else None
+
+
+def _parse_console_port_str(value: str | None) -> int | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or not text.isascii() or not text.isdigit():
+        return None
+    port = int(text)
+    return port if 1024 <= port <= 65535 else None
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        if callable(is_junction) and is_junction():
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _norm_resolved_path(value: Path | str) -> str | None:
+    if isinstance(value, str):
+        if not value.strip():
+            return None
+        path = Path(value)
+    elif isinstance(value, Path):
+        if not str(value).strip():
+            return None
+        path = value
+    else:
+        return None
+    try:
+        return os.path.normcase(str(path.expanduser().resolve()))
+    except OSError:
+        return None
+
+
+def active_console_port(
+    program_root: Path | None = None,
+    local_data: Path | None = None,
+    *,
+    settings: dict | None = None,
+) -> int:
+    """Return the live Console loopback port if verified active, else configured port."""
+    if (
+        program_root is None
+        and local_data is None
+        and os.environ.get("KNOWLEDGE_BRIDGE_PROCESS_ROLE") == "console"
+    ):
+        env_port = _parse_console_port_str(os.environ.get("KNOWLEDGE_BRIDGE_CONSOLE_PORT"))
+        if env_port is not None:
+            return env_port
+
+    resolved_local: Path | None = None
+    local_is_link = False
+    try:
+        raw_local = Path(local_data).expanduser() if local_data is not None else local_path()
+        local_is_link = _is_link_or_junction(raw_local)
+        resolved_local = raw_local.resolve()
+    except OSError:
+        resolved_local = None
+
+    if resolved_local is not None and not local_is_link:
+        if program_root is not None:
+            expected_program = _norm_resolved_path(program_root)
+        else:
+            from .workspace import PROGRAM_ROOT
+            expected_program = _norm_resolved_path(PROGRAM_ROOT)
+        runtime_dir = resolved_local / "runtime"
+        runtime_path = runtime_dir / "bridge-runtime.json"
+        if (
+            expected_program is not None
+            and not _is_link_or_junction(runtime_dir)
+            and not _is_link_or_junction(runtime_path)
+        ):
+            try:
+                st = runtime_path.lstat()
+                if stat.S_ISREG(st.st_mode) and st.st_size <= _MAX_RUNTIME_STATE_BYTES:
+                    with runtime_path.open("rb") as handle:
+                        raw = handle.read(_MAX_RUNTIME_STATE_BYTES + 1)
+                    if len(raw) <= _MAX_RUNTIME_STATE_BYTES:
+                        state = json.loads(raw.decode("utf-8"))
+                        if isinstance(state, dict):
+                            status = state.get("status")
+                            bridge_dir = state.get("bridge_dir")
+                            live_port = _valid_console_port(state.get("port"))
+                            if (
+                                isinstance(status, str)
+                                and status
+                                and status not in _INACTIVE_RUNTIME_STATUSES
+                                and live_port is not None
+                                and isinstance(bridge_dir, str)
+                                and _norm_resolved_path(bridge_dir) == expected_program
+                            ):
+                                return live_port
+            except (OSError, ValueError, UnicodeError):
+                pass
+
+    cfg = settings
+    if cfg is None:
+        cfg = (
+            load_settings(resolved_local / "bridge-settings.json")
+            if local_data is not None and resolved_local is not None
+            else load_settings()
+        )
+    console_cfg = cfg.get("console") if isinstance(cfg, dict) else None
+    configured = _valid_console_port(console_cfg.get("port") if isinstance(console_cfg, dict) else None)
+    return configured if configured is not None else DEFAULTS["console"]["port"]

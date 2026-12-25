@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use std::{io::Read,path::{Path,PathBuf},process::{Command,Stdio},sync::{Mutex,atomic::{AtomicBool,Ordering}}};
-use std::os::windows::process::CommandExt;
+use std::{collections::HashSet,io::Read,path::{Path,PathBuf},process::{Command,Stdio},sync::{Mutex,atomic::{AtomicBool,Ordering}}};
+use std::os::windows::{fs::MetadataExt,process::CommandExt};
 use tauri::{Manager,WebviewWindowBuilder,WebviewUrl,menu::MenuBuilder,tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState}};
 use tauri_plugin_dialog::{DialogExt,MessageDialogKind};
 mod update_stop;
@@ -580,12 +580,114 @@ fn should_migrate_legacy_control_with_env(program:&Path,env_override:Option<std:
 fn should_migrate_legacy_control(program:&Path)->bool {
     should_migrate_legacy_control_with_env(program,std::env::var_os("KNOWLEDGE_BRIDGE_LOCAL_DATA"))
 }
-fn port(program:&Path)->u16 {
-    let Ok(local)=update_stop::local_data(program) else {return 8765};
-    let p=local.join("bridge-settings.json");
-    std::fs::read(p).ok().and_then(|b|serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v|v["console"]["port"].as_u64()).unwrap_or(8765) as u16
+const DEFAULT_CONSOLE_PORT: u16 = 8765;
+const MAX_RUNTIME_STATE_BYTES: usize = 64 * 1024;
+const CONSOLE_WINDOW_PERMISSIONS: [&str; 7] = [
+    "core:window:allow-set-theme",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "allow-sync-titlebar-appearance",
+];
+
+fn valid_console_port(value: Option<u64>) -> Option<u16> {
+    value.filter(|&p| (1024..=65535).contains(&p)).map(|p| p as u16)
 }
+
+fn is_clean_non_reparse(path: &Path) -> bool {
+    path.ancestors().all(|p| {
+        std::fs::symlink_metadata(p)
+            .map(|m| m.file_attributes() & 0x400 == 0)
+            .unwrap_or(false)
+    })
+}
+
+fn read_bounded_json(path: &Path, limit: usize) -> Option<serde_json::Value> {
+    if !is_clean_non_reparse(path) {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let bytes = read_bounded_file(file, limit, "runtime-json").ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn paths_match_case_insensitive(raw: &str, expected: &Path) -> bool {
+    match (std::fs::canonicalize(raw), std::fs::canonicalize(expected)) {
+        (Ok(a), Ok(b)) => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
+        _ => false,
+    }
+}
+
+fn resolve_console_port_from_local(local: &Path, program: &Path) -> u16 {
+    if let Some(state) = read_bounded_json(&local.join("runtime/bridge-runtime.json"), MAX_RUNTIME_STATE_BYTES) {
+        let active_status = state["status"]
+            .as_str()
+            .filter(|s| !s.is_empty() && !matches!(*s, "stopped" | "failed" | "not_configured"))
+            .is_some();
+        let same_program = state["bridge_dir"]
+            .as_str()
+            .map(|dir| paths_match_case_insensitive(dir, program))
+            .unwrap_or(false);
+        if active_status && same_program {
+            if let Some(live_port) = valid_console_port(state["port"].as_u64()) {
+                return live_port;
+            }
+        }
+    }
+    if let Some(settings) = read_bounded_json(&local.join("bridge-settings.json"), MAX_RUNTIME_STATE_BYTES) {
+        if let Some(configured) = valid_console_port(settings["console"]["port"].as_u64()) {
+            return configured;
+        }
+    }
+    DEFAULT_CONSOLE_PORT
+}
+
+fn port(program:&Path)->u16 {
+    let Ok(local)=update_stop::local_data(program) else {return DEFAULT_CONSOLE_PORT};
+    resolve_console_port_from_local(&local,program)
+}
+
+fn local_shell_capability_json() -> String {
+    serde_json::json!({
+        "identifier": "console-window-local",
+        "local": true,
+        "webviews": ["main"],
+        "permissions": CONSOLE_WINDOW_PERMISSIONS
+    })
+    .to_string()
+}
+
+fn console_capability_json(active_port: u16) -> String {
+    serde_json::json!({
+        "identifier": format!("console-window-theme-{active_port}"),
+        "local": false,
+        "remote": {"urls": [format!("http://127.0.0.1:{active_port}/*")]},
+        "webviews": ["main"],
+        "permissions": CONSOLE_WINDOW_PERMISSIONS
+    })
+    .to_string()
+}
+
+#[derive(Default)]
+struct RegisteredConsolePorts(Mutex<HashSet<u16>>);
+
+fn ensure_console_capability(app: &tauri::AppHandle, active_port: u16) {
+    let state = app.state::<RegisteredConsolePorts>();
+    let mut registered = state.0.lock().unwrap();
+    if registered.contains(&active_port) {
+        return;
+    }
+    if app.add_capability(console_capability_json(active_port).as_str()).is_ok() {
+        registered.insert(active_port);
+    }
+}
+
+fn is_current_console_url(url: &tauri::Url, active_port: u16) -> bool {
+    url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(active_port)
+}
+
 #[derive(Default)]
 struct Acceptance { loaded: AtomicBool, close_received: AtomicBool, connected: AtomicBool, window_icon_set:AtomicBool, update_exit:AtomicBool }
 fn show_main(app:&tauri::AppHandle) {
@@ -593,8 +695,13 @@ fn show_main(app:&tauri::AppHandle) {
     if exit_for_update(app,&program){return;}
     refresh_version(app);
     if let Some(w)=app.get_webview_window("main"){
-        if app.state::<Acceptance>().connected.load(Ordering::SeqCst) && w.url().map(|u|u.host_str()!=Some("127.0.0.1")).unwrap_or(true) {
-            let _=w.navigate(format!("http://127.0.0.1:{}/",port(&program)).parse().unwrap());
+        if app.state::<Acceptance>().connected.load(Ordering::SeqCst) {
+            let active_port = port(&program);
+            ensure_console_capability(app, active_port);
+            let on_active = w.url().map(|u| is_current_console_url(&u, active_port)).unwrap_or(false);
+            if !on_active {
+                let _=w.navigate(format!("http://127.0.0.1:{active_port}/").parse().unwrap());
+            }
         }
         let _=w.show();let _=w.unminimize();let _=w.set_focus();
     }
@@ -667,76 +774,63 @@ fn main(){
         app.manage(Mutex::new(program.clone()));
         app.manage(Mutex::new(version));
         app.manage(Acceptance::default());
+        app.manage(RegisteredConsolePorts::default());
         let is_test=acceptance.is_some();
-        let console_origin=format!("http://127.0.0.1:{}",port(&program));
-        app.add_capability(serde_json::json!({
-            "identifier": "console-window-theme",
-            "local": true,
-            "remote": {"urls": [format!("{console_origin}/*")]},
-            "webviews": ["main"],
-            "permissions": [
-                "core:window:allow-set-theme",
-                "core:window:allow-minimize",
-                "core:window:allow-toggle-maximize",
-                "core:window:allow-is-maximized",
-                "core:window:allow-close",
-                "core:window:allow-start-dragging",
-                "allow-sync-titlebar-appearance"
-            ]
-        }).to_string().as_str())?;
-        let theme_script=format!(r#"
-            (function() {{
-                const allowed = location.origin === {0} || location.protocol === 'tauri:' || location.hostname === 'tauri.localhost';
-                if (!allowed) return;
-                const markFrame = () => {{
+        app.add_capability(local_shell_capability_json().as_str())?;
+        let theme_script=r#"
+            (function() {
+                const isLocalShell = location.protocol === 'tauri:' || location.hostname === 'tauri.localhost';
+                const isLoopbackConsole = location.protocol === 'http:' && location.hostname === '127.0.0.1';
+                if (!isLocalShell && !isLoopbackConsole) return;
+                const markFrame = () => {
                     if (document.documentElement) document.documentElement.dataset.desktopFrame = 'custom';
-                }};
+                };
                 markFrame();
                 document.addEventListener('readystatechange', markFrame);
-                const invoke = (cmd, args) => {{
+                const invoke = (cmd, args) => {
                     const fn = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
-                    return fn ? fn(cmd, args || {{}}) : Promise.reject(new Error('tauri unavailable'));
-                }};
-                window.__jieduDesktopWindow = {{
+                    return fn ? fn(cmd, args || {}) : Promise.reject(new Error('tauri unavailable'));
+                };
+                window.__jieduDesktopWindow = {
                     frame: 'custom',
-                    minimize: () => invoke('plugin:window|minimize', {{label: 'main'}}),
-                    toggleMaximize: () => invoke('plugin:window|toggle_maximize', {{label: 'main'}}),
-                    isMaximized: () => invoke('plugin:window|is_maximized', {{label: 'main'}}),
-                    close: () => invoke('plugin:window|close', {{label: 'main'}}),
-                    startDragging: () => invoke('plugin:window|start_dragging', {{label: 'main'}}),
-                }};
-                if (location.origin !== {0}) return;
-                addEventListener('DOMContentLoaded', () => {{
+                    minimize: () => invoke('plugin:window|minimize', {label: 'main'}),
+                    toggleMaximize: () => invoke('plugin:window|toggle_maximize', {label: 'main'}),
+                    isMaximized: () => invoke('plugin:window|is_maximized', {label: 'main'}),
+                    close: () => invoke('plugin:window|close', {label: 'main'}),
+                    startDragging: () => invoke('plugin:window|start_dragging', {label: 'main'}),
+                };
+                if (!isLoopbackConsole) return;
+                addEventListener('DOMContentLoaded', () => {
                     const root = document.documentElement;
                     if (!root) return;
                     root.dataset.desktopFrame = 'custom';
                     let lastKey;
-                    function parseBgRgb() {{
+                    function parseBgRgb() {
                         const raw = (getComputedStyle(root).getPropertyValue('--bg') || '').trim()
                             || (document.body ? getComputedStyle(document.body).backgroundColor : '');
-                        const hex = raw.match(/^#([0-9a-f]{{6}})$/i);
-                        if (hex) {{ const n = parseInt(hex[1], 16); return [(n>>16)&255, (n>>8)&255, n&255]; }}
+                        const hex = raw.match(/^#([0-9a-f]{6})$/i);
+                        if (hex) { const n = parseInt(hex[1], 16); return [(n>>16)&255, (n>>8)&255, n&255]; }
                         const rgb = raw.match(/rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/);
                         if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
                         return null;
-                    }}
-                    function syncTitleBar(force) {{
+                    }
+                    function syncTitleBar(force) {
                         const dark = root.dataset.theme === 'dark';
                         const theme = dark ? 'dark' : 'light';
                         const bgRgb = parseBgRgb();
                         const key = theme + ':' + (bgRgb ? bgRgb.join(',') : '');
                         if (!force && lastKey === key) return;
                         lastKey = key;
-                        invoke('plugin:window|set_theme', {{label: 'main', value: theme}})
-                            .catch(() => {{ if (lastKey === key) lastKey = undefined }});
-                        invoke('sync_titlebar_appearance', {{dark, bgRgb}}).catch(() => {{}});
-                    }}
-                    new MutationObserver(() => syncTitleBar(false)).observe(root, {{attributes: true, attributeFilter: ['data-theme']}});
-                    addEventListener('load', () => syncTitleBar(true), {{once: true}});
+                        invoke('plugin:window|set_theme', {label: 'main', value: theme})
+                            .catch(() => { if (lastKey === key) lastKey = undefined });
+                        invoke('sync_titlebar_appearance', {dark, bgRgb}).catch(() => {});
+                    }
+                    new MutationObserver(() => syncTitleBar(false)).observe(root, {attributes: true, attributeFilter: ['data-theme']});
+                    addEventListener('load', () => syncTitleBar(true), {once: true});
                     syncTitleBar(true);
-                }}, {{once: true}});
-            }})();
-        "#,serde_json::to_string(&console_origin)?);
+                }, {once: true});
+            })();
+        "#;
         let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()))
             .title("界渡").inner_size(1320.,880.).min_inner_size(960.,640.)
             .decorations(false).shadow(true)
@@ -799,11 +893,13 @@ fn main(){
             if exit_for_update(&handle,&program){return;}
             match run_python(&program,"knowledge_bridge.desktop_launcher",&["start","--no-open"]){
                 Ok(_)=>{
+                    let active_port=port(&program);
+                    ensure_console_capability(&handle,active_port);
                     handle.state::<Acceptance>().connected.store(true,Ordering::SeqCst);
                     if let Some(t)=handle.tray_by_id("jiedu"){let _=t.set_tooltip(Some(current_tooltip(&handle)));}
                     if let Some(w)=handle.get_webview_window(&window_id){
                         // Background startup keeps a lightweight local page until the user opens the window.
-                        if !background || is_test || w.is_visible().unwrap_or(false){let _=w.navigate(format!("http://127.0.0.1:{}/",port(&program)).parse().unwrap());}
+                        if !background || is_test || w.is_visible().unwrap_or(false){let _=w.navigate(format!("http://127.0.0.1:{active_port}/").parse().unwrap());}
                     }
                 },
                 Err(e)=>{if let Some(t)=handle.tray_by_id("jiedu"){let state=handle.state::<Mutex<VersionState>>();let state=state.lock().unwrap();let _=t.set_tooltip(Some(tray_tooltip(state.product.as_deref(),"启动未完成，请重新打开")));}if !background {handle.dialog().message(format!("启动未完成：{e}\n资料和进度仍保留，可重新打开界渡。")).title("界渡").kind(MessageDialogKind::Error).blocking_show();}}
@@ -814,7 +910,22 @@ fn main(){
         let program=app.state::<Mutex<PathBuf>>().lock().unwrap().clone();
         match event.id().as_ref(){
             "open"=>show_main(app),
-            "reload"=>{if let Some(w)=app.get_webview_window("main"){let _=w.eval("location.reload()");}},
+            "reload"=>{
+                if let Some(w)=app.get_webview_window("main"){
+                    let connected=app.state::<Acceptance>().connected.load(Ordering::SeqCst);
+                    let current_url=w.url().ok();
+                    let on_loopback=current_url.as_ref().map(|u|u.scheme()=="http" && u.host_str()==Some("127.0.0.1")).unwrap_or(false);
+                    if connected || on_loopback {
+                        let active_port=port(&program);
+                        ensure_console_capability(app,active_port);
+                        if current_url.as_ref().map(|u|is_current_console_url(u,active_port)).unwrap_or(false){
+                            let _=w.eval("location.reload()");
+                        } else {
+                            let _=w.navigate(format!("http://127.0.0.1:{active_port}/").parse().unwrap());
+                        }
+                    }
+                }
+            },
             "about"=>{refresh_version(app);let state=app.state::<Mutex<VersionState>>();let state=state.lock().unwrap();let message=about_message(state.product.as_deref());drop(state);app.dialog().message(message).title("关于界渡").show(|_|{});},
             "stop"=>{let handle=app.clone();std::thread::spawn(move||{
                 match run_python(&program,"knowledge_bridge.desktop_launcher",&["stop","--no-open"]){
@@ -824,8 +935,11 @@ fn main(){
             "update"=>{
                 if !exit_for_update(app,&program){
                     if let Some(w)=app.get_webview_window("main"){
-                        let _=w.navigate(format!("http://127.0.0.1:{}/?open=software-update",port(&program)).parse().unwrap());
-                        show_main(app);
+                        let active_port=port(&program);
+                        ensure_console_capability(app,active_port);
+                        let _=w.navigate(format!("http://127.0.0.1:{active_port}/?open=software-update").parse().unwrap());
+                        refresh_version(app);
+                        let _=w.show();let _=w.unminimize();let _=w.set_focus();
                     }
                 }
             },_=>{}
@@ -1096,6 +1210,140 @@ mod version_tests {
         ).unwrap();
         std::fs::remove_file(&reference).unwrap();
         assert!(!should_migrate_legacy_control_with_env(&program, None));
+    }
+
+    #[test]
+    fn resolves_live_console_port_with_scope_status_bounds_and_fallbacks() {
+        let dir = TestProgramDir::new();
+        let program = dir.path().join("app/.jiedu/program");
+        let other_program = dir.path().join("other/.jiedu/program");
+        let local = dir.path().join("app/.jiedu/control");
+        let runtime_dir = local.join("runtime");
+        std::fs::create_dir_all(&program).unwrap();
+        std::fs::create_dir_all(&other_program).unwrap();
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+
+        // Both missing -> default 8765.
+        assert_eq!(resolve_console_port_from_local(&local, &program), 8765);
+
+        // Settings only -> configured port.
+        std::fs::write(
+            local.join("bridge-settings.json"),
+            br#"{"console":{"host":"127.0.0.1","port":8790}}"#,
+        )
+        .unwrap();
+        assert_eq!(resolve_console_port_from_local(&local, &program), 8790);
+
+        // Live runtime matching program (case-insensitive) -> live fallback port.
+        let runtime_path = runtime_dir.join("bridge-runtime.json");
+        let upper_program = program.to_string_lossy().to_uppercase();
+        std::fs::write(
+            &runtime_path,
+            serde_json::to_vec(&serde_json::json!({
+                "status": "connected",
+                "bridge_dir": upper_program,
+                "port": 8792,
+                "configured_port": 8790
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(resolve_console_port_from_local(&local, &program), 8792);
+
+        // Mismatched bridge_dir -> fallback to bridge-settings.json.
+        std::fs::write(
+            &runtime_path,
+            serde_json::to_vec(&serde_json::json!({
+                "status": "connected",
+                "bridge_dir": other_program.to_string_lossy(),
+                "port": 8793
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(resolve_console_port_from_local(&local, &program), 8790);
+
+        // Inactive statuses -> fallback to bridge-settings.json.
+        for status in ["stopped", "failed", "not_configured", ""] {
+            std::fs::write(
+                &runtime_path,
+                serde_json::to_vec(&serde_json::json!({
+                    "status": status,
+                    "bridge_dir": program.to_string_lossy(),
+                    "port": 8794
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(resolve_console_port_from_local(&local, &program), 8790, "{status}");
+        }
+
+        // Invalid or out-of-range runtime ports -> fallback to bridge-settings.json.
+        for bad_port in [
+            serde_json::json!(80),
+            serde_json::json!(1023),
+            serde_json::json!(65536),
+            serde_json::json!(true),
+            serde_json::json!("8795"),
+        ] {
+            std::fs::write(
+                &runtime_path,
+                serde_json::to_vec(&serde_json::json!({
+                    "status": "connected",
+                    "bridge_dir": program.to_string_lossy(),
+                    "port": bad_port
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(resolve_console_port_from_local(&local, &program), 8790);
+        }
+
+        // Oversized runtime JSON -> ignored, falls back to settings.
+        let oversized = vec![b' '; MAX_RUNTIME_STATE_BYTES + 1];
+        std::fs::write(&runtime_path, &oversized).unwrap();
+        assert_eq!(resolve_console_port_from_local(&local, &program), 8790);
+
+        // Invalid settings port -> final fallback 8765.
+        std::fs::remove_file(&runtime_path).unwrap();
+        std::fs::write(
+            local.join("bridge-settings.json"),
+            br#"{"console":{"host":"127.0.0.1","port":80}}"#,
+        )
+        .unwrap();
+        assert_eq!(resolve_console_port_from_local(&local, &program), 8765);
+    }
+
+    #[test]
+    fn capability_json_and_console_url_matching_are_exact() {
+        let local_cap: serde_json::Value =
+            serde_json::from_str(&local_shell_capability_json()).unwrap();
+        assert_eq!(local_cap["identifier"].as_str(), Some("console-window-local"));
+        assert_eq!(local_cap["local"].as_bool(), Some(true));
+        assert!(local_cap.get("remote").is_none());
+        assert_eq!(local_cap["webviews"], serde_json::json!(["main"]));
+        assert_eq!(local_cap["permissions"], serde_json::json!(CONSOLE_WINDOW_PERMISSIONS));
+
+        let port_cap: serde_json::Value =
+            serde_json::from_str(&console_capability_json(8767)).unwrap();
+        assert_eq!(port_cap["identifier"].as_str(), Some("console-window-theme-8767"));
+        assert_eq!(port_cap["local"].as_bool(), Some(false));
+        assert_eq!(port_cap["remote"]["urls"], serde_json::json!(["http://127.0.0.1:8767/*"]));
+        assert_eq!(port_cap["webviews"], serde_json::json!(["main"]));
+        assert_eq!(port_cap["permissions"], serde_json::json!(CONSOLE_WINDOW_PERMISSIONS));
+
+        let same_root = tauri::Url::parse("http://127.0.0.1:8767/").unwrap();
+        let same_sub = tauri::Url::parse("http://127.0.0.1:8767/wiki?tab=review#top").unwrap();
+        let diff_port = tauri::Url::parse("http://127.0.0.1:8765/").unwrap();
+        let diff_scheme = tauri::Url::parse("https://127.0.0.1:8767/").unwrap();
+        let diff_host = tauri::Url::parse("http://localhost:8767/").unwrap();
+        let local_page = tauri::Url::parse("http://tauri.localhost/index.html").unwrap();
+        assert!(is_current_console_url(&same_root, 8767));
+        assert!(is_current_console_url(&same_sub, 8767));
+        assert!(!is_current_console_url(&diff_port, 8767));
+        assert!(!is_current_console_url(&diff_scheme, 8767));
+        assert!(!is_current_console_url(&diff_host, 8767));
+        assert!(!is_current_console_url(&local_page, 8767));
     }
 }
 

@@ -2,10 +2,26 @@
 from __future__ import annotations
 import argparse
 import os
+from pathlib import Path
 import webbrowser
 from .bridge_launcher import Launcher
+from .bridge_settings import active_console_port
 from .package_layout import migrate_legacy_control_reference
 from .workspace import PROGRAM_ROOT
+
+
+def _resolve_browser_port(launcher, result) -> int:
+    if isinstance(result, dict):
+        port = result.get("port")
+        if type(port) is int and 1024 <= port <= 65535:
+            return port
+    settings = launcher.settings()
+    local_data = getattr(launcher, "local_data", None)
+    if isinstance(local_data, Path):
+        return active_console_port(PROGRAM_ROOT, local_data, settings=settings)
+    if isinstance(local_data, str) and local_data.strip():
+        return active_console_port(PROGRAM_ROOT, Path(local_data), settings=settings)
+    return int(settings["console"]["port"])
 
 
 def main():
@@ -18,9 +34,9 @@ def main():
         if args.command in {"start", "restart"} and not os.environ.get("KNOWLEDGE_BRIDGE_LOCAL_DATA"):
             migrate_legacy_control_reference(PROGRAM_ROOT)
         launcher=Launcher(PROGRAM_ROOT)
-        getattr(launcher,args.command)()
+        result=getattr(launcher,args.command)()
         if args.command!='stop' and not args.no_open:
-            webbrowser.open(f"http://127.0.0.1:{launcher.settings()['console']['port']}/")
+            webbrowser.open(f"http://127.0.0.1:{_resolve_browser_port(launcher, result)}/")
         return 0
     except Exception as exc:
         if launcher is not None:

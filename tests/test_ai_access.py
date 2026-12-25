@@ -208,6 +208,41 @@ class AIAccessTests(unittest.TestCase):
             self.assertEqual({"recovered": True}, mcp_console.post_console(18767, "/x", {}, authorization="JieduClient a:b"))
         self.assertEqual(3, len(rt_calls))
 
+    def test_console_search_uses_active_console_port_from_live_runtime(self):
+        import json
+        import os
+        from types import SimpleNamespace
+        from knowledge_bridge import mcp_console, workspace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local_data = Path(tmp) / "control"
+            (local_data / "runtime").mkdir(parents=True)
+            (local_data / "bridge-settings.json").write_text(
+                json.dumps({"console": {"host": "127.0.0.1", "port": 8765}}), encoding="utf-8",
+            )
+            (local_data / "runtime" / "bridge-runtime.json").write_text(
+                json.dumps({"status": "connected", "bridge_dir": str(workspace.PROGRAM_ROOT), "port": 8773}),
+                encoding="utf-8",
+            )
+            captured = {}
+
+            def fake_post(port, path, payload, **kwargs):
+                captured["port"] = port
+                captured["path"] = path
+                return {"results": [], "returned": 0}
+
+            fake_ctx = SimpleNamespace(workspace_id="ws-wo132b")
+            with workspace.local_data_override(local_data), \
+                 patch.dict(os.environ, {"KNOWLEDGE_BRIDGE_CLIENT_ID": "codex", "KNOWLEDGE_BRIDGE_CLIENT_SECRET": "sec"}, clear=False), \
+                 patch.object(mcp_console, "post_console", side_effect=fake_post):
+                out = ai_access._console_search(
+                    fake_ctx, "测试", mode="hybrid", scope="formal", limit=5,
+                    source_type=None, folder=None, project=None, candidate_budget=20, excerpt_budget=1000,
+                )
+            self.assertEqual(8773, captured["port"])
+            self.assertEqual("/api/internal/mcp-search", captured["path"])
+            self.assertEqual(0, out["returned"])
+
 
 if __name__ == "__main__":
     unittest.main()

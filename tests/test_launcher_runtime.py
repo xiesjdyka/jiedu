@@ -329,9 +329,14 @@ class LauncherRuntimeTests(unittest.TestCase):
     def test_foreign_listener_not_adopted_or_stopped(self):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", self.port)); sock.listen()
-            with self.assertRaisesRegex(RuntimeError, "占用"):
-                self.launcher.start()
-            self.assertEqual("partial", self.launcher.stop()["status"])
+            started = self.launcher.start()
+            self.assertEqual("connected", started["status"])
+            self.assertNotEqual(self.port, started["port"])
+            self.assertEqual(self.port, started["configured_port"])
+            self.assertEqual(self.port, self.launcher.settings()["console"]["port"])
+            self.assertEqual(started["port"], self.launcher.load()["port"])
+            self.assertEqual(self.port, self.launcher.load()["configured_port"])
+            self.assertEqual("stopped", self.launcher.stop()["status"])
             self.assertGreaterEqual(sock.fileno(), 0)
 
 

@@ -8,7 +8,7 @@ from ._lazy_paths import lazy_paths
 from .core import CFG, ROOT
 from .workspace import local_path
 from .memory_control import interface_state
-from .bridge_settings import load_settings
+from .bridge_settings import active_console_port, load_settings
 from .session_manager import list_sessions, session_status
 from .client_config import statuses as config_statuses, preview as config_preview, apply as config_apply, rollback as config_rollback, _command
 from .mcp_audit import client_summary
@@ -27,7 +27,7 @@ def _save(data):
     state_path=_p("STATE_PATH")
     state_path.parent.mkdir(parents=True,exist_ok=True); state_path.write_text(json.dumps(data,ensure_ascii=False,indent=2)+"\n","utf-8")
 def client_status():
-    permissions=interface_state(); gate=permissions["mcp_enabled"]; runtime=_state().get("clients",{}); settings=load_settings(); configs={x["id"]:x for x in config_statuses()}; rows=[]
+    permissions=interface_state(); gate=permissions["mcp_enabled"]; runtime=_state().get("clients",{}); settings=load_settings(); console_port=active_console_port(settings=settings); configs={x["id"]:x for x in config_statuses()}; rows=[]
     try:
         from .client_access import ClientIdentityRegistry
         paired={x["claimed_id"]:x for x in ClientIdentityRegistry(active_workspace()).list_clients()}
@@ -46,7 +46,7 @@ def client_status():
         adapter=hermes_session_status() if client=="hermes" else None
         if adapter and adapter.get("memory_mode")=="full":mode="full";current=adapter.get("current_session") or current
         full=mode=="full"
-        adapter_state=chatgpt_adapter_status(settings["console"]["port"]) if client=="chatgpt" else None
+        adapter_state=chatgpt_adapter_status(console_port) if client=="chatgpt" else None
         # Template availability is not a legacy connection. Do not synthesize
         # unused ChatGPT/custom identities into the registered connection list.
         if client in {'chatgpt','other'} and not configured and not saved and not sessions and not (adapter_state or {}).get('chatgpt_handshake'):
@@ -60,7 +60,7 @@ def client_status():
             rows[-1]["connected"]=False
             rows[-1]["chatgpt_diagnostics"].update({"bridge_last_call":adapter_state.get("bridge_last_call"),"bridge_last_source":adapter_state.get("bridge_last_source"),"bridge_last_tool":adapter_state.get("bridge_last_tool"),"bridge_last_result":adapter_state.get("bridge_last_result"),"bridge_request_count":adapter_state.get("bridge_request_count",0)})
     configured_host=settings["console"]["host"]
-    return redact({"master_enabled":gate,"clients":rows,"security":{"knowledge_data":"仅本机","mcp_listen":settings["mcp"]["mode"],"console_listen":f"{configured_host}:{settings['console']['port']}","public_access":"关闭","remote_mcp":"禁用","cloud_sync":"未配置","verified_localhost":configured_host=="127.0.0.1","policy_locked":True}})
+    return redact({"master_enabled":gate,"clients":rows,"security":{"knowledge_data":"仅本机","mcp_listen":settings["mcp"]["mode"],"console_listen":f"{configured_host}:{console_port}","public_access":"关闭","remote_mcp":"禁用","cloud_sync":"未配置","verified_localhost":configured_host=="127.0.0.1","policy_locked":True}})
 async def _probe(client="other",exercise_gate=True):
     entry=_command(client)
     params=StdioServerParameters(command=entry['command'],args=entry['args'],cwd=entry.get('cwd'),env={**os.environ,**entry['env']})
@@ -98,7 +98,7 @@ def create_custom_client(name:str,client_id:str):
 def custom_client_config(client_id:str):
     saved=_state().get("clients",{}).get(client_id)
     if client_id=="chatgpt":
-        settings=load_settings();endpoint=f"http://127.0.0.1:{settings['console']['port']}/api/chatgpt-adapter"
+        settings=load_settings();endpoint=f"http://127.0.0.1:{active_console_port(settings=settings)}/api/chatgpt-adapter"
         return {"client_id":"chatgpt","name":"ChatGPT","configured":False,"config_path":None,"access_method":"localhost HTTP适配器","adapter_endpoint":endpoint,"discovery_endpoint":endpoint+"/discover","call_endpoint":endpoint+"/call","local_stdio_supported":False,"chatgpt_direct_local_support":False,"remote_gateway":"not_configured","reason":"本地适配器可运行，但当前ChatGPT产品不能直接访问localhost；只有真实握手后才显示已连接。","tools":["knowledge_search","context_state","request_knowledge_change"],"owner_action_required":True}
     elif saved and saved.get("custom"):name=saved["name"]
     else:raise ValueError("自定义客户端不存在")

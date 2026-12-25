@@ -1,6 +1,7 @@
 """Cooperative updater ownership tests; no real service/process is stopped."""
 import os
 from pathlib import Path
+import socket
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -75,6 +76,42 @@ class BytecodeFreeServiceTests(unittest.TestCase):
             self.assertEqual(record|{'creation_method':'wmi-breakaway','creation_flags':16777224},process_runtime.spawn_service('synthetic-python.exe','synthetic-program','console',TOKEN,'synthetic-workspace','synthetic-control'))
         self.assertIn('synthetic-python.exe -B -m knowledge_bridge.cli console',run.call_args.args[0][-1])
 
+    def test_matches_port_whitelist_and_legacy_compatibility(self):
+        base = ['synthetic-python.exe', '-B', '-m', 'knowledge_bridge.cli', 'console', '--launch-id', TOKEN,
+                '--vault', 'synthetic-workspace', '--local-data', 'synthetic-control']
+        for extra in (
+            [],
+            ['--port', '1024'],
+            ['--port', '8767'],
+            ['--port', '65535'],
+            ['--port', '8767', '--model-precision', 'fp16', '--embedding-batch-size', '16', '--embedding-duty-cycle', '0.5'],
+            ['--port', '8767', '--model-precision', 'fp32', '--embedding-batch-size', '32', '--embedding-duty-cycle', '1.0', '--isolated-test', '--test-owner-seconds', '60'],
+            ['--port', '8767', '--isolated-test'],
+        ):
+            argv = base + extra
+            actual = {'pid': 12345, 'created': 100, 'executable': 'synthetic-python.exe', 'argv': argv}
+            self.assertTrue(process_runtime.matches(actual, {**actual, 'role': 'console', 'launch_id': TOKEN}, {'synthetic-python.exe'}), extra)
+
+        for bad_extra in (
+            ['--port', '80'],
+            ['--port', '1023'],
+            ['--port', '65536'],
+            ['--port', '08765'],
+            ['--port', 'abc'],
+            ['--port', '-1'],
+            ['--port', '８７６５'],
+            ['--port', '8767', '--port', '8768'],
+            ['--port'],
+        ):
+            argv = base + bad_extra
+            actual = {'pid': 12345, 'created': 100, 'executable': 'synthetic-python.exe', 'argv': argv}
+            self.assertFalse(process_runtime.matches(actual, {**actual, 'role': 'console', 'launch_id': TOKEN}, {'synthetic-python.exe'}), bad_extra)
+
+        watch_argv = ['synthetic-python.exe', '-B', '-m', 'knowledge_bridge.cli', 'watch', '--launch-id', TOKEN,
+                      '--vault', 'synthetic-workspace', '--local-data', 'synthetic-control', '--port', '8767']
+        watch_actual = {'pid': 12345, 'created': 100, 'executable': 'synthetic-python.exe', 'argv': watch_argv}
+        self.assertFalse(process_runtime.matches(watch_actual, {**watch_actual, 'role': 'watch', 'launch_id': TOKEN}, {'synthetic-python.exe'}))
+
 
 class LauncherUpdateTests(unittest.TestCase):
     def setUp(self):
@@ -128,5 +165,49 @@ class LauncherUpdateTests(unittest.TestCase):
         with patch('knowledge_bridge.update_quiesce.read_stop_request',return_value={'token':TOKEN}),patch.object(self.launcher,'_observe') as observe,patch.object(self.launcher,'_stop_owned') as stop,self.assertRaises(RuntimeError):
             self.launcher._start()
         observe.assert_not_called();stop.assert_not_called()
+
+    def test_snapshot_and_wait_update_stop_use_live_fallback_port(self):
+        foreign = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        foreign.bind(('127.0.0.1', 0))
+        foreign.listen(5)
+        self.addCleanup(foreign.close)
+        occupied_configured_port = foreign.getsockname()[1]
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(('127.0.0.1', 0))
+            live_fallback_port = probe.getsockname()[1]
+
+        self.launcher.settings = MagicMock(return_value={'console': {'host': '127.0.0.1', 'port': occupied_configured_port}})
+        self.state['port'] = live_fallback_port
+        self.state['configured_port'] = occupied_configured_port
+
+        proof = self.snapshot()
+        self.assertEqual(live_fallback_port, proof['port'])
+
+        # Foreign still holds configured_port, but our live_fallback_port is closed -> wait_update_stop MUST succeed!
+        with patch('knowledge_bridge.bridge_launcher.wait_identity_exit', return_value=True), \
+             patch('knowledge_bridge.bridge_launcher.launch_processes', return_value=[]), \
+             patch('knowledge_bridge.bridge_launcher.image_processes', return_value=[]):
+            res = self.launcher.wait_update_stop(proof, 0.1)
+            self.assertTrue(res['stopped'])
+
+        # If live_fallback_port is still open -> wait_update_stop MUST refuse!
+        held_fallback = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        held_fallback.bind(('127.0.0.1', live_fallback_port))
+        held_fallback.listen(5)
+        self.addCleanup(held_fallback.close)
+        with patch('knowledge_bridge.bridge_launcher.wait_identity_exit', return_value=True), \
+             patch('knowledge_bridge.bridge_launcher.launch_processes', return_value=[]), \
+             patch('knowledge_bridge.bridge_launcher.image_processes', return_value=[]), \
+             self.assertRaises(RuntimeError):
+            self.launcher.wait_update_stop(proof, 0.1)
+
+        # Legacy proof without 'port' falls back to configured_port (which foreign holds -> refuses).
+        legacy_proof = {k: v for k, v in proof.items() if k != 'port'}
+        with patch('knowledge_bridge.bridge_launcher.wait_identity_exit', return_value=True), \
+             patch('knowledge_bridge.bridge_launcher.launch_processes', return_value=[]), \
+             patch('knowledge_bridge.bridge_launcher.image_processes', return_value=[]), \
+             self.assertRaises(RuntimeError):
+            self.launcher.wait_update_stop(legacy_proof, 0.1)
 
 if __name__=='__main__':unittest.main()

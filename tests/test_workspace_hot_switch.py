@@ -2676,6 +2676,91 @@ class ControlReferenceMigrationTests(unittest.TestCase):
                         self.assertEqual(0, desktop_launcher.main())
                     self.assertEqual(2, mig_mock.call_count)
 
+    def test_wo132b_consumers_and_lifecycle_env_align_with_active_console_port(self):
+        from unittest.mock import MagicMock
+        from knowledge_bridge import desktop_launcher, local_ai
+        from knowledge_bridge.routes import client_access as client_access_routes
+
+        with tempfile.TemporaryDirectory(prefix="jiedu-wo132b-consumers-") as tmp:
+            base = Path(tmp)
+            local_data = base / "control"
+            (local_data / "runtime").mkdir(parents=True)
+            (local_data / "bridge-settings.json").write_text(
+                json.dumps({"console": {"host": "127.0.0.1", "port": 8765}}), encoding="utf-8",
+            )
+            (local_data / "runtime" / "bridge-runtime.json").write_text(
+                json.dumps({"status": "connected", "bridge_dir": str(workspace.PROGRAM_ROOT), "port": 8776}),
+                encoding="utf-8",
+            )
+            ws = workspace.initialize_workspace(base / "ws")
+
+            # 1. local_ai & routes/client_access report live fallback port 8776.
+            with workspace.workspace_override(ws), workspace.local_data_override(local_data):
+                with patch.object(local_ai, "config_statuses", return_value=[]):
+                    st = local_ai.client_status()
+                self.assertEqual("127.0.0.1:8776", st["security"]["console_listen"])
+                cfg = local_ai.custom_client_config("chatgpt")
+                self.assertEqual("http://127.0.0.1:8776/api/chatgpt-adapter", cfg["adapter_endpoint"])
+                adapter_st = client_access_routes.api_chatgpt_adapter_status()
+                self.assertEqual("http://127.0.0.1:8776/api/chatgpt-adapter", adapter_st["endpoint"])
+                with patch.object(web, "knowledge_base_status", return_value={"connected": True, "vault_path": str(ws.root), "markdown_count": 0}), \
+                     patch.object(web, "overview", return_value={"chunk_count": 0, "vector_count": 0}), \
+                     patch.object(web, "chatgpt_adapter_status", wraps=web.chatgpt_adapter_status) as spy_adapter:
+                    client_access_routes.api_bridge_status()
+                self.assertEqual(8776, spy_adapter.call_args.args[0])
+
+                # 2. web.health(None) falls back to active_console_port (8776) while keeping configured_port (8765).
+                with patch("knowledge_bridge.core.local_model_status", return_value={"state": "unavailable"}):
+                    health = web.health(None)
+                self.assertEqual(8776, health["port"])
+                self.assertEqual(8765, health["configured_port"])
+
+                # 3. /api/lifecycle/restart strips KNOWLEDGE_BRIDGE_CONSOLE_PORT & KNOWLEDGE_BRIDGE_PROCESS_ROLE.
+                captured_env = {}
+
+                def fake_popen(cmd, **kwargs):
+                    captured_env.update(kwargs.get("env") or {})
+                    return MagicMock()
+
+                with patch.dict(
+                    os.environ,
+                    {
+                        "KNOWLEDGE_BRIDGE_CONSOLE_PORT": "8776",
+                        "KNOWLEDGE_BRIDGE_PROCESS_ROLE": "console",
+                        "KNOWLEDGE_BRIDGE_LAUNCH_ID": "abc",
+                    },
+                    clear=False,
+                ), patch.object(web, "knowledge_base_status", return_value={"workspace_id": ws.workspace_id}), \
+                     patch.object(web.subprocess, "Popen", side_effect=fake_popen):
+                    res = web.api_lifecycle_action("restart", web.OwnerConfirmRequest(owner_confirmed=True))
+                self.assertTrue(res["accepted"])
+                self.assertNotIn("KNOWLEDGE_BRIDGE_CONSOLE_PORT", captured_env)
+                self.assertNotIn("KNOWLEDGE_BRIDGE_PROCESS_ROLE", captured_env)
+                self.assertNotIn("KNOWLEDGE_BRIDGE_LAUNCH_ID", captured_env)
+
+            # 4. desktop_launcher.main() prefers start() returned port, else active_console_port(local_data), else settings.
+            fake_returned = MagicMock()
+            fake_returned.local_data = local_data
+            fake_returned.settings.return_value = {"console": {"port": 8765}}
+            fake_returned.start.return_value = {"status": "connected", "port": 8778}
+            with patch.object(desktop_launcher, "Launcher", return_value=fake_returned), \
+                 patch.object(desktop_launcher, "migrate_legacy_control_reference"), \
+                 patch.object(desktop_launcher.webbrowser, "open") as open_mock, \
+                 patch("sys.argv", ["jiedu", "start"]):
+                self.assertEqual(0, desktop_launcher.main())
+            open_mock.assert_called_once_with("http://127.0.0.1:8778/")
+
+            fake_runtime_only = MagicMock()
+            fake_runtime_only.local_data = local_data
+            fake_runtime_only.settings.return_value = {"console": {"port": 8765}}
+            fake_runtime_only.start.return_value = None
+            with patch.object(desktop_launcher, "Launcher", return_value=fake_runtime_only), \
+                 patch.object(desktop_launcher, "migrate_legacy_control_reference"), \
+                 patch.object(desktop_launcher.webbrowser, "open") as open_mock, \
+                 patch("sys.argv", ["jiedu", "start"]):
+                self.assertEqual(0, desktop_launcher.main())
+            open_mock.assert_called_once_with("http://127.0.0.1:8776/")
+
 
 if __name__ == "__main__":
     unittest.main()

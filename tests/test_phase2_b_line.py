@@ -349,6 +349,12 @@ class Phase2BLineTests(unittest.TestCase):
         main_rs = (Path(__file__).resolve().parent.parent / "desktop" / "src" / "main.rs").read_text("utf-8")
         self.assertIn('.title("界渡")', main_rs)
         self.assertIn("tauri::window::Color(12,13,16,255)", main_rs)
+        self.assertIn("fn resolve_console_port_from_local(", main_rs)
+        self.assertIn("fn console_capability_json(", main_rs)
+        self.assertIn("fn ensure_console_capability(", main_rs)
+        self.assertIn("fn is_current_console_url(", main_rs)
+        self.assertIn("struct RegisteredConsolePorts", main_rs)
+        self.assertIn("isLoopbackConsole", main_rs)
 
     # --- 6. Real legacy LanceDB table incremental sync without new columns ---
     def test_legacy_lancedb_table_incremental_sync_does_not_crash(self):

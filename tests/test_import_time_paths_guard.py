@@ -526,9 +526,16 @@ class ImportTimePathsGuardTests(unittest.TestCase):
                 bridge_settings.save_settings({"console": {"port": 8877}})
                 self.assertTrue((loc_a / "bridge-settings.json").is_file())
                 self.assertEqual(8877, bridge_settings.load_settings()["console"]["port"])
+                (loc_a / "runtime").mkdir(exist_ok=True)
+                (loc_a / "runtime" / "bridge-runtime.json").write_text(
+                    json.dumps({"status": "connected", "bridge_dir": str(workspace.PROGRAM_ROOT), "port": 8879}),
+                    encoding="utf-8",
+                )
+                self.assertEqual(8879, bridge_settings.active_console_port())
             with workspace.local_data_override(loc_b):
                 self.assertEqual(loc_b.resolve() / "bridge-settings.json", bridge_settings.SETTINGS_PATH)
                 self.assertEqual(8765, bridge_settings.load_settings()["console"]["port"])
+                self.assertEqual(8765, bridge_settings.active_console_port())
 
             # 2. provider_config: dynamic PATH/AUDIT & non-frozen default args.
             with workspace.local_data_override(loc_a):

@@ -20,9 +20,14 @@ from .package_layout import component, python_executable, resolve_migrated_local
 def now(): return datetime.now(timezone.utc).isoformat()
 
 
+def _valid_port(value) -> int | None:
+    return value if type(value) is int and 1024 <= value <= 65535 else None
+
+
 class Launcher:
     def __init__(self, bridge_dir: Path, vault: Path | None = None, *, local_data: Path | None = None):
         self.bridge_dir = bridge_dir.resolve()
+        self._pending_console_port: int | None = None
         if local_data is not None:
             self.local_data = Path(local_data).expanduser().resolve()
         else:
@@ -63,12 +68,50 @@ class Launcher:
 
     def settings(self):
         defaults={"console":{"host":"127.0.0.1","port":8765},"mcp":{"mode":"stdio","host":"127.0.0.1","port":8766}}
-        try:
-            saved=json.loads(self.settings_path.read_text("utf-8"))
-            for key,value in saved.items(): defaults[key]=defaults.get(key,{})|value if isinstance(value,dict) else value
-        except (OSError,ValueError): pass
+        settings_path = getattr(self, "settings_path", None)
+        if settings_path is not None:
+            try:
+                saved=json.loads(settings_path.read_text("utf-8"))
+                for key,value in saved.items(): defaults[key]=defaults.get(key,{})|value if isinstance(value,dict) else value
+            except (OSError,ValueError): pass
         if defaults["console"]["host"]!="127.0.0.1" or defaults["mcp"]["host"]!="127.0.0.1": raise ValueError("安全策略拒绝非localhost监听")
         return defaults
+
+    def _state_port(self, state) -> int | None:
+        if not isinstance(state, dict):
+            return None
+        bridge_dir = getattr(self, "bridge_dir", None)
+        if bridge_dir is not None:
+            recorded_dir = state.get("bridge_dir")
+            if not isinstance(recorded_dir, str) or not recorded_dir.strip():
+                return None
+            try:
+                if (
+                    os.path.normcase(str(Path(recorded_dir).expanduser().resolve()))
+                    != os.path.normcase(str(Path(bridge_dir).expanduser().resolve()))
+                ):
+                    return None
+            except OSError:
+                return None
+        return _valid_port(state.get("port"))
+
+    def _excluded_console_ports(self, settings) -> set[int]:
+        excluded = {8877}
+        mcp_cfg = settings.get("mcp") if isinstance(settings, dict) else None
+        mcp_port = _valid_port(mcp_cfg.get("port") if isinstance(mcp_cfg, dict) else None)
+        if mcp_port is not None:
+            excluded.add(mcp_port)
+        vault = getattr(self, "vault", None)
+        if vault is not None:
+            try:
+                butler_path = Path(vault) / ".jiedu" / "state" / "local-butler" / "runtime.json"
+                butler_cfg = json.loads(butler_path.read_text("utf-8"))
+                butler_port = _valid_port(butler_cfg.get("port") if isinstance(butler_cfg, dict) else None)
+                if butler_port is not None:
+                    excluded.add(butler_port)
+            except (OSError, ValueError, TypeError):
+                pass
+        return excluded
 
     def load(self):
         try:return json.loads(self.state_path.read_text("utf-8"))
@@ -85,8 +128,11 @@ class Launcher:
     def alive(pid):
         return identity(pid) is not None
 
-    def health(self,timeout=.8):
-        settings=self.settings(); url=f"http://127.0.0.1:{settings['console']['port']}/api/health"
+    def health(self,port=None,timeout=.8):
+        target_port = _valid_port(port)
+        if target_port is None:
+            target_port = self.settings()['console']['port']
+        url=f"http://127.0.0.1:{target_port}/api/health"
         try:
             # Loopback health must never use the desktop's HTTP/system proxy.
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url,timeout=timeout) as response:return json.loads(response.read().decode("utf-8"))
@@ -171,17 +217,21 @@ class Launcher:
             return _apply()
 
     def _observe(self, state):
-        health = self.health()
+        configured_port = self.settings()["console"]["port"]
+        recorded_port = self._state_port(state)
+        probe_port = recorded_port or configured_port
+        health = self.health(probe_port)
         console = self._receipt(state, "console"); watcher = self._receipt(state, "watch")
         console_alive = self._owned(console); watcher_alive = self._owned(watcher)
         health_owned = bool(health and console_alive and health.get("pid") == console["pid"]
                             and health.get("launch_id") == state.get("launch_id")
                             and (health.get("workspace_root") or health.get("candidate_path")) == state.get("vault"))
         if health_owned and watcher_alive and watcher.get("ready") and state.get("vault") == str(self.vault): status = "connected"
-        elif health or console_alive or watcher_alive or self._port_open(): status = "partial"
+        elif health or console_alive or watcher_alive or self._port_open(probe_port): status = "partial"
         elif state.get("status") == "failed": status = "failed"
         else: status = "stopped" if self.kb.exists() else "not_configured"
         return {**state, "status": status, "bridge_dir": str(self.bridge_dir), "vault": str(self.vault),
+                "port": probe_port, "configured_port": configured_port,
                 "console_pid": console["pid"] if console_alive else None,
                 "watcher_pid": watcher["pid"] if watcher_alive else None,
                 "console_identity": console if console_alive else None,
@@ -196,17 +246,27 @@ class Launcher:
         try:
             with self.lock.acquire(timeout=0):
                 state = self.load(); observed = self._observe(state)
-                self.save(state | {key: observed[key] for key in ("status", "observed_at", "console_pid", "watcher_pid")})
+                patch = {key: observed[key] for key in ("status", "observed_at", "console_pid", "watcher_pid")}
+                if self._state_port(state) is not None:
+                    patch["port"] = state["port"]
+                if _valid_port(state.get("configured_port")) is not None:
+                    patch["configured_port"] = state["configured_port"]
+                self.save(state | patch)
                 return observed
         except Timeout:
             return self._observe(self.load())
 
     def _spawn(self, role, token, log_handle):
         executable = self.pythonw if self.pythonw.exists() else self.python
-        record = spawn_service(executable,self.bridge_dir,role,token,self.vault,self.local_data,
-                            model_precision=self.runtime_profile['model_precision'],
-                            embedding_batch_size=self.runtime_profile['embedding_batch_size'],
-                            embedding_duty_cycle=self.runtime_profile['embedding_duty_cycle'])
+        pending_port = getattr(self, "_pending_console_port", None) if role == "console" else None
+        spawn_kwargs = {
+            "model_precision": self.runtime_profile['model_precision'],
+            "embedding_batch_size": self.runtime_profile['embedding_batch_size'],
+            "embedding_duty_cycle": self.runtime_profile['embedding_duty_cycle'],
+        }
+        if pending_port is not None:
+            spawn_kwargs["port"] = pending_port
+        record = spawn_service(executable, self.bridge_dir, role, token, self.vault, self.local_data, **spawn_kwargs)
         record = record | {"role": role, "launch_id": token}
         if not matches(record, record, self.allowed_images):
             raise OSError("独立启动身份不属于本次服务；已拒绝交付")
@@ -216,10 +276,57 @@ class Launcher:
         # service readiness is still checked by _observe below.
         return record
 
-    def _port_open(self):
+    def _port_open(self, port=None):
+        target_port = _valid_port(port)
+        if target_port is None:
+            target_port = self.settings()["console"]["port"]
         with socket.socket() as probe:
             probe.settimeout(.3)
-            return probe.connect_ex(("127.0.0.1", self.settings()["console"]["port"])) == 0
+            return probe.connect_ex(("127.0.0.1", target_port)) == 0
+
+    def _port_available(self, port: int) -> bool:
+        if _valid_port(port) is None:
+            return False
+        if self._port_open(port):
+            return False
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                probe.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+    def _allocate_ephemeral_port(self, excluded: set[int]) -> int:
+        for _ in range(16):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                probe.bind(("127.0.0.1", 0))
+                candidate = probe.getsockname()[1]
+            if _valid_port(candidate) is not None and candidate not in excluded:
+                return candidate
+        raise RuntimeError("无法分配可用的本机控制台端口")
+
+    def _select_console_port(self, settings, *, tried: set[int] | None = None) -> int:
+        attempted = set(tried or ())
+        console_cfg = settings.get("console") if isinstance(settings, dict) else None
+        configured = _valid_port(console_cfg.get("port") if isinstance(console_cfg, dict) else None)
+        if configured is None:
+            raise ValueError("控制台端口必须在1024到65535之间")
+        excluded = self._excluded_console_ports(settings)
+        if configured not in attempted and self._port_available(configured):
+            return configured
+        for offset in range(1, 31):
+            candidate = configured + offset
+            if candidate > 65535:
+                break
+            if candidate in excluded or candidate in attempted:
+                continue
+            if self._port_available(candidate):
+                return candidate
+        return self._allocate_ephemeral_port(excluded | attempted)
 
     def start(self, wait=90):
         self.runtime.mkdir(parents=True, exist_ok=True)
@@ -244,39 +351,61 @@ class Launcher:
         started_new = False
         try:
             if not self.kb.exists(): raise FileNotFoundError(f"找不到正式启动器: {self.kb}")
-            if current["health"] and not current["health_owned"]:
-                raise RuntimeError("端口由未核验的服务占用；拒绝接管或停止，请检查监听进程")
-            # Also detect a listener which does not speak our health protocol.
-            if not current["health_owned"] and self._port_open():
-                raise RuntimeError("Console端口已被其他进程占用")
+            # Never drift to a second port or stop our own live busy console.
+            if current.get("console_alive") and not current.get("health_owned"):
+                raise RuntimeError("已有界渡控制台进程运行中但端口暂未就绪；拒绝接管或停止，请稍后重试")
             self._stop_owned(state)
-            started_new = True
-            state = {"status": "starting", "bridge_dir": str(self.bridge_dir), "vault": str(self.vault),
-                     "started_at": now(), "stopped_at": None, "last_error": None,
-                     "launch_id": uuid.uuid4().hex, "wrappers": [],
-                     "runtime_python":str(self.python),"model_precision":self.runtime_profile['model_precision'],
-                     "embedding_batch_size":self.runtime_profile['embedding_batch_size'],
-                     "embedding_duty_cycle":self.runtime_profile['embedding_duty_cycle']}
-            self.save(state)
-            with self.log_path.open("a", encoding="utf-8") as log_handle:
-                for role in ("console", "watch"):
-                    record = self._spawn(role, state["launch_id"], log_handle)
-                    state["wrappers"].append(record)
-                    self.save(state)
-                deadline = time.monotonic() + wait
-                while time.monotonic() < deadline:
-                    observed = self._observe(state)
-                    if observed["status"] == "connected":
-                        state.update(status="connected", ready_at=now(),
-                                     console_pid=observed["console_pid"], watcher_pid=observed["watcher_pid"])
-                        self.save(state); self.log("Bridge ready: " + state["launch_id"])
-                        return self._observe(state) | {"reused": False}
-                    for role in ("console", "watch"):
-                        wrappers = [r for r in state["wrappers"] if r["role"] == role]
-                        if not self._owned(self._receipt(state, role)) and not any(self._owned(r) for r in wrappers):
-                            raise RuntimeError(f"{role}进程在就绪前退出或身份无法核验")
-                    time.sleep(.25)
-                raise RuntimeError("Console/Watcher启动超时，已回收本次启动的已核验进程")
+            settings = self.settings()
+            configured_port = settings["console"]["port"]
+            tried_ports: set[int] = set()
+            max_retries = 3
+            for attempt in range(max_retries + 1):
+                selected_port = self._select_console_port(settings, tried=tried_ports)
+                tried_ports.add(selected_port)
+                started_new = True
+                state = {"status": "starting", "bridge_dir": str(self.bridge_dir), "vault": str(self.vault),
+                         "port": selected_port, "configured_port": configured_port,
+                         "started_at": now(), "stopped_at": None, "last_error": None,
+                         "launch_id": uuid.uuid4().hex, "wrappers": [],
+                         "runtime_python": str(self.python), "model_precision": self.runtime_profile['model_precision'],
+                         "embedding_batch_size": self.runtime_profile['embedding_batch_size'],
+                         "embedding_duty_cycle": self.runtime_profile['embedding_duty_cycle']}
+                self.save(state)
+                if selected_port != configured_port:
+                    self.log(f"Console port {configured_port} occupied; using fallback port {selected_port}")
+                with self.log_path.open("a", encoding="utf-8") as log_handle:
+                    self._pending_console_port = selected_port
+                    try:
+                        for role in ("console", "watch"):
+                            record = self._spawn(role, state["launch_id"], log_handle)
+                            state["wrappers"].append(record)
+                            self.save(state)
+                    finally:
+                        self._pending_console_port = None
+                    deadline = time.monotonic() + wait
+                    retry_port_race = False
+                    while time.monotonic() < deadline:
+                        observed = self._observe(state)
+                        if observed["status"] == "connected":
+                            state.update(status="connected", ready_at=now(),
+                                         console_pid=observed["console_pid"], watcher_pid=observed["watcher_pid"])
+                            self.save(state); self.log("Bridge ready: " + state["launch_id"])
+                            return self._observe(state) | {"reused": False}
+                        for role in ("console", "watch"):
+                            wrappers = [r for r in state["wrappers"] if r["role"] == role]
+                            if not self._owned(self._receipt(state, role)) and not any(self._owned(r) for r in wrappers):
+                                if role == "console" and attempt < max_retries and not self._port_available(selected_port):
+                                    retry_port_race = True
+                                    break
+                                raise RuntimeError(f"{role}进程在就绪前退出或身份无法核验")
+                        if retry_port_race:
+                            break
+                        time.sleep(.25)
+                    if retry_port_race:
+                        self._stop_owned(state)
+                        self.log(f"Console port {selected_port} contended during startup; retrying ({attempt + 1}/{max_retries})")
+                        continue
+                    raise RuntimeError("Console/Watcher启动超时，已回收本次启动的已核验进程")
         except Exception as exc:
             if started_new:
                 self._stop_owned(state)
@@ -324,8 +453,9 @@ class Launcher:
             records.extend(record | {'role': 'native', 'launch_id': current}
                            for record in image_processes(native))
         unique = {(record['pid'], record['created']): record for record in records}
+        live_port = self._state_port(state) or self.settings()['console']['port']
         return {'launch_id': current, 'program': str(self.bridge_dir), 'local_data': str(self.local_data),
-                'native_executable': str(native),
+                'port': live_port, 'native_executable': str(native),
                 'processes': sorted(unique.values(), key=lambda record: (record['pid'], record['created']))}
 
     def request_update_stop(self, token, launch_id=None):
@@ -349,7 +479,9 @@ class Launcher:
         native = Path(proof.get('native_executable', ''))
         if native.is_file():
             remaining.extend(image_processes(native))
-        if pending or remaining or self._port_open():
+        proof_port = _valid_port(proof.get('port'))
+        port_still_open = self._port_open(proof_port) if proof_port is not None else self._port_open()
+        if pending or remaining or port_still_open:
             raise RuntimeError('仍有服务或窗口未安全退出；已保留原程序，没有强制停止')
         return {'stopped': True, 'launch_id': proof.get('launch_id'), 'forced_termination': False,
                 'installation_prefix_process_scan_still_required': True}

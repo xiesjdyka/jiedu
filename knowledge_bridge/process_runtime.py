@@ -221,6 +221,21 @@ def in_job(pid, job_handle=None):
         k.CloseHandle(handle)
 
 
+def _valid_port_int(value) -> int | None:
+    return value if type(value) is int and 1024 <= value <= 65535 else None
+
+
+def _valid_port_str(value) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and value.isascii()
+        and value.isdigit()
+        and str(int(value)) == value
+        and 1024 <= int(value) <= 65535
+    )
+
+
 def matches(actual, expected, allowed_images):
     if not actual or not expected: return False
     prefix = ["-m", "knowledge_bridge.cli", expected.get("role"), "--launch-id", expected.get("launch_id")]
@@ -234,16 +249,20 @@ def matches(actual, expected, allowed_images):
     runtime=[]
     if len(suffix)>=6 and suffix[-6]=='--model-precision' and suffix[-4]=='--embedding-batch-size' and suffix[-2]=='--embedding-duty-cycle':
         runtime=suffix[-6:];suffix=suffix[:-6]
+    port_valid = True
+    if len(suffix) >= 2 and suffix[-2] == "--port":
+        port_valid = expected.get("role") == "console" and _valid_port_str(suffix[-1])
+        suffix = suffix[:-2]
     try:duty_valid=.1<=float(runtime[5])<=1 if runtime else True
     except ValueError:duty_valid=False
     valid_runtime=(not runtime or (runtime[1] in {'fp32','fp16'} and runtime[3].isdigit() and 1<=int(runtime[3])<=128 and duty_valid))
-    valid_suffix = (not suffix or (len(suffix) == 4 and suffix[0] == "--vault" and suffix[2] == "--local-data")) and valid_runtime
+    valid_suffix = (not suffix or (len(suffix) == 4 and suffix[0] == "--vault" and suffix[2] == "--local-data")) and valid_runtime and port_valid
     return bool(actual == {key: expected.get(key) for key in actual}
                 and actual["executable"] in allowed_images and arguments[:5] == prefix
                 and valid_suffix and expected.get("role") in {"console", "watch"} and expected.get("launch_id"))
 
 
-def spawn_service(executable, bridge_dir, role, token, vault, local_data, *, model_precision=None,embedding_batch_size=None,embedding_duty_cycle=1.0):
+def spawn_service(executable, bridge_dir, role, token, vault, local_data, *, model_precision=None,embedding_batch_size=None,embedding_duty_cycle=1.0,port=None):
     """Use the existing Windows WMI provider as a short-lived creation broker.
 
     CREATE_BREAKAWAY_FROM_JOB alone can leave a process in an outer nested Job.
@@ -256,6 +275,10 @@ def spawn_service(executable, bridge_dir, role, token, vault, local_data, *, mod
     arguments = [str(executable), "-B", "-m", "knowledge_bridge.cli", role,
                                       "--launch-id", token, "--vault", str(vault),
                                       "--local-data", str(local_data)]
+    if port is not None:
+        if role != "console" or _valid_port_int(port) is None:
+            raise ValueError("控制台端口参数无效")
+        arguments.extend(["--port", str(port)])
     if model_precision:
         arguments.extend(['--model-precision',str(model_precision),'--embedding-batch-size',str(int(embedding_batch_size)),
                           '--embedding-duty-cycle',str(float(embedding_duty_cycle))])

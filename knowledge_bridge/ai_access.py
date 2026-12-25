@@ -40,12 +40,12 @@ def _console_search(context, query: str, *, mode: str, scope: str, limit: int,
     The Console authenticates and authorizes the client again. Credentials are
     sent only to the configured loopback listener and never placed in the URL.
     """
-    from .bridge_settings import load_settings
+    from .bridge_settings import active_console_port, load_settings
     from .mcp_console import ConsoleHTTPError, post_console
     client_id=os.environ.get('KNOWLEDGE_BRIDGE_CLIENT_ID') or ''
     secret=os.environ.get('KNOWLEDGE_BRIDGE_CLIENT_SECRET') or ''
     if not client_id or not secret:raise PermissionError('Console 语义检索需要已认证客户端')
-    settings=load_settings();host=settings['console']['host'];port=int(settings['console']['port'])
+    settings=load_settings();host=settings['console']['host'];port=active_console_port(settings=settings)
     if host!='127.0.0.1':raise ConnectionError('Console 不是本机回环地址')
     body={'query':query,'mode':mode,'scope':scope,'limit':limit,'source_type':source_type,'folder':folder,
           'project':project,'candidate_budget':candidate_budget,'excerpt_budget':excerpt_budget}

@@ -787,7 +787,8 @@ class AIChatProviderRequest(BaseModel):provider:str="openai-compatible";model:st
 
 def api_chatgpt_adapter_status():
     from .. import web as w
-    return w.chatgpt_adapter_status(w.load_settings()["console"]["port"])
+    from ..bridge_settings import active_console_port
+    return w.chatgpt_adapter_status(active_console_port(settings=w.load_settings()))
 
 
 def api_chatgpt_adapter_discover(request:ChatGPTAdapterDiscoveryRequest):
@@ -832,7 +833,8 @@ def api_bridge_context(request:BridgeContextRequest):
 
 def api_bridge_status():
     from .. import web as w
-    kb=w.knowledge_base_status();metrics=w.overview();adapter=w.chatgpt_adapter_status(w.load_settings()["console"]["port"])
+    from ..bridge_settings import active_console_port
+    kb=w.knowledge_base_status();metrics=w.overview();adapter=w.chatgpt_adapter_status(active_console_port(settings=w.load_settings()))
     return {"bridge":"运行中","knowledge_base":{"connected":kb.get("connected",False),"path":kb.get("vault_path"),"markdown_count":kb.get("markdown_count",0)},"index":{"knowledge_units":metrics.get("chunk_count",0),"vector_count":metrics.get("vector_count",0)},"supported_clients":["ChatGPT","Codex","Hermes","其他支持MCP/Bridge的AI"],"recent":{"client_id":adapter.get("bridge_last_client"),"source":adapter.get("bridge_last_source"),"tool":adapter.get("bridge_last_tool") or ("context_state + knowledge_search" if adapter.get("bridge_last_call") else None),"time":adapter.get("bridge_last_call"),"result":adapter.get("bridge_last_result") or ("成功" if adapter.get("bridge_last_call") else None),"count":adapter.get("bridge_request_count",0)},"message":"界渡已准备完成，等待支持MCP的AI客户端连接"}
 
 
