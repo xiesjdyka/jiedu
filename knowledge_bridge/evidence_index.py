@@ -5,10 +5,24 @@ import hashlib,json,os,threading,time,uuid
 from datetime import datetime,timezone
 from pathlib import Path
 
-import lancedb
-
 from .index_gate import IndexBusyError,IndexWriteGate
+from .package_layout import semantic_runtime_available
 from .workspace import active_workspace, on_workspace_switch
+
+
+def _lancedb_or_none():
+    if not semantic_runtime_available():
+        return None
+    try:
+        import lancedb
+    except ImportError:
+        return None
+    return lancedb
+
+
+def _extension_required():
+    return {'status':'extension_required','extension':'semantic',
+            'message':'未安装语义搜索增强包，当前使用全文段落检索'}
 
 CHUNK_CONFIG='evidence-message-char-v2:1400:180:adjacent-500-700'
 EMBEDDING_PRECISION=os.environ.get('KNOWLEDGE_BRIDGE_MODEL_PRECISION','fp32').strip().lower()
@@ -60,6 +74,8 @@ def table(context=None,descriptor=None):
     context=context or active_workspace();_,db_path,_=_paths(context)
     descriptor=descriptor or _descriptor(context);name=descriptor.get('table')
     if not name or not db_path.exists():return None
+    lancedb=_lancedb_or_none()
+    if lancedb is None:return None
     database=lancedb.connect(db_path)
     # Never infer existence from the first page of generation names.
     try:
@@ -164,6 +180,8 @@ def freshness(context=None):
 
 def rebuild(context=None,*,operation='evidence_rebuild',lock_timeout=8.0,max_chunks=5000,allow_large=False,
             cancel_event=None,progress=None):
+    lancedb=_lancedb_or_none()
+    if lancedb is None:return _extension_required()
     from .core import embed,model,local_model_status,configured_embedding_batch_size,configured_embedding_duty_cycle
     from .search_scopes import files_for_scope
     context=context or active_workspace();root,db_path,pointer=_paths(context)
@@ -228,6 +246,7 @@ def rebuild(context=None,*,operation='evidence_rebuild',lock_timeout=8.0,max_chu
     except IndexBusyError as exc:return exc.public_status()
 
 def start_rebuild(context=None,*,max_chunks=5000,allow_large=False):
+    if not semantic_runtime_available():return _extension_required()
     context=context or active_workspace();task_id=uuid.uuid4().hex;cancel=threading.Event()
     task={'task_id':task_id,'status':'queued','created_at':datetime.now(timezone.utc).isoformat(),
           'embedded_chunks':0,'total_chunks':None,'cancel_requested':False,'result':None,'_cancel':cancel}
@@ -265,6 +284,8 @@ def task_status(task_id):
 
 def sync(paths=None,context=None,*,operation='evidence_incremental',lock_timeout=.15):
     """Append changed chunks, then atomically publish a versioned snapshot."""
+    lancedb=_lancedb_or_none()
+    if lancedb is None:return _extension_required()
     from .core import embed,local_model_status,configured_embedding_batch_size,configured_embedding_duty_cycle,ModelBusyError
     from .interactive_priority import foreground
     from .vector_progress import VectorProgress
@@ -390,6 +411,7 @@ def sync(paths=None,context=None,*,operation='evidence_incremental',lock_timeout
 
 def start_sync(context=None,*,operation='evidence_background_incremental'):
     """Coalesce query-triggered freshness work without delaying retrieval."""
+    if not semantic_runtime_available():return _extension_required()
     global _SYNC_THREAD
     context=context or active_workspace()
     with _SYNC_THREAD_LOCK:
@@ -420,6 +442,7 @@ def vector_rows(query_vector,limit=80,context=None,source_type=None,folder=None,
 
 def benchmark(context=None,sample_size=32):
     """Encode a bounded, length-stratified real sample without writing an index."""
+    if not semantic_runtime_available():return _extension_required()
     from .core import model,local_model_status
     from .search_scopes import files_for_scope
     context=context or active_workspace();sample_size=max(20,min(50,int(sample_size)));pool=[]

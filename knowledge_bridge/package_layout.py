@@ -4,10 +4,13 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import importlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
+import site
 import stat
 import sys
 import threading
@@ -23,6 +26,11 @@ _TRANSIENT_WINERRORS = frozenset({5, 32, 33})
 _TRANSIENT_RETRY_DELAYS = (0.025, 0.05, 0.1, 0.2, 0.4, None)
 _MIGRATION_CACHE_LOCK = threading.RLock()
 _MIGRATION_CACHE: dict[str, tuple[tuple, str | None, Path | None]] = {}
+_PENDING_REMOVE_MARKER = ".pending-remove"
+_SEMANTIC_REQUIRED_PACKAGES = ("numpy", "lancedb", "torch", "sentence_transformers")
+_SEMANTIC_MOUNT_LOCK = threading.RLock()
+_MOUNTED_SEMANTIC_PATHS: dict[str, set[str]] = {}
+_MOUNTED_SEMANTIC_BY_PROGRAM: dict[str, set[str]] = {}
 
 
 def _retry_windows_fs(op, *args):
@@ -407,6 +415,213 @@ def component(name: str, program_root: Path | None = None) -> Path | None:
     return target
 
 
+def _has_pending_remove(path: Path) -> bool:
+    marker = path / _PENDING_REMOVE_MARKER
+    try:
+        return marker.exists() or _is_link_or_junction(marker)
+    except OSError:
+        return True
+
+
+def _validate_internal_rel_path(control: Path, rel_str: str) -> Path:
+    if _is_link_or_junction(control):
+        raise ValueError("安装包控制根目录不能为符号链接或目录联接")
+    if not isinstance(rel_str, str) or not rel_str.strip():
+        raise ValueError("Package component must use an internal relative path")
+    value = Path(rel_str)
+    if value.is_absolute() or value.drive or value.root or ".." in value.parts:
+        raise ValueError("Package component must use an internal relative path")
+    current = control
+    for part in value.parts:
+        current = current / part
+        if _is_link_or_junction(current):
+            raise ValueError("Package component must not traverse links")
+    target = (control / value).resolve()
+    if control not in target.parents:
+        raise ValueError("Package component escapes .jiedu")
+    return target
+
+
+def optional_component(
+    name: str,
+    program_root: Path | None = None,
+    default_rel: str | None = None,
+) -> Path | None:
+    """Resolve an optional package component without raising KeyError on missing keys."""
+    control = package_root(program_root)
+    if control is None:
+        return None
+    data = json.loads((control / "package.json").read_text("utf-8-sig"))
+    if not isinstance(data, dict):
+        return None
+    if data.get("layout") == "jiedu-application-v1" and name == "control":
+        connected = connected_workspace(control)
+        if connected is not None:
+            return connected / ".jiedu" / "control"
+    if data.get("layout") == "jiedu-application-v1" and name == "workspace":
+        return None
+    raw = data.get(name)
+    if raw is None:
+        if not default_rel:
+            return None
+        raw = default_rel
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    if name == "workspace":
+        if str(Path(raw)) != "..":
+            return None
+        return control.parent
+    try:
+        return _validate_internal_rel_path(control, raw)
+    except ValueError:
+        return None
+
+
+def _raw_semantic_runtime_root(program_root: Path | None = None) -> Path | None:
+    return optional_component("semantic", program_root, "runtime/semantic")
+
+
+def semantic_runtime_root(program_root: Path | None = None) -> Path | None:
+    root = _raw_semantic_runtime_root(program_root)
+    if root is None or _is_link_or_junction(root) or _has_pending_remove(root):
+        return None
+    return root
+
+
+def semantic_runtime_site_packages(program_root: Path | None = None) -> Path | None:
+    root = semantic_runtime_root(program_root)
+    if root is None:
+        return None
+    site_dir = root / "site-packages"
+    if _is_link_or_junction(site_dir) or _has_pending_remove(site_dir) or not site_dir.is_dir():
+        return None
+    return site_dir
+
+
+def _remove_sys_path_entries(target_keys: set[str]) -> bool:
+    if not target_keys:
+        return False
+    removed = False
+    kept: list[str] = []
+    for entry in sys.path:
+        try:
+            if entry and _normalize_path_key(entry) in target_keys:
+                removed = True
+                continue
+        except OSError:
+            pass
+        kept.append(entry)
+    if removed:
+        sys.path[:] = kept
+    return removed
+
+
+def _program_key(program_root: Path | None) -> str:
+    return _normalize_path_key(program_root or Path(__file__).resolve().parents[1])
+
+
+def _unmount_semantic_runtime_for_program(program_root: Path | None) -> bool:
+    with _SEMANTIC_MOUNT_LOCK:
+        targets: set[str] = set()
+        prog_key = _program_key(program_root)
+        popped_sites = set(_MOUNTED_SEMANTIC_BY_PROGRAM.pop(prog_key, ()))
+        raw_root = _raw_semantic_runtime_root(program_root)
+        if raw_root is not None:
+            popped_sites.add(_normalize_path_key(raw_root / "site-packages"))
+        still_referenced_sites = {
+            s for other_sites in _MOUNTED_SEMANTIC_BY_PROGRAM.values() for s in other_sites
+        }
+        for site_key in popped_sites:
+            if site_key not in still_referenced_sites:
+                targets.add(site_key)
+                targets.update(_MOUNTED_SEMANTIC_PATHS.pop(site_key, ()))
+        still_mounted: set[str] = set()
+        for site_key in still_referenced_sites:
+            still_mounted.add(site_key)
+            still_mounted.update(_MOUNTED_SEMANTIC_PATHS.get(site_key, ()))
+        targets -= still_mounted
+        removed = _remove_sys_path_entries(targets)
+        if removed:
+            importlib.invalidate_caches()
+        return removed
+
+
+def unmount_semantic_runtime(program_root: Path | None = None) -> bool:
+    with _SEMANTIC_MOUNT_LOCK:
+        if program_root is not None:
+            return _unmount_semantic_runtime_for_program(program_root)
+        targets: set[str] = set()
+        for site_key, extra_keys in list(_MOUNTED_SEMANTIC_PATHS.items()):
+            targets.add(site_key)
+            targets.update(extra_keys)
+        raw_root = _raw_semantic_runtime_root(None)
+        if raw_root is not None:
+            targets.add(_normalize_path_key(raw_root / "site-packages"))
+        _MOUNTED_SEMANTIC_PATHS.clear()
+        _MOUNTED_SEMANTIC_BY_PROGRAM.clear()
+        removed = _remove_sys_path_entries(targets)
+        if removed:
+            importlib.invalidate_caches()
+        return removed
+
+
+def mount_semantic_runtime(program_root: Path | None = None) -> Path | None:
+    with _SEMANTIC_MOUNT_LOCK:
+        site_dir = semantic_runtime_site_packages(program_root)
+        if site_dir is None:
+            _unmount_semantic_runtime_for_program(program_root)
+            return None
+        prog_key = _program_key(program_root)
+        site_str = str(site_dir)
+        site_key = _normalize_path_key(site_dir)
+        existing_keys = {_normalize_path_key(entry) for entry in sys.path if entry}
+        if site_key not in existing_keys:
+            has_pth = False
+            try:
+                has_pth = any(
+                    child.suffix.lower() == ".pth" and child.is_file() and not _is_link_or_junction(child)
+                    for child in site_dir.iterdir()
+                )
+            except OSError:
+                has_pth = False
+            if has_pth:
+                site.addsitedir(site_str)
+            else:
+                sys.path.append(site_str)
+            after_keys = {_normalize_path_key(entry) for entry in sys.path if entry}
+            added_keys = (after_keys - existing_keys) | {site_key}
+            _MOUNTED_SEMANTIC_PATHS[site_key] = added_keys
+            _MOUNTED_SEMANTIC_BY_PROGRAM.setdefault(prog_key, set()).add(site_key)
+            importlib.invalidate_caches()
+        else:
+            _MOUNTED_SEMANTIC_PATHS.setdefault(site_key, {site_key})
+            _MOUNTED_SEMANTIC_BY_PROGRAM.setdefault(prog_key, set()).add(site_key)
+        return site_dir
+
+
+def semantic_runtime_available(
+    program_root: Path | None = None,
+    *,
+    auto_mount: bool = True,
+) -> bool:
+    with _SEMANTIC_MOUNT_LOCK:
+        raw_root = _raw_semantic_runtime_root(program_root)
+        if raw_root is not None and (_has_pending_remove(raw_root) or _has_pending_remove(raw_root / "site-packages")):
+            _unmount_semantic_runtime_for_program(program_root)
+            return False
+        if auto_mount:
+            mount_semantic_runtime(program_root)
+        elif semantic_runtime_site_packages(program_root) is None:
+            _unmount_semantic_runtime_for_program(program_root)
+        for pkg in _SEMANTIC_REQUIRED_PACKAGES:
+            try:
+                if importlib.util.find_spec(pkg) is None:
+                    return False
+            except (ImportError, ValueError, OSError):
+                return False
+        return True
+
+
 def python_executable(program_root: Path, *, windowless: bool = False) -> Path:
     portable = component('pythonw' if windowless else 'python', program_root)
     if portable is not None:
@@ -419,12 +634,23 @@ def configure_environment():
     control = package_root()
     if control is None:
         return
-    cache = component('cache')
-    for directory in (cache, cache/'tmp'):
-        directory.mkdir(parents=True, exist_ok=True)
-    for key, value in {'HF_HOME': component('models'), 'TORCH_HOME': cache/'torch',
-                       'TORCHINDUCTOR_CACHE_DIR': cache/'torchinductor',
-                       'XDG_CACHE_HOME': cache, 'TEMP': cache/'tmp', 'TMP': cache/'tmp'}.items():
+    mount_semantic_runtime()
+    cache = optional_component('cache', default_rel='cache')
+    models = optional_component('models', default_rel='models')
+    env_updates: dict[str, Path] = {}
+    if cache is not None:
+        for directory in (cache, cache / 'tmp'):
+            directory.mkdir(parents=True, exist_ok=True)
+        env_updates.update({
+            'TORCH_HOME': cache / 'torch',
+            'TORCHINDUCTOR_CACHE_DIR': cache / 'torchinductor',
+            'XDG_CACHE_HOME': cache,
+            'TEMP': cache / 'tmp',
+            'TMP': cache / 'tmp',
+        })
+    if models is not None:
+        env_updates['HF_HOME'] = models
+    for key, value in env_updates.items():
         os.environ[key] = str(value)
 
 

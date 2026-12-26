@@ -4,17 +4,26 @@ from contextvars import ContextVar
 import hashlib, json, math, os, re, threading, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
-import numpy as np
 from ._lazy_paths import lazy_paths
 from .redaction import SECRET_PATTERNS, redact_secrets as redact
 from .workspace import FORMAL_LAYERS, PROGRAM_ROOT, active_workspace, on_workspace_switch
 from .index_gate import IndexBusyError, IndexWriteGate
 
+
+class ExtensionRequiredError(RuntimeError):
+    """Raised when an operation requires an optional extension that is not installed."""
+
+    def __init__(self, message: str, *, extension: str = "semantic"):
+        super().__init__(message)
+        self.extension = extension
+
+
 ROOT = PROGRAM_ROOT
 CFG = json.loads((ROOT / ("config.json" if (ROOT / "config.json").exists() else "config.example.json")).read_text("utf-8"))
-from .package_layout import component
-if component('models', ROOT) is not None:
-    CFG['model_cache'] = str(component('models', ROOT))
+from .package_layout import optional_component
+_models_dir = optional_component('models', ROOT, 'models')
+if _models_dir is not None:
+    CFG['model_cache'] = str(_models_dir)
 
 _OP_SNAPSHOT: ContextVar[dict | None] = ContextVar("jiedu_core_op_snapshot", default=None)
 
@@ -183,14 +192,33 @@ def parse_markdown(path: Path):
               "chunk_id":f"{sha(source)[:12]}-{idx:04d}","content":piece,"modified_at":datetime.fromtimestamp(path.stat().st_mtime,timezone.utc).isoformat(),
               "content_hash":h,"knowledge_layer":layer,"project":row_project,**metadata}); idx+=1
     return raw, rows
+def _has_model_weights(candidate: Path) -> bool:
+    from .package_layout import _has_pending_remove, _is_link_or_junction
+    if _is_link_or_junction(candidate) or _has_pending_remove(candidate):
+        return False
+    return (
+        (candidate / 'config.json').is_file()
+        and (candidate / 'modules.json').is_file()
+        and ((candidate / 'pytorch_model.bin').is_file() or (candidate / 'model.safetensors').is_file())
+    )
+
+
 def bundled_model_path():
-    """Fixed, read-only model shipped with the program."""
-    if CFG["model_name"]!="BAAI/bge-m3":return None
-    candidate=ROOT/'resources'/'models'/'bge-m3'
-    required=('config.json','modules.json','pytorch_model.bin')
-    return candidate if all((candidate/name).is_file() for name in required) else None
+    """Fixed, read-only model shipped with the program or optional models directory."""
+    if CFG["model_name"] != "BAAI/bge-m3":
+        return None
+    candidates = []
+    models_dir = optional_component('models', ROOT, 'models')
+    if models_dir is not None:
+        candidates.append(models_dir / 'bge-m3')
+    candidates.append(ROOT / 'resources' / 'models' / 'bge-m3')
+    for candidate in candidates:
+        if _has_model_weights(candidate):
+            return candidate
+    return None
 
 def local_model_status():
+    from .package_layout import semantic_runtime_available
     cache=Path(CFG["model_cache"]);model_dir=cache/("models--"+CFG["model_name"].replace("/","--"))
     snapshots=model_dir/"snapshots";complete=[]
     if snapshots.is_dir():
@@ -198,15 +226,29 @@ def local_model_status():
             if item.is_dir() and (item/"config.json").is_file() and ((item/"model.safetensors").is_file() or (item/"pytorch_model.bin").is_file()):
                 complete.append(item.name)
     if bundled_model_path() is not None:complete.append('bundled-bge-m3-5617a9f61b028005a4858fdac845db406aefb181')
+    precision=configured_model_precision()
+    runtime_ok=semantic_runtime_available(ROOT)
+    if not runtime_ok:
+        return {"name":CFG["model_name"],"state":"unavailable","installation_state":"extension_missing",
+                "runtime_state":"unavailable","actual_vector_recall_ready":False,
+                "semantic_runtime_available":False,"weights_installed":bool(complete),
+                "local_only":True,"cached_snapshots":len(complete),
+                "configured_precision":precision,"actual_precision":None,"device":None,
+                "configured_batch_size":configured_embedding_batch_size(),"last_batch_size":_model_last_batch_size,
+                "configured_duty_cycle":configured_embedding_duty_cycle(),
+                "oom_batch_reductions":_model_oom_reductions,
+                "load_ms":_model_load_ms,"error":_model_error}
     state="loaded" if _model is not None else "loading" if _model_loading else "load_failed" if _model_error else "available_unloaded" if complete else "unavailable"
     runtime={"loaded":"loaded","loading":"loading","load_failed":"failed","available_unloaded":"unloaded","unavailable":"unavailable"}[state]
-    precision=configured_model_precision();device=None;actual_precision=None
+    device=None;actual_precision=None
     if _model is not None:
         try:
             parameter=next(_model.parameters());device=str(parameter.device);actual_precision=str(parameter.dtype).replace('torch.','')
         except (StopIteration,AttributeError):pass
     result={"name":CFG["model_name"],"state":state,"installation_state":"installed" if complete else "missing",
-            "runtime_state":runtime,"actual_vector_recall_ready":state=="loaded","local_only":True,"cached_snapshots":len(complete),
+            "runtime_state":runtime,"actual_vector_recall_ready":state=="loaded",
+            "semantic_runtime_available":True,"weights_installed":bool(complete),
+            "local_only":True,"cached_snapshots":len(complete),
             "configured_precision":precision,"actual_precision":actual_precision,"device":device,
             "configured_batch_size":configured_embedding_batch_size(),"last_batch_size":_model_last_batch_size,
             "configured_duty_cycle":configured_embedding_duty_cycle(),
@@ -223,9 +265,9 @@ def model(*,local_only=False):
     global _model,_model_error,_model_load_ms,_model_loading
     with _model_lock:
         if _model is None:
-            from sentence_transformers import SentenceTransformer
             started=time.perf_counter();os.environ["HF_HOME"] = CFG["model_cache"];_model_loading=True
             try:
+                from sentence_transformers import SentenceTransformer
                 precision=configured_model_precision()
                 bundled=bundled_model_path()
                 candidate=SentenceTransformer(str(bundled) if bundled else CFG["model_name"],
@@ -279,6 +321,8 @@ def embed(texts,*,local_only=False,batch_size=None,lock_timeout=None):
     finally:_model_lock.release()
 def start_model_warmup():
     """Load the cached model in the background so the first query never hangs."""
+    from .package_layout import semantic_runtime_available
+    if not semantic_runtime_available(ROOT):return False
     from . import encoder_service
     if encoder_service.enabled():return encoder_service.warmup()
     global _model_loading
@@ -402,9 +446,12 @@ def db():
 def table():
     with _operation_snapshot():
         if not _p("_WORKSPACE").initialized:return None
+        from .package_layout import semantic_runtime_available
+        if not semantic_runtime_available(ROOT):return None
         name=_active_descriptor().get("table")
         if not name or not Path(_p("DB_PATH")).exists():return None
-        d=db()
+        try:d=db()
+        except ImportError:return None
         # table_names() is paginated (ten by default); an active generation can be
         # outside its first page. Open the exact atomically published name instead.
         try:return d.open_table(name)
@@ -429,6 +476,9 @@ def _sync_locked(paths=None,operation='incremental'):
         ws=_p("_WORKSPACE")
         if not ws.initialized:
             return {"status":"workspace_required","error":"workspace_not_initialized","message":"尚未选择或初始化工作区","added_or_modified":0,"deleted":0,"unchanged":0,"embedded_chunks":0,"changed_paths":[]}
+        from .package_layout import semantic_runtime_available
+        if not semantic_runtime_available(ROOT):
+            return {"status":"extension_required","extension":"semantic","message":"未安装语义搜索增强包，当前使用全文段落检索","added_or_modified":0,"deleted":0,"unchanged":0,"embedded_chunks":0,"changed_paths":[]}
         with _lock:
             started=time.perf_counter();s=state();before_version=_source_version(s.get('files',{}));descriptor=_active_descriptor();files=scan_files(); selected=set(rel(Path(p)) if Path(p).is_absolute() else str(p).replace("\\","/") for p in paths) if paths else None
             current={rel(p):p for p in files}; prior=set(s["files"]); changed=[]; unchanged=[]
@@ -473,6 +523,9 @@ def rebuild_index(*,lock_timeout:float=8.0,operation:str="manual_rebuild"):
         ws=_p("_WORKSPACE")
         if not ws.initialized:
             return {"status":"workspace_required","error":"workspace_not_initialized","message":"尚未选择或初始化工作区"}
+        from .package_layout import semantic_runtime_available
+        if not semantic_runtime_available(ROOT):
+            return {"status":"extension_required","extension":"semantic","message":"未安装语义搜索增强包，当前使用全文段落检索","added_or_modified":0,"deleted":0,"unchanged":0,"embedded_chunks":0,"changed_paths":[]}
         gate=IndexWriteGate(ws)
         try:
             with gate.hold(operation,lock_timeout):
@@ -737,19 +790,58 @@ def overview():
         return {"file_count":len(s["files"]),"chunk_count":count,"vector_count":count,"project_count":len(projects),"embedding_model":CFG["model_name"],"index_status":"就绪" if index_ready else "待同步" if t else "未建立","last_sync":s["last_sync"],"last_result":s["last_result"],"index_freshness":freshness,"active_generation":descriptor.get('generation'),"source_version":s.get('source_version') or _source_version(s.get('files',{})),"model_process":{"pid":os.getpid(),**model_state},"vector_model":model_state,"vector_index_ready":index_ready,"vector_query_available":bool(index_ready and installed),"vector_query_requires_model_load":bool(index_ready and installed and not loaded),"vector_query_ready":bool(index_ready and loaded),"vector_status_explanation":('本进程模型已加载，可立即执行向量召回' if loaded and index_ready else '向量索引可用；模型已安装但本进程尚未加载，keyword 查询不会触发向量召回' if index_ready and installed else '向量索引或模型尚未就绪')}
 def all_rows():
     t=table(); return [] if not t else t.to_arrow().to_pylist()
-def build_map():
+_last_map_source = "generated_umap"
+
+
+def build_map_with_source():
+    global _last_map_source
     with _operation_snapshot():
         map_path=Path(_p("MAP_PATH"))
         rows=all_rows()
-        if not rows: map_path.parent.mkdir(parents=True,exist_ok=True); map_path.write_text("[]","utf-8"); return []
+        if not rows:
+            from .package_layout import semantic_runtime_available
+            if not semantic_runtime_available(ROOT):
+                raise ExtensionRequiredError("未安装语义搜索增强包，无法生成语义空间投影")
+            map_path.parent.mkdir(parents=True,exist_ok=True); map_path.write_text("[]","utf-8")
+            _last_map_source = "generated_pca"
+            return [], _last_map_source
+        try:
+            import numpy as np
+        except ImportError as exc:
+            raise ExtensionRequiredError("未安装语义搜索增强包，无法生成语义空间投影") from exc
         vec=np.array([r["vector"] for r in rows],dtype="float32")
+        source="generated_pca"
         if len(rows)>=4:
-            import umap; xy=umap.UMAP(n_components=2,n_neighbors=min(15,len(rows)-1),min_dist=.15,metric="cosine",random_state=42).fit_transform(vec)
+            try:
+                import umap
+                xy=umap.UMAP(n_components=2,n_neighbors=min(15,len(rows)-1),min_dist=.15,metric="cosine",random_state=42).fit_transform(vec)
+                source="generated_umap"
+            except ImportError:
+                try:
+                    from sklearn.decomposition import PCA
+                except ImportError as exc:
+                    raise ExtensionRequiredError("未安装语义搜索增强包，无法生成语义空间投影") from exc
+                xy=PCA(n_components=2).fit_transform(vec)
+                source="generated_pca"
         elif len(rows)>=2:
-            from sklearn.decomposition import PCA; xy=PCA(n_components=2).fit_transform(vec)
-        else: xy=np.array([[0.,0.]])
+            try:
+                from sklearn.decomposition import PCA
+            except ImportError as exc:
+                raise ExtensionRequiredError("未安装语义搜索增强包，无法生成语义空间投影") from exc
+            xy=PCA(n_components=2).fit_transform(vec)
+            source="generated_pca"
+        else:
+            xy=np.array([[0.,0.]])
+            source="generated_pca"
         data=[{k:r.get(k) for k in ("chunk_id","source_path","document_title","section_title","knowledge_layer","project","content")} | {"x":float(x),"y":float(y)} for r,(x,y) in zip(rows,xy)]
-        map_path.parent.mkdir(parents=True,exist_ok=True); map_path.write_text(json.dumps(data,ensure_ascii=False),"utf-8"); return data
+        map_path.parent.mkdir(parents=True,exist_ok=True); map_path.write_text(json.dumps(data,ensure_ascii=False),"utf-8")
+        _last_map_source = source
+        return data, source
+
+
+def build_map():
+    data, _ = build_map_with_source()
+    return data
 def graph():
     with _operation_snapshot():
         nodes={}; edges=[]; files=scan_files()

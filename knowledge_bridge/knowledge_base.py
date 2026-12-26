@@ -343,6 +343,26 @@ def build_index(owner_confirmed: bool = False) -> dict:
         workspace_index = rebuild_scope_stable('workspace', context)
         if not workspace_index.get('stable_snapshot'):
             return {'status': 'source_changed', 'workspace_index': workspace_index, 'knowledge_base': status()}
+        from .package_layout import semantic_runtime_available
+        if not semantic_runtime_available():
+            if formal_files:
+                rebuild_scope_stable('formal', context)
+            result = ({'status': 'extension_required', 'extension': 'semantic',
+                       'message': '未安装语义搜索增强包，当前使用全文段落检索',
+                       'file_count': len(formal_files), 'embedded_chunks': 0}
+                      if formal_files or prior_formal else
+                      {'status': 'skipped_no_formal_sources', 'file_count': 0, 'embedded_chunks': 0})
+            vector_result = ({'status': 'extension_required', 'extension': 'semantic',
+                              'message': '未安装语义搜索增强包，当前使用全文段落检索', 'vector_count': 0}
+                             if ordinary_files else
+                             {'status': 'skipped_no_workspace_sources', 'vector_count': 0})
+            updated = status()
+            has_searchable = bool(updated.get('indexed') or formal_files or ordinary_files)
+            return {'status': 'degraded' if has_searchable else 'empty_corpus',
+                    'extension_required': True, 'extension': 'semantic',
+                    'message': '已建立全文段落索引；如需按语义搜索，请安装「语义搜索增强包」',
+                    'sync': result, 'workspace_index': workspace_index, 'workspace_vector': vector_result,
+                    'knowledge_base': updated}
         try:
             result = (rebuild_index(operation="owner_api_rebuild") if formal_files or prior_formal else
                       {'status': 'skipped_no_formal_sources', 'file_count': 0, 'embedded_chunks': 0})

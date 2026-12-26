@@ -323,5 +323,322 @@ class IndexGenerationTests(unittest.TestCase):
             self.assertEqual(0, done.returncode, done.stderr + done.stdout)
             self.assertIn("LAZY_LANCEDB_OK", done.stdout)
 
+    def test_slim_core_zero_crash_with_25_ml_ocr_packages_blocked(self):
+        import subprocess
+        import sys
+
+        repo = str(Path(__file__).resolve().parents[1])
+        with tempfile.TemporaryDirectory(prefix="jiedu-slim-core-") as tmp:
+            script = f"""
+import importlib.abc, json, os, sys
+from pathlib import Path
+from unittest.mock import patch
+
+BLOCKED = {{
+    "numpy", "lancedb", "lance", "torch", "torchvision", "torchaudio",
+    "transformers", "sentence_transformers", "pyarrow", "scipy",
+    "sklearn", "scikit_learn", "umap", "numba", "llvmlite", "pynndescent",
+    "rapidocr", "rapidocr_onnxruntime", "onnxruntime", "pypdfium2",
+    "PIL", "cv2", "safetensors", "tokenizers", "huggingface_hub",
+}}
+
+class BlockHeavyML(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        root = fullname.split(".", 1)[0]
+        if root in BLOCKED:
+            raise ModuleNotFoundError(f"blocked heavy package: {{fullname}}")
+        return None
+
+sys.meta_path.insert(0, BlockHeavyML())
+repo_path = Path({repo!r}).resolve()
+sys.path = [
+    p for p in sys.path
+    if not (p and (Path(p) / "knowledge_bridge" / "__init__.py").is_file() and Path(p).resolve() != repo_path)
+]
+sys.path.insert(0, str(repo_path))
+
+import knowledge_bridge
+assert Path(knowledge_bridge.__file__).resolve().is_relative_to(repo_path)
+
+from knowledge_bridge import (
+    core, context_retrieval, document_converter, encoder_service,
+    evidence_index, evidence_storage, evidence_updates, index_retention,
+    knowledge_base, local_ocr, mcp_server, retrieval, watcher, web,
+    workspace, workspace_vector,
+)
+
+base = Path({tmp!r})
+ws = workspace.initialize_workspace(base / "vault")
+doc = ws.knowledge / "精简核心说明.md"
+doc.write_text("# 精简核心说明\\n\\n精简核心默认使用 FTS5 全文段落检索零崩溃运行。\\n", encoding="utf-8")
+ordinary = ws.root / "普通笔记.md"
+ordinary.write_text("# 普通笔记\\n\\n本机资料普通文档正文。\\n", encoding="utf-8")
+raw_doc = ws.raw_archive / "demo.md"
+raw_doc.parent.mkdir(parents=True, exist_ok=True)
+raw_doc.write_text("# 归档\\n\\n历史对话摘录。\\n", encoding="utf-8")
+
+# Simulate upgraded legacy user: old lancedb/ dirs + descriptors + inherited bge-m3 weights, NO ML runtime!
+for kind, fname in (("formal", "active.json"), ("evidence", "active-vector.json"), ("workspace", "active-vector.json")):
+    idx = ws.index_root(kind)
+    (idx / "lancedb").mkdir(parents=True, exist_ok=True)
+    (idx / fname).write_text(json.dumps({{"version": 2, "workspace_id": ws.workspace_id, "table": kind + "_00000000000000000000000000000000"}}), encoding="utf-8")
+
+fake_cache = base / "models"
+snap = fake_cache / "models--BAAI--bge-m3" / "snapshots" / "abc123"
+snap.mkdir(parents=True, exist_ok=True)
+(snap / "config.json").write_text("{{}}", encoding="utf-8")
+(snap / "pytorch_model.bin").write_bytes(b"weights")
+
+os.environ["KNOWLEDGE_BRIDGE_PROCESS_ROLE"] = "console"
+assert encoder_service.enabled() is True
+
+with workspace.runtime_workspace_override(ws), patch.dict(core.CFG, {{"model_cache": str(fake_cache)}}):
+    # 1. local_model_status MUST NOT be overwritten to available_unloaded by encoder_service!
+    ms = core.local_model_status()
+    assert ms["state"] == "unavailable", ms
+    assert ms["runtime_state"] == "unavailable", ms
+    assert ms["installation_state"] == "extension_missing", ms
+    assert ms["actual_vector_recall_ready"] is False, ms
+    assert ms["semantic_runtime_available"] is False, ms
+    assert ms["weights_installed"] is True, ms
+    assert core.start_model_warmup() is False
+    assert encoder_service.warmup() is False
+
+    # 2. table() returns None on legacy lancedb dirs; db() still raises ImportError mentioning lancedb.
+    assert core.table() is None
+    assert evidence_index.table(ws) is None
+    assert workspace_vector.table(ws) is None
+    ws_empty = workspace.initialize_workspace(base / "vault_empty")
+    with workspace.runtime_workspace_override(ws_empty):
+        try:
+            core.db()
+            raise AssertionError("core.db() must raise ImportError")
+        except ImportError as exc:
+            assert "lancedb" in str(exc), str(exc)
+        assert not core.DB_PATH.exists()
+
+    # 3. Sync / rebuild / maintenance / retention all degrade cleanly without crashing.
+    assert core.sync()["status"] == "extension_required"
+    assert core.rebuild_index()["status"] == "extension_required"
+    assert evidence_index.rebuild(ws)["status"] == "extension_required"
+    assert evidence_index.start_rebuild(ws)["status"] == "extension_required"
+    assert evidence_index.sync(None, ws)["status"] == "extension_required"
+    assert workspace_vector.status(ws)["ready"] is False
+    assert workspace_vector.status(ws)["extension_required"] is True
+    assert workspace_vector.rebuild(ws)["status"] == "extension_required"
+    assert workspace_vector.start_rebuild(ws)["status"] == "extension_required"
+    assert not (ws.index_root("workspace") / "task.json").exists()
+    assert evidence_storage.maintain(ws, {{"version": 2, "table": "evidence_0"}}, force=True) is None
+    assert index_retention.prune(ws, "formal") == []
+
+    # 4. evidence_updates.drain() short-circuits with extension_missing WITHOUT touching disk!
+    evidence_updates.enqueue(["90_原始档案/demo.md"], context=ws)
+    qpath = ws.queues / "evidence-updates.json"
+    before_bytes = qpath.read_bytes()
+    drain_res = evidence_updates.drain(ws, force=True)
+    assert drain_res["status"] == "extension_missing", drain_res
+    assert qpath.read_bytes() == before_bytes
+
+    # 5. watcher.flush() clears _pending without looping and still rebuilds scope manifests!
+    handler = watcher.Handler()
+    handler._add(doc)
+    handler._mark_scope(("03_知识", "精简核心说明.md"))
+    flushed = handler.flush(force=True)
+    assert flushed["status"] == "extension_required", flushed
+    assert not handler._pending, "watcher _pending must be cleared"
+    assert "formal" in flushed.get("scope_manifests", []), flushed
+
+    # 6. Hybrid retrieval falls back cleanly to FTS5 with friendly extension reason.
+    r = retrieval.RetrievalService(ws).search("精简核心", mode="hybrid", scope="formal")
+    assert r["results"], r
+    assert "语义搜索增强包" in (r.get("fallback_reason") or ""), r
+
+    # 7. knowledge_base.build_index returns degraded WITHOUT mocking status,
+    #    including a formal-only workspace (no ordinary_files -> indexed=False must NOT report empty_corpus).
+    ws_formal_only = workspace.initialize_workspace(base / "vault_formal_only")
+    (ws_formal_only.knowledge / "仅正式层.md").write_text("# 仅正式层\\n\\n正式层正文内容。\\n", encoding="utf-8")
+    with workspace.runtime_workspace_override(ws_formal_only):
+        knowledge_base.connect(str(ws_formal_only.root))
+        built_formal = knowledge_base.build_index(owner_confirmed=True)
+    assert built_formal["knowledge_base"]["indexed"] is False, built_formal
+    assert built_formal["status"] == "degraded", built_formal
+    assert built_formal["extension_required"] is True, built_formal
+    assert "task_id" not in built_formal, built_formal
+
+    knowledge_base.connect(str(ws.root))
+    built = knowledge_base.build_index(owner_confirmed=True)
+    assert built["status"] == "degraded", built
+    assert built["extension_required"] is True
+    assert "task_id" not in built
+
+    # 7b. context_retrieval degrades cleanly without triggering numpy import.
+    assert context_retrieval.build_context_index()["status"] == "extension_required"
+    assert context_retrieval.context_search([1.0, 0.0]) == []
+
+    # 8. mcp_server.search_memory skips neighbor_context cleanly when all_rows() is empty.
+    with patch.object(mcp_server, "_knowledge_search_impl", return_value={{"results": [{{"source_path": "03_知识/精简核心说明.md", "message_id": "000001"}}]}}):
+        mem = mcp_server.search_memory("精简核心")
+    assert "neighbor_context" not in mem["results"][0]
+
+    # 9. Web API routes: zero 500 across all endpoints (with real FastAPI lifespan under 25 blocked packages)!
+    from fastapi.testclient import TestClient
+    with TestClient(web.app) as client:
+        r_health = client.get("/api/health")
+        assert r_health.status_code == 200, r_health.text
+        assert r_health.json()["vector_model"]["installation_state"] == "extension_missing"
+
+        r_ov = client.get("/api/overview")
+        assert r_ov.status_code == 200, r_ov.text
+
+        r_ss = client.get("/api/search/status")
+        assert r_ss.status_code == 200, r_ss.text
+        assert r_ss.json()["semantic_runtime_available"] is False
+        assert r_ss.json()["scopes"]["evidence"]["vector_available"] is False
+
+        r_cs = client.get("/api/context/status")
+        assert r_cs.status_code == 200, r_cs.text
+        assert r_cs.json()["ready"] is False
+        assert r_cs.json()["extension_required"] is True
+
+        r_map = client.get("/api/map")
+        assert r_map.status_code == 200, r_map.text
+
+        r_gen = client.post("/api/map/generate", json={{"owner_confirmed": True}})
+        assert r_gen.status_code == 409, (r_gen.status_code, r_gen.text)
+
+        r_sim_miss = client.get("/api/map/similar/missing")
+        assert r_sim_miss.status_code == 404, (r_sim_miss.status_code, r_sim_miss.text)
+
+        # Pure-Python dot product works for /api/map/similar without numpy (incl. target vector=None guard)!
+        fake_rows = [
+            {{"chunk_id": "c1", "source_path": "03_知识/a.md", "document_title": "A", "section_title": "S", "vector": [1.0, 0.0]}},
+            {{"chunk_id": "c2", "source_path": "03_知识/b.md", "document_title": "B", "section_title": "S", "vector": [0.8, 0.6]}},
+            {{"chunk_id": "c3", "source_path": "03_知识/c.md", "document_title": "C", "section_title": "S", "vector": None}},
+        ]
+        with patch.object(web, "all_rows", return_value=fake_rows):
+            r_sim_ok = client.get("/api/map/similar/c1")
+            r_sim_none = client.get("/api/map/similar/c3")
+        assert r_sim_ok.status_code == 200, r_sim_ok.text
+        assert abs(r_sim_ok.json()[0]["similarity"] - 0.8) < 1e-6
+        assert r_sim_none.status_code == 200, r_sim_none.text
+        assert len(r_sim_none.json()) == 2
+        assert all(item["similarity"] == 0 for item in r_sim_none.json())
+
+        r_eb = client.post("/api/evidence-index/rebuild", json={{"owner_confirmed": True}})
+        assert r_eb.status_code == 200, (r_eb.status_code, r_eb.text)
+        assert r_eb.json()["status"] == "extension_required"
+
+        r_bench = client.post("/api/evidence-index/benchmark", json={{"owner_confirmed": True}})
+        assert r_bench.status_code == 409, (r_bench.status_code, r_bench.text)
+
+leaked = sorted(m for m in sys.modules if m.split(".", 1)[0] in BLOCKED)
+assert not leaked, f"Blocked packages leaked into sys.modules: {{leaked}}"
+print("SLIM_CORE_25_BLOCKED_OK")
+"""
+            env = {
+                **os.environ,
+                "KNOWLEDGE_BRIDGE_LOCAL_DATA": str(Path(tmp) / "local"),
+                "KNOWLEDGE_BRIDGE_OFFLINE": "1",
+                "HF_HUB_OFFLINE": "1",
+                "TRANSFORMERS_OFFLINE": "1",
+                "PYTHONNOUSERSITE": "1",
+                "PYTHONUTF8": "1",
+            }
+            done = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(0, done.returncode, done.stderr + done.stdout)
+            self.assertIn("SLIM_CORE_25_BLOCKED_OK", done.stdout)
+
+    def test_build_map_umap_optional_pca_fallback_and_dual_missing_error(self):
+        import subprocess
+        import sys
+
+        repo = str(Path(__file__).resolve().parents[1])
+        with tempfile.TemporaryDirectory(prefix="jiedu-pca-fallback-") as tmp:
+            # 1. Block umap only (keep numpy + sklearn) -> build_map falls back cleanly to PCA!
+            script_pca = f"""
+import importlib.abc, json, math, sys
+from pathlib import Path
+from unittest.mock import patch
+
+class BlockUmap(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "umap" or fullname.startswith("umap."):
+            raise ModuleNotFoundError("blocked umap")
+        return None
+
+sys.meta_path.insert(0, BlockUmap())
+repo_path = Path({repo!r}).resolve()
+sys.path = [
+    p for p in sys.path
+    if not (p and (Path(p) / "knowledge_bridge" / "__init__.py").is_file() and Path(p).resolve() != repo_path)
+]
+sys.path.insert(0, str(repo_path))
+
+from knowledge_bridge import core, workspace
+ws = workspace.initialize_workspace(Path({tmp!r}) / "vault_pca")
+rows = [
+    {{"chunk_id": f"c{{i}}", "source_path": f"03_知识/d{{i}}.md", "document_title": f"D{{i}}",
+      "section_title": "S", "knowledge_layer": "03_知识", "project": "", "content": f"body {{i}}",
+      "vector": [float(i + 1), float((i * 2) % 5), float(5 - i), float(i % 3)]}}
+    for i in range(6)
+]
+with workspace.runtime_workspace_override(ws), patch.object(core, "all_rows", return_value=rows):
+    points = core.build_map()
+    assert isinstance(points, list) and len(points) == 6
+    assert core._last_map_source == "generated_pca", core._last_map_source
+    assert all(math.isfinite(p["x"]) and math.isfinite(p["y"]) for p in points)
+    assert json.loads(core.MAP_PATH.read_text("utf-8")) == points
+print("PCA_FALLBACK_OK")
+"""
+            env = {
+                **os.environ,
+                "KNOWLEDGE_BRIDGE_LOCAL_DATA": str(Path(tmp) / "local"),
+                "PYTHONNOUSERSITE": "1",
+                "PYTHONUTF8": "1",
+            }
+            done1 = subprocess.run([sys.executable, "-B", "-c", script_pca], capture_output=True, text=True, env=env, timeout=45)
+            self.assertEqual(0, done1.returncode, done1.stderr + done1.stdout)
+            self.assertIn("PCA_FALLBACK_OK", done1.stdout)
+
+            # 2. Block both umap and sklearn -> build_map raises ExtensionRequiredError (zero raw ModuleNotFoundError).
+            script_both = f"""
+import importlib.abc, sys
+from pathlib import Path
+from unittest.mock import patch
+
+class BlockProj(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname.split(".", 1)[0] in {{"umap", "sklearn"}}:
+            raise ModuleNotFoundError(f"blocked {{fullname}}")
+        return None
+
+sys.meta_path.insert(0, BlockProj())
+repo_path = Path({repo!r}).resolve()
+sys.path = [
+    p for p in sys.path
+    if not (p and (Path(p) / "knowledge_bridge" / "__init__.py").is_file() and Path(p).resolve() != repo_path)
+]
+sys.path.insert(0, str(repo_path))
+
+from knowledge_bridge import core, workspace
+ws = workspace.initialize_workspace(Path({tmp!r}) / "vault_no_proj")
+rows = [
+    {{"chunk_id": f"c{{i}}", "source_path": f"03_知识/d{{i}}.md", "document_title": f"D{{i}}",
+      "section_title": "S", "knowledge_layer": "03_知识", "project": "", "content": f"body {{i}}",
+      "vector": [float(i + 1), float(5 - i)]}}
+    for i in range(5)
+]
+with workspace.runtime_workspace_override(ws), patch.object(core, "all_rows", return_value=rows):
+    try:
+        core.build_map()
+        raise AssertionError("expected ExtensionRequiredError")
+    except core.ExtensionRequiredError as exc:
+        assert exc.extension == "semantic"
+print("DUAL_MISSING_OK")
+"""
+            done2 = subprocess.run([sys.executable, "-B", "-c", script_both], capture_output=True, text=True, env=env, timeout=45)
+            self.assertEqual(0, done2.returncode, done2.stderr + done2.stdout)
+            self.assertIn("DUAL_MISSING_OK", done2.stdout)
+
 
 if __name__=="__main__":unittest.main()

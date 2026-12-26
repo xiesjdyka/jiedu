@@ -47,9 +47,13 @@ class DocumentConverter:
         Bounds also limit decompression; embedded images remain in the original.
         """
         suffix = suffix.casefold()
-        from .local_ocr import OCR_FORMATS, recognize_document
-        if suffix in OCR_FORMATS:
+        from .local_ocr import IMAGE_FORMATS, recognize_document, runtime_status
+        if suffix in IMAGE_FORMATS:
             return recognize_document(data, suffix, progress=progress, cancel=cancel)
+        if suffix == ".pdf" and runtime_status().get("ready"):
+            ocr_result = recognize_document(data, suffix, progress=progress, cancel=cancel)
+            if ocr_result.status != "ocr_unavailable":
+                return ocr_result
         converter = "native-text-memory" if suffix in TEXT_EXTENSIONS else "anydoc-bytes-0.2.4"
         if len(data) > self.MEMORY_INPUT_LIMIT:
             return ConversionResult("size_limit", suffix.lstrip("."), converter,
@@ -76,18 +80,44 @@ class DocumentConverter:
                 return ConversionResult("size_limit", suffix.lstrip("."), converter,
                                         reason="原件已保存；派生正文超过 32 MiB 上限")
             return ConversionResult("converted", suffix.lstrip("."), converter, markdown=markdown)
+        except ImportError:
+            return ConversionResult("converter_unavailable", suffix.lstrip("."), converter,
+                                    reason="内置文档转换器不可用")
         except Exception as exc:
             name = type(exc).__name__
             needs_ocr = name == "NeedsOcrError"
-            reason = "扫描或混合 PDF 需要 OCR；本轮只保留原件" if needs_ocr else f"内存转换失败（{name}），原件已保留"
+            reason = (
+                "该 PDF 为扫描件或无可用文字层，请安装「离线 OCR 识别包」后重试"
+                if needs_ocr
+                else f"内存转换失败（{name}），原件已保留"
+            )
             return ConversionResult("needs_ocr" if needs_ocr else "failed", suffix.lstrip("."),
                                     converter, reason=reason, requires_ocr=needs_ocr)
 
     def inspect(self, path: Path) -> dict:
         suffix = path.suffix.casefold()
-        from .local_ocr import OCR_FORMATS
+        from .local_ocr import IMAGE_FORMATS, OCR_FORMATS, runtime_status
         if suffix in OCR_FORMATS:
-            return ConversionResult('ready',suffix.lstrip('.'),'local-ocr',requires_ocr=True).public()
+            if runtime_status().get("ready"):
+                return ConversionResult('ready',suffix.lstrip('.'),'local-ocr',requires_ocr=True).public()
+            if suffix in IMAGE_FORMATS:
+                return ConversionResult(
+                    "ocr_unavailable", suffix.lstrip("."), "local-ocr",
+                    reason="图片识别需要安装「离线 OCR 识别包」",
+                    requires_ocr=True,
+                ).public()
+            try:
+                import anydoc  # noqa: F401
+            except ImportError:
+                return ConversionResult(
+                    "converter_unavailable", "pdf", "anydoc",
+                    reason="内置文档转换器不可用",
+                ).public()
+            return ConversionResult(
+                "ready", "pdf", "anydoc",
+                reason="当前未安装离线 OCR 识别包，仅提取 PDF 文字层；扫描件需安装「离线 OCR 识别包」",
+                requires_ocr=False,
+            ).public()
         if suffix == ".md":
             return ConversionResult("source_markdown", "markdown", "native-text").public()
         if suffix in TEXT_EXTENSIONS:
@@ -108,8 +138,8 @@ class DocumentConverter:
 
     def convert(self, path: Path, *, progress=None, cancel=None) -> ConversionResult:
         suffix = path.suffix.casefold()
-        from .local_ocr import OCR_FORMATS
-        if suffix in OCR_FORMATS:
+        from .local_ocr import IMAGE_FORMATS, runtime_status
+        if suffix in IMAGE_FORMATS or (suffix == ".pdf" and runtime_status().get("ready")):
             if path.stat().st_size > self.MEMORY_INPUT_LIMIT:
                 return ConversionResult('size_limit',suffix.lstrip('.'),'local-ocr',reason='OCR 输入超过 16 MiB；原件保留')
             return self.convert_bytes(path.read_bytes(),suffix,progress=progress,cancel=cancel)
@@ -142,6 +172,10 @@ class DocumentConverter:
             # Expose only the stable exception type to UI, logs, and API callers.
             name = type(exc).__name__
             requires_ocr = name == "NeedsOcrError"
-            reason = "扫描版 PDF 需要 OCR；界渡不会默认上传文件" if requires_ocr else f"本地转换失败（{name}）"
+            reason = (
+                "该 PDF 为扫描件或无可用文字层，请安装「离线 OCR 识别包」后重试"
+                if requires_ocr
+                else f"本地转换失败（{name}）"
+            )
             return ConversionResult("needs_ocr" if requires_ocr else "failed", suffix.lstrip("."),
                                     "anydoc", reason=reason, requires_ocr=requires_ocr)

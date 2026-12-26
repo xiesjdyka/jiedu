@@ -106,6 +106,7 @@ class RetrievalService:
                 model_state=(query_model_status(core) if Path(core.VAULT).resolve()==self.context.root.resolve()
                              else core.local_model_status())
                 if Path(core.VAULT).resolve()!=self.context.root.resolve():reason='向量索引工作区不匹配'
+                elif model_state.get('installation_state')=='extension_missing':reason='未安装语义搜索增强包，当前使用全文段落检索'
                 elif model_state['state']=='unavailable':reason='本机没有完整的向量模型缓存，已回退段落检索'
                 elif model_state['state'] in {'available_unloaded','loading'}:
                     reason='本机向量模型仍在加载，本次先返回关键词结果；加载完成后的查询会自动使用语义检索，闲置10分钟后释放内存'
@@ -114,7 +115,10 @@ class RetrievalService:
                 else:
                     freshness=(backend.index_freshness() if scope=='formal' else
                                backend.status(self.context) if scope=='workspace' else backend.freshness(self.context))
-                    active_table=backend.table(self.context) if scope in {'evidence','workspace'} else backend.table()
+                    try:
+                        active_table=backend.table(self.context) if scope in {'evidence','workspace'} else backend.table()
+                    except ImportError:
+                        active_table=None
                     if scope=='evidence' and active_table is not None and not freshness['fresh']:
                         backend.start_sync(self.context,operation='console_query_evidence_incremental')
                     if active_table is None:reason=('正式' if scope=='formal' else '本机资料' if scope=='workspace' else '证据')+'向量索引尚未建立'

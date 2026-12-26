@@ -112,10 +112,18 @@ class Handler(FileSystemEventHandler):
             if not paths and not scopes:return None
         result={'status':'scope_only'}
         if paths:
-            result=sync(paths=paths,operation="watcher_incremental",lock_timeout=.15)
-            if result.get("status")!="index_busy":
+            from .package_layout import semantic_runtime_available
+            if not semantic_runtime_available():
+                result={'status':'extension_required','extension':'semantic','message':'未安装语义搜索增强包，当前使用全文段落检索'}
                 with self._lock:self._pending.difference_update(paths)
-            else:return result
+            else:
+                try:
+                    result=sync(paths=paths,operation="watcher_incremental",lock_timeout=.15)
+                except ImportError:
+                    result={'status':'extension_required','extension':'semantic','message':'未安装语义搜索增强包，当前使用全文段落检索'}
+                if result.get("status")!="index_busy":
+                    with self._lock:self._pending.difference_update(paths)
+                else:return result
         from .search_scopes import rebuild_scope_stable
         completed=[]
         for scope in scopes:

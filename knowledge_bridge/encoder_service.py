@@ -92,9 +92,11 @@ def encode(texts,*,local_only=False,batch_size=None,lock_timeout=None):
 
 
 def warmup():
+    from .package_layout import semantic_runtime_available
     from .update_quiesce import read_maintenance
     from .workspace import PROGRAM_ROOT
     if read_maintenance(PROGRAM_ROOT):return False
+    if not semantic_runtime_available(PROGRAM_ROOT):return False
     directory = root()
     key = str(directory.resolve())
     def load():
@@ -178,9 +180,11 @@ class Backend:
 
 
 def serve(directory,backend=None,idle_seconds=IDLE_SECONDS,ready=None):
+    from .package_layout import mount_semantic_runtime
     from .update_quiesce import read_maintenance
     from .workspace import PROGRAM_ROOT
 
+    mount_semantic_runtime(PROGRAM_ROOT)
     if read_maintenance(PROGRAM_ROOT):return
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     backend=backend or Backend();token=secrets.token_urlsafe(32);gate=threading.Lock()
@@ -257,5 +261,7 @@ def serve(directory,backend=None,idle_seconds=IDLE_SECONDS,ready=None):
 
 
 if __name__=='__main__':
+    from .package_layout import mount_semantic_runtime
+    mount_semantic_runtime()
     args=argparse.ArgumentParser();args.add_argument('--root',required=True)
     serve(Path(args.parse_args().root))

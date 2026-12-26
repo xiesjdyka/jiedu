@@ -28,7 +28,13 @@ def prune(context,kind,*,minimum_age=3600,keep=2):
     pins=root/'pinned-generations.json'
     if pins.exists():retained.update(json.loads(pins.read_text('utf-8')).get('tables',[]))
     removed=[]
-    import lancedb
+    from .package_layout import semantic_runtime_available
+    if not semantic_runtime_available():
+        return []
+    try:
+        import lancedb
+    except ImportError:
+        return []
     db=lancedb.connect(database)
     for p in candidates:
         if p.stem in retained or time.time()-p.stat().st_mtime<minimum_age:continue

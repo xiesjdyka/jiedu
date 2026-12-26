@@ -1063,13 +1063,10 @@ def main(argv=None):
         else:
             program = no_links(args.program)
             report = verify_installation_inventory(program)
-            bundled = program / 'resources'
-            if not ((bundled / 'models/bge-m3/pytorch_model.bin').is_file()
-                    and (bundled / 'ocr/python/python.exe').is_file()
-                    and all((bundled / 'ocr/models' / name).is_file() for name in (
-                        'PP-OCRv6_det_small.onnx', 'PP-OCRv6_rec_small.onnx',
-                        'ch_ppocr_mobile_v2.0_cls_mobile.onnx'))):
-                raise ValueError('离线模型或 OCR 资源缺失，安装不能视为完成')
+            try:
+                import anydoc  # noqa: F401
+            except ImportError as exc:
+                raise ValueError('内置文档解析组件缺失，安装不能视为完成') from exc
             print(json.dumps({'installed': True, **report}, ensure_ascii=False))
         return 0
     except (ValueError, OSError) as error:

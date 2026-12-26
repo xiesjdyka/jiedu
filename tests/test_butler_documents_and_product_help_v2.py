@@ -268,6 +268,124 @@ class DocumentDecodingAndExtractionTests(unittest.TestCase):
         self.assertEqual('failed', scan_pdf['state'])
         self.assertIn('OCR', scan_pdf['reason'])
 
+    def test_wo132c1_document_converter_pdf_anydoc_fallback_and_local_ocr_pending_remove(self):
+        import os
+        import shutil
+        from knowledge_bridge import local_ocr
+
+        # 1. TEXT_EXTENSIONS remains untouched.
+        self.assertEqual(
+            {'.md', '.txt', '.json', '.html', '.htm', '.xml', '.yaml', '.yml'},
+            document_converter.TEXT_EXTENSIONS,
+        )
+
+        # 2. local_ocr.runtime_root prefers ready optional_component('ocr'), falls back to ready resources/ocr,
+        #    respects KNOWLEDGE_BRIDGE_OCR_RUNTIME override, and blocks .pending-remove even for PDFs!
+        with tempfile.TemporaryDirectory(prefix='jiedu-wo132c1-ocr-') as tmp:
+            base = Path(tmp)
+            pkg = base / 'app' / '.jiedu'
+            prog = pkg / 'program'
+            (prog / 'knowledge_bridge').mkdir(parents=True)
+            (pkg / 'package.json').write_text(
+                json.dumps({'format_version': 1, 'layout': 'jiedu-application-v1', 'program': 'program', 'control': 'control'}),
+                encoding='utf-8',
+            )
+            fake_mod = prog / 'knowledge_bridge' / 'local_ocr.py'
+            fake_mod.write_text('# synthetic\n', encoding='utf-8')
+
+            def _populate_ocr(root: Path):
+                (root / 'python').mkdir(parents=True, exist_ok=True)
+                (root / 'python' / 'python.exe').write_bytes(b'py')
+                (root / 'models').mkdir(parents=True, exist_ok=True)
+                for name in local_ocr.MODEL_HASHES:
+                    (root / 'models' / name).write_bytes(b'model')
+
+            bundled_ocr = prog / 'resources' / 'ocr'
+            opt_ocr = pkg / 'runtime' / 'ocr'
+            _populate_ocr(bundled_ocr)
+
+            with patch.object(local_ocr, '__file__', str(fake_mod)), \
+                 patch.dict(os.environ, {'KNOWLEDGE_BRIDGE_OCR_RUNTIME': ''}, clear=False):
+                # Empty runtime/ocr must NOT shadow valid resources/ocr!
+                self.assertEqual(bundled_ocr.resolve(), local_ocr.runtime_root().resolve())
+                self.assertTrue(local_ocr.runtime_status()['ready'])
+
+                # Once optional runtime/ocr is ready, it takes priority over resources/ocr.
+                _populate_ocr(opt_ocr)
+                self.assertEqual(opt_ocr.resolve(), local_ocr.runtime_root().resolve())
+
+                # Marking opt_ocr with .pending-remove (and removing bundled) reports not ready and blocks recognize_document even for .pdf!
+                (opt_ocr / '.pending-remove').write_text('remove\n', encoding='utf-8')
+                shutil.rmtree(bundled_ocr)
+                self.assertFalse(local_ocr.runtime_status()['ready'])
+                blocked = local_ocr.recognize_document(b'%PDF-1.4 body', '.pdf')
+                self.assertEqual('ocr_unavailable', blocked.status)
+
+            # Env override remains highest priority and still respects .pending-remove.
+            env_ocr = base / 'env-ocr'
+            _populate_ocr(env_ocr)
+            (env_ocr / '.pending-remove').write_text('remove\n', encoding='utf-8')
+            with patch.dict(os.environ, {'KNOWLEDGE_BRIDGE_OCR_RUNTIME': str(env_ocr)}, clear=False):
+                self.assertEqual(env_ocr, local_ocr.runtime_root())
+                self.assertFalse(local_ocr.runtime_status()['ready'])
+                self.assertEqual('ocr_unavailable', local_ocr.recognize_document(b'%PDF-1.4 body', '.pdf').status)
+
+        # 3. DocumentConverter PDF fallback to anydoc when OCR is unavailable (including >16 MiB text PDF, scanned PDF, and image).
+        conv = document_converter.DocumentConverter()
+        fake_anydoc = types.ModuleType('anydoc')
+        fake_anydoc.to_markdown_bytes = lambda data, fmt, ocr='reject': f'# PDF ({fmt}) 文字层内容'
+        fake_anydoc.to_markdown = lambda path, ocr='reject': f'# Large PDF from {Path(path).name}'
+
+        class NeedsOcrError(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory(prefix='jiedu-wo132c1-pdf-') as tmp:
+            pdf_file = Path(tmp) / 'big-text.pdf'
+            pdf_file.write_bytes(b'%PDF-1.4 ' + b'x' * 64)
+            img_file = Path(tmp) / 'photo.png'
+            img_file.write_bytes(b'\x89PNG\r\n\x1a\n')
+
+            with patch('knowledge_bridge.local_ocr.runtime_status', return_value={'ready': False, 'reason': '未安装离线 OCR 识别包'}), \
+                 patch.dict(sys.modules, {'anydoc': fake_anydoc}):
+                insp_pdf = conv.inspect(pdf_file)
+                self.assertEqual('ready', insp_pdf['status'])
+                self.assertEqual('anydoc', insp_pdf['converter'])
+                self.assertFalse(insp_pdf['requires_ocr'])
+
+                insp_img = conv.inspect(img_file)
+                self.assertEqual('ocr_unavailable', insp_img['status'])
+                self.assertEqual('local-ocr', insp_img['converter'])
+                self.assertTrue(insp_img['requires_ocr'])
+
+                res_bytes = conv.convert_bytes(b'%PDF-1.4 hello', '.pdf')
+                self.assertEqual('converted', res_bytes.status)
+                self.assertFalse(res_bytes.requires_ocr)
+                self.assertIn('文字层内容', res_bytes.markdown)
+
+                # Simulate >16 MiB text PDF via lowered MEMORY_INPUT_LIMIT: convert() bypasses 16 MiB gate and uses anydoc.to_markdown!
+                with patch.object(conv, 'MEMORY_INPUT_LIMIT', 16):
+                    res_large = conv.convert(pdf_file)
+                self.assertEqual('converted', res_large.status)
+                self.assertEqual('anydoc', res_large.converter)
+                self.assertFalse(res_large.requires_ocr)
+                self.assertIn('Large PDF', res_large.markdown)
+
+                # Scanned PDF -> NeedsOcrError -> status='needs_ocr', requires_ocr=True.
+                def _raise_scan(*_args, **_kwargs):
+                    raise NeedsOcrError('scanned')
+
+                fake_anydoc.to_markdown_bytes = _raise_scan
+                fake_anydoc.to_markdown = _raise_scan
+                res_scan_b = conv.convert_bytes(b'%PDF-1.4 scan', '.pdf')
+                self.assertEqual('needs_ocr', res_scan_b.status)
+                self.assertTrue(res_scan_b.requires_ocr)
+                self.assertIn('离线 OCR 识别包', res_scan_b.reason)
+
+                res_scan_f = conv.convert(pdf_file)
+                self.assertEqual('needs_ocr', res_scan_f.status)
+                self.assertTrue(res_scan_f.requires_ocr)
+                self.assertIn('离线 OCR 识别包', res_scan_f.reason)
+
 
 class AttachmentStoreDocumentLifecycleTests(unittest.TestCase):
     def setUp(self):

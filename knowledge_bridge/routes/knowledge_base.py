@@ -143,22 +143,28 @@ def api_internal_mcp_search(request:Request,payload:InternalSearchRequest):
 
 def api_search_status():
     from .. import web as w
+    from ..package_layout import semantic_runtime_available
     from ..search_scopes import scope_health
     from ..evidence_index import table as evidence_vector_table
     context=w.active_workspace();summary=scope_health(context)
+    runtime_ok=semantic_runtime_available()
+    missing_reason='未安装语义搜索增强包，当前使用全文段落检索'
     for scope in ('formal','workspace','evidence','inbox'):
         summary[scope].update(vector_supported=scope in {'formal','workspace','evidence'},
                               reason=None if scope in {'formal','workspace','evidence'} else '该范围使用有界本地段落检索')
-    evidence_available=evidence_vector_table(context) is not None
-    summary['formal']['vector_available']=bool(w.overview().get('vector_count'))
+    formal_overview=w.overview()
+    evidence_available=runtime_ok and evidence_vector_table(context) is not None
+    formal_available=runtime_ok and bool(formal_overview.get('vector_count'))
+    summary['formal'].update(vector_available=formal_available,
+        reason=None if formal_available else (missing_reason if not runtime_ok else None))
     summary['evidence'].update(vector_available=evidence_available,
-        reason=None if evidence_available else '证据向量索引尚未建立；当前使用关键词检索')
+        reason=None if evidence_available else (missing_reason if not runtime_ok else '证据向量索引尚未建立；当前使用关键词检索'))
     summary['inbox']['vector_available']=False
     workspace_index=w.knowledge_base_status().get('workspace_index') or {}
-    workspace_available=bool(workspace_index.get('vector_ready'))
+    workspace_available=runtime_ok and bool(workspace_index.get('vector_ready'))
     summary['workspace'].update(vector_available=workspace_available,
-        reason=None if workspace_available else workspace_index.get('last_error') or '本机资料向量索引尚未建立；当前使用关键词检索')
-    return {"formal":w.overview(),"scopes":summary}
+        reason=None if workspace_available else (missing_reason if not runtime_ok else workspace_index.get('last_error') or '本机资料向量索引尚未建立；当前使用关键词检索'))
+    return {"formal":formal_overview,"scopes":summary,"semantic_runtime_available":runtime_ok}
 
 
 def api_message_context(message_id:str,request:Request,before:int=2,after:int=2):
@@ -193,7 +199,10 @@ def vector_map():
 
 def generate_vector_map(request:MapProjectionRequest):
     from .. import web as w
+    from ..package_layout import semantic_runtime_available
     if not request.owner_confirmed: raise HTTPException(403,"生成空间投影需要Owner确认")
+    if not semantic_runtime_available():
+        raise HTTPException(409,"未安装语义搜索增强包，无法生成语义空间投影")
     current_ids={str(row["chunk_id"]) for row in w.all_rows()}
     candidates=sorted((w.ROOT/"backups").glob("**/vector_map.json"),key=lambda path:path.stat().st_mtime,reverse=True) if (w.ROOT/"backups").exists() else []
     for candidate in candidates:
@@ -203,19 +212,26 @@ def generate_vector_map(request:MapProjectionRequest):
             w.MAP_PATH.parent.mkdir(parents=True,exist_ok=True);temp=w.MAP_PATH.with_suffix(".restore.tmp")
             temp.write_bytes(candidate.read_bytes());__import__("os").replace(temp,w.MAP_PATH)
             return {"status":"ready","source":"historical_projection","point_count":len(points)}
-    points=w.build_map()
-    return {"status":"ready","source":"generated_umap","point_count":len(points)}
+    try:
+        points=w.build_map()
+    except w._core.ExtensionRequiredError as exc:
+        raise HTTPException(409,str(exc)) from None
+    source=getattr(w._core,"_last_map_source","generated_umap")
+    return {"status":"ready","source":source,"point_count":len(points)}
 
 
 def similar_vectors(chunk_id:str,limit:int=8):
     from .. import web as w
-    import numpy as np
     rows=[row for row in w.all_rows() if w._formal_source(row.get("source_path"))]; target=next((r for r in rows if r["chunk_id"]==chunk_id),None)
     if not target: raise HTTPException(404,"向量不存在")
-    vector=np.asarray(target["vector"],dtype="float32"); scored=[]
+    raw=target.get("vector")
+    vector=[] if raw is None else [float(v) for v in raw]
+    scored=[]
     for row in rows:
         if row["chunk_id"]==chunk_id: continue
-        scored.append((float(np.dot(vector,np.asarray(row["vector"],dtype="float32"))),row))
+        other=row.get("vector")
+        if other is None: other=()
+        scored.append((sum(a*float(b) for a,b in zip(vector,other)),row))
     scored.sort(key=lambda x:x[0],reverse=True)
     return [{k:r.get(k) for k in ("chunk_id","source_path","document_title","section_title","message_id","role","project")}|{"similarity":score} for score,r in scored[:min(limit,20)]]
 
@@ -642,7 +658,10 @@ def api_benchmark_evidence_index(request:OwnerConfirmRequest):
     from .. import web as w
     if not request.owner_confirmed:raise HTTPException(403,"证据索引测速需要 Owner 确认")
     from ..evidence_index import benchmark
-    return benchmark(w.active_workspace(),32)
+    result=benchmark(w.active_workspace(),32)
+    if isinstance(result,dict) and result.get("status")=="extension_required":
+        raise HTTPException(409,result.get("message") or "未安装语义搜索增强包，无法执行向量测速")
+    return result
 
 
 def api_save_core_files(request:CoreFilesRequest):

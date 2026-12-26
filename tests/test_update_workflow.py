@@ -1025,6 +1025,40 @@ Write-Output 'synthetic_restore_and_retention_passed'
             verify_installation_inventory(self.program)
         self.assertEqual(optional.read_bytes(),b'optional component retained')
 
+    def test_verify_installation_cli_unbinds_bge_m3_and_ocr_while_enforcing_inventory(self):
+        import io
+        from contextlib import redirect_stdout
+        from knowledge_bridge import full_installer_update
+
+        runtime = self.program.parent / 'runtime/python'
+        runtime.mkdir(parents=True)
+        (runtime / 'python.exe').write_bytes(b'synthetic interpreter')
+        manifest = self.program.parent / 'install-files.json'
+        manifest.write_text(json.dumps({'format': INVENTORY_FORMAT, 'files': tree_inventory(self.target)}), 'utf-8')
+        # Slim core: NO resources/models/bge-m3 and NO resources/ocr!
+        self.assertFalse((self.program / 'resources/models/bge-m3').exists())
+        self.assertFalse((self.program / 'resources/ocr').exists())
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = full_installer_update.main(['verify-installation', '--program', str(self.program)])
+        self.assertEqual(0, rc)
+        payload = json.loads(buf.getvalue())
+        self.assertTrue(payload['installed'])
+
+        # Optional semantic runtime directory under .jiedu/runtime/semantic is preserved by inventory check.
+        sem_pkg = self.program.parent / 'runtime/semantic/site-packages/demo.py'
+        sem_pkg.parent.mkdir(parents=True)
+        sem_pkg.write_text('x = 1\n', encoding='utf-8')
+        inv = verify_installation_inventory(self.program)
+        self.assertIn('semantic', inv['preserved_optional_runtime'])
+
+        # Unregistered file under runtime/python still fails verify-installation strictly.
+        (runtime / 'tampered.bin').write_bytes(b'bad')
+        with self.assertRaises(SystemExit) as cm:
+            full_installer_update.main(['verify-installation', '--program', str(self.program)])
+        self.assertEqual(2, cm.exception.code)
+
     def test_later_backup_or_helper_additions_are_never_eligible_for_cleanup(self):
         work,prior=self.helper_fixture(backup=True)
         (prior/'later-notes.md').write_text('synthetic later data')

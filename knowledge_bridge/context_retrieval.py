@@ -5,10 +5,9 @@ from contextvars import ContextVar
 import json
 from pathlib import Path
 
-import numpy as np
-
 from ._lazy_paths import lazy_paths
 from .core import all_rows
+from .package_layout import semantic_runtime_available
 from .workspace import active_workspace
 
 _OP_SNAPSHOT: ContextVar[dict | None] = ContextVar("jiedu_context_retrieval_op_snapshot", default=None)
@@ -51,12 +50,26 @@ def _operation_snapshot():
 WINDOW_SIZE=5
 WINDOW_OVERLAP=2
 
+def _numpy_or_none():
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    return np
+
+
 def _normalize(vector):
+    import numpy as np
     vector=np.asarray(vector,dtype="float32"); norm=float(np.linalg.norm(vector))
     return vector/norm if norm else vector
 
 def build_context_index(force=False):
     with _operation_snapshot():
+        if not semantic_runtime_available():
+            return {"window_count":0,"window_size":WINDOW_SIZE,"overlap":WINDOW_OVERLAP,"history_reembedded":0,"ready":False,"status":"extension_required","extension_required":True,"extension":"semantic"}
+        np = _numpy_or_none()
+        if np is None:
+            return {"window_count":0,"window_size":WINDOW_SIZE,"overlap":WINDOW_OVERLAP,"history_reembedded":0,"ready":False,"status":"extension_required","extension_required":True,"extension":"semantic"}
         index_meta = Path(_p("INDEX_META"))
         index_vector = Path(_p("INDEX_VECTOR"))
         if not force and index_meta.exists() and index_vector.exists(): return context_status()
@@ -87,13 +100,21 @@ def context_status():
         index_meta = Path(_p("INDEX_META"))
         index_vector = Path(_p("INDEX_VECTOR"))
         windows=json.loads(index_meta.read_text("utf-8")) if index_meta.exists() else []
+        if not semantic_runtime_available():
+            return {"window_count":len(windows),"window_size":WINDOW_SIZE,"overlap":WINDOW_OVERLAP,"history_reembedded":0,"ready":False,"extension_required":True,"extension":"semantic"}
         return {"window_count":len(windows),"window_size":WINDOW_SIZE,"overlap":WINDOW_OVERLAP,"history_reembedded":0,"ready":bool(windows) and index_vector.exists()}
 
 def context_search(query_vector,limit=50):
     with _operation_snapshot():
+        if not semantic_runtime_available():
+            return []
+        np = _numpy_or_none()
+        if np is None:
+            return []
         index_meta = Path(_p("INDEX_META"))
         index_vector = Path(_p("INDEX_VECTOR"))
         if not index_meta.exists() or not index_vector.exists(): build_context_index()
+        if not index_meta.exists() or not index_vector.exists(): return []
         windows=json.loads(index_meta.read_text("utf-8")); vectors=np.load(index_vector,mmap_mode="r")
         if not windows: return []
         scores=np.asarray(vectors@_normalize(query_vector),dtype="float32"); indexes=np.argsort(-scores)[:min(limit,len(windows))]

@@ -12,7 +12,7 @@ import time
 
 from filelock import FileLock, Timeout
 from .storage import StorageCancelledError
-from .package_layout import component
+from .package_layout import _has_pending_remove, _is_link_or_junction, optional_component
 
 IMAGE_FORMATS = {'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff'}
 OCR_FORMATS = IMAGE_FORMATS | {'.pdf'}
@@ -25,13 +25,25 @@ MODEL_HASHES = {
 }
 
 
+def _is_ready_ocr_dir(root: Path) -> bool:
+    if _is_link_or_junction(root) or _has_pending_remove(root):
+        return False
+    return runtime_python(root).is_file() and all((root / 'models' / name).is_file() for name in MODEL_HASHES)
+
+
 def runtime_root():
     override=os.environ.get('KNOWLEDGE_BRIDGE_OCR_RUNTIME')
     if override:return Path(override)
-    bundled=Path(__file__).resolve().parents[1]/'resources'/'ocr'
-    if (bundled/'python'/'python.exe').is_file() and all((bundled/'models'/name).is_file() for name in MODEL_HASHES):
-        return bundled
-    return component('ocr') or Path(__file__).resolve().parents[1]/'runtime'/'ocr'
+    program_root = Path(__file__).resolve().parents[1]
+    optional_ocr = optional_component('ocr', program_root, 'runtime/ocr')
+    bundled = program_root / 'resources' / 'ocr'
+    candidates = [path for path in (optional_ocr, bundled) if path is not None]
+    for candidate in candidates:
+        if _is_ready_ocr_dir(candidate):
+            return candidate
+    if optional_ocr is not None:
+        return optional_ocr
+    return program_root / 'runtime' / 'ocr'
 
 
 def runtime_python(root):
@@ -41,12 +53,25 @@ def runtime_python(root):
 
 def runtime_status():
     root = runtime_root()
-    ready = runtime_python(root).is_file() and all((root/'models'/name).is_file() for name in MODEL_HASHES)
+    pending_remove = _has_pending_remove(root)
+    linked = _is_link_or_junction(root)
+    ready = (
+        not pending_remove
+        and not linked
+        and runtime_python(root).is_file()
+        and all((root/'models'/name).is_file() for name in MODEL_HASHES)
+    )
+    if ready:
+        reason = None
+    elif pending_remove:
+        reason = '离线 OCR 识别包已标记卸载，重启后释放；如需识别图片或扫描 PDF 请重新安装「离线 OCR 识别包」'
+    else:
+        reason = '未安装离线 OCR 识别包；可在软件内按需安装「离线 OCR 识别包」'
     return {'ready': ready, 'engine': 'RapidOCR 3.9.2 / ONNX Runtime 1.29.0 CPU',
             'model': 'PP-OCRv6 small + mobile orientation', 'offline': True,
             'limits': {'input_mib': 16, 'pages': 20, 'pixels_per_page': 12_000_000,
                        'render_long_edge': 2400, 'seconds_per_document': 180, 'worker_memory_mib': 1024, 'concurrency': 1},
-            'warning': WARNING, 'reason': None if ready else '本地 OCR 资源未准备完整；运行期不会下载，请修复界渡离线资源包'}
+            'warning': WARNING, 'reason': reason}
 
 
 class WorkerJob:
@@ -89,6 +114,8 @@ def recognize_document(data, suffix, *, progress=None, cancel=None, preview_page
                                 bool(metadata.get('automatic_ocr')) if metadata else True,metadata)
     if len(data)>16*1024*1024:return result('size_limit','OCR 输入超过 16 MiB；原件保留')
     root=runtime_root();status=runtime_status()
+    if _has_pending_remove(root) or _is_link_or_junction(root):
+        return result('ocr_unavailable',status['reason'])
     if not status['ready'] and not ((suffix=='.pdf' or preview_page is not None) and runtime_python(root).is_file()):
         return result('ocr_unavailable',status['reason'])
     for name,digest in MODEL_HASHES.items():
@@ -97,7 +124,7 @@ def recognize_document(data, suffix, *, progress=None, cancel=None, preview_page
             return result('ocr_unavailable','OCR 模型校验不通过；未执行识别')
     def check():
         if cancel and cancel():raise StorageCancelledError('OCR 已取消或保护会话失效')
-    lock_root=component('cache') or root
+    lock_root=optional_component('cache',default_rel='cache') or root
     lock_root.mkdir(parents=True,exist_ok=True)
     lock=FileLock(str(lock_root/'ocr-worker.lock'));acquired=False;proc=None;job=None;threads=[]
     pages=[];total=None;failure=None;completed=False

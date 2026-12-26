@@ -46,7 +46,7 @@ def enqueue(paths=None, context=None):
 
 
 def drain(context=None, *, force=False):
-    from . import evidence_index
+    from .package_layout import semantic_runtime_available
     context = context or active_workspace()
     path = context.queues / 'evidence-updates.json'
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -56,6 +56,9 @@ def drain(context=None, *, force=False):
     if not force and time.time()<state.get('retry_at',0):return {'status':'retry_backoff','retry_at':state['retry_at']}
     if not force and time.time() - state.get('last_change', 0) < 3 and time.time() - state.get('first_change', 0) < 15:
         return {'status': 'debouncing'}
+    if not semantic_runtime_available():
+        return {'status': 'extension_missing', 'extension': 'semantic'}
+    from . import evidence_index
     if not evidence_index._descriptor(context).get('version'):
         return {'status': 'awaiting_initial_index'}
     try:

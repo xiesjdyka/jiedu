@@ -68,10 +68,24 @@ def _fingerprint(context, files):
     return _filesystem_fingerprint(context, files)
 
 
+def _extension_required():
+    return {'status':'extension_required','extension':'semantic',
+            'message':'未安装语义搜索增强包，当前使用全文段落检索','pointer_switched':False}
+
+
 def status(context=None):
+    from .package_layout import semantic_runtime_available
     from .search_scopes import files_for_scope
     context=context or active_workspace();files=files_for_scope(context,'workspace')
     descriptor=_descriptor(context)
+    if not semantic_runtime_available():
+        return {'ready':False, 'fresh':False,
+                'vector_count':0,
+                'source_count':int(descriptor.get('file_count') or 0),
+                'generation':descriptor.get('generation'),
+                'built_at':descriptor.get('built_at'),
+                'extension_required':True,
+                'extension':'semantic'}
     fresh=bool(descriptor.get('filesystem_fingerprint')==_fingerprint(context,files))
     return {'ready':bool(descriptor.get('table') and fresh), 'fresh':fresh,
             'vector_count':int(descriptor.get('vector_count') or 0),
@@ -81,11 +95,17 @@ def status(context=None):
 
 
 def rebuild(context=None,*,progress=None):
+    from .package_layout import semantic_runtime_available
+    if not semantic_runtime_available():
+        return _extension_required()
     from .core import embed, configured_embedding_batch_size
     from .passage_search import metadata, passages
     from .search_scopes import files_for_scope
     from .index_gate import IndexWriteGate, IndexBusyError
-    import lancedb
+    try:
+        import lancedb
+    except ImportError:
+        return _extension_required()
 
     context=context or active_workspace();files=files_for_scope(context,'workspace')
     root=_root(context);root.mkdir(parents=True,exist_ok=True)
@@ -181,6 +201,9 @@ def task_status(task_id,context=None):
 
 
 def start_rebuild(context=None):
+    from .package_layout import semantic_runtime_available
+    if not semantic_runtime_available():
+        return _extension_required()
     context=context or active_workspace()
     key=_active_key(context)
     root_str=_context_root(context)
@@ -215,9 +238,14 @@ def start_rebuild(context=None):
 
 
 def table(context=None):
-    import lancedb
     context=context or active_workspace();name=_descriptor(context).get('table')
     if not name:return None
+    from .package_layout import semantic_runtime_available
+    if not semantic_runtime_available():return None
+    try:
+        import lancedb
+    except ImportError:
+        return None
     try:return lancedb.connect(_root(context)/'lancedb').open_table(name)
     except ValueError as exc:
         if 'was not found' in str(exc):return None

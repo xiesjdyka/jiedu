@@ -358,7 +358,9 @@ def search_memory(query:str,limit:int=10,include_context:bool=True,approval_toke
     result=_knowledge_search_impl(query,limit,False,approval_token,'formal','hybrid',None,None,None,80,6000,'search_memory')
     if include_context and isinstance(result.get("results"),list):
         for item in result["results"]:
-            if item.get("message_id"):item["neighbor_context"]=redact_search_result(message_context(item["message_id"],1,1)["messages"])
+            if item.get("message_id"):
+                try:item["neighbor_context"]=redact_search_result(message_context(item["message_id"],1,1)["messages"])
+                except ValueError:pass
     return result
 @server.tool()
 def get_raw_message(message_id:str,session_id:str|None=None,approval_token:str|None=None):

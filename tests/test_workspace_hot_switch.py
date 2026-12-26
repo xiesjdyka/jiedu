@@ -2761,6 +2761,266 @@ class ControlReferenceMigrationTests(unittest.TestCase):
                 self.assertEqual(0, desktop_launcher.main())
             open_mock.assert_called_once_with("http://127.0.0.1:8776/")
 
+    def test_wo132c1_optional_component_dynamic_semantic_mount_and_pending_remove(self):
+        import importlib.util
+        from knowledge_bridge import core, package_layout
+
+        saved_sys_path = list(sys.path)
+        saved_mounted_paths = {k: set(v) for k, v in package_layout._MOUNTED_SEMANTIC_PATHS.items()}
+        saved_mounted_by_prog = {k: set(v) for k, v in package_layout._MOUNTED_SEMANTIC_BY_PROGRAM.items()}
+        try:
+            with tempfile.TemporaryDirectory(prefix="jiedu-wo132c1-layout-") as tmp:
+                base = Path(tmp)
+                pkg = base / "app" / ".jiedu"
+                program = pkg / "program"
+                program.mkdir(parents=True)
+                # Minimal package.json omitting optional keys (models, ocr, semantic, cache).
+                (pkg / "package.json").write_text(
+                    json.dumps({
+                        "format_version": 1,
+                        "layout": "jiedu-application-v1",
+                        "program": "program",
+                        "control": "control",
+                        "evil": "../outside",
+                        "drive_rel": "C:foo",
+                        "root_rel": "\\foo",
+                        "linked_dir": "linked_comp",
+                    }),
+                    encoding="utf-8",
+                )
+
+                # 1. optional_component never raises KeyError on missing optional keys & blocks escape/drive/root/links.
+                self.assertEqual((pkg / "models").resolve(), package_layout.optional_component("models", program, "models"))
+                self.assertEqual((pkg / "runtime" / "ocr").resolve(), package_layout.optional_component("ocr", program, "runtime/ocr"))
+                self.assertEqual((pkg / "runtime" / "semantic").resolve(), package_layout.optional_component("semantic", program, "runtime/semantic"))
+                self.assertIsNone(package_layout.optional_component("missing_no_default", program))
+                self.assertIsNone(package_layout.optional_component("evil", program))
+                self.assertIsNone(package_layout.optional_component("drive_rel", program))
+                self.assertIsNone(package_layout.optional_component("root_rel", program))
+
+                # Symlink / junction guard on optional_component & configure_environment (never bypasses via or (control / ...)).
+                link_target = base / "outside_link_target"
+                link_target.mkdir()
+                linked_comp = pkg / "linked_comp"
+                created_junction = False
+                if os.name == "nt":
+                    mk = subprocess.run(
+                        ["cmd", "/c", "mklink", "/J", str(linked_comp), str(link_target)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    created_junction = mk.returncode == 0 and linked_comp.exists()
+                if created_junction:
+                    try:
+                        self.assertIsNone(package_layout.optional_component("linked_dir", program))
+                    finally:
+                        if linked_comp.exists():
+                            os.rmdir(linked_comp)
+                else:
+                    orig_is_link = package_layout._is_link_or_junction
+                    with patch.object(
+                        package_layout,
+                        "_is_link_or_junction",
+                        side_effect=lambda p: True if p.name == "linked_comp" else orig_is_link(p),
+                    ):
+                        self.assertIsNone(package_layout.optional_component("linked_dir", program))
+
+                pkg_bad_env = base / "app_bad_env" / ".jiedu"
+                prog_bad_env = pkg_bad_env / "program"
+                prog_bad_env.mkdir(parents=True)
+                (pkg_bad_env / "package.json").write_text(
+                    json.dumps({
+                        "format_version": 1,
+                        "layout": "jiedu-application-v1",
+                        "program": "program",
+                        "control": "control",
+                        "cache": "../outside_cache",
+                        "models": "C:outside_models",
+                    }),
+                    encoding="utf-8",
+                )
+                with patch.object(package_layout, "package_root", return_value=pkg_bad_env), \
+                     patch.dict(os.environ, {}, clear=False) as env_copy:
+                    for key in ("HF_HOME", "TORCH_HOME", "TORCHINDUCTOR_CACHE_DIR", "XDG_CACHE_HOME", "TEMP", "TMP"):
+                        env_copy.pop(key, None)
+                    package_layout.configure_environment()
+                    self.assertFalse((pkg_bad_env / "cache").exists())
+                    for key in ("HF_HOME", "TORCH_HOME", "TORCHINDUCTOR_CACHE_DIR", "XDG_CACHE_HOME", "TEMP", "TMP"):
+                        self.assertNotIn(key, env_copy)
+
+                # 2. mount_semantic_runtime mounts site-packages (and .pth extra dir); missing mount for another
+                #    program_root (including None) NEVER evicts existing mounts; .pending-remove unmounts & disables!
+                sem_root = pkg / "runtime" / "semantic"
+                site_dir = sem_root / "site-packages"
+                extra_dir = site_dir / "extra_vendor"
+                extra_dir.mkdir(parents=True)
+                (site_dir / "wo132c1_probe_mod.py").write_text("VALUE = 42\n", encoding="utf-8")
+                (extra_dir / "wo132c1_pth_mod.py").write_text("PTH_VAL = 99\n", encoding="utf-8")
+                (site_dir / "extra.pth").write_text("extra_vendor\n", encoding="utf-8")
+
+                mounted = package_layout.mount_semantic_runtime(program)
+                self.assertEqual(site_dir.resolve(), mounted)
+                self.assertIsNotNone(importlib.util.find_spec("wo132c1_probe_mod"))
+                self.assertIsNotNone(importlib.util.find_spec("wo132c1_pth_mod"))
+
+                # Calling mount_semantic_runtime(None) or another empty program_root must preserve `program`'s mount.
+                self.assertIsNone(package_layout.mount_semantic_runtime(None))
+                self.assertIsNone(package_layout.mount_semantic_runtime(prog_bad_env))
+                self.assertIsNotNone(importlib.util.find_spec("wo132c1_probe_mod"))
+                self.assertIsNotNone(importlib.util.find_spec("wo132c1_pth_mod"))
+
+                # Writing .pending-remove makes semantic_runtime_root / site_packages / available all False & unmounts sys.path.
+                marker = sem_root / ".pending-remove"
+                marker.write_text("pending\n", encoding="utf-8")
+                self.assertIsNone(package_layout.semantic_runtime_root(program))
+                self.assertIsNone(package_layout.semantic_runtime_site_packages(program))
+                self.assertFalse(package_layout.semantic_runtime_available(program))
+                self.assertIsNone(importlib.util.find_spec("wo132c1_probe_mod"))
+                self.assertIsNone(importlib.util.find_spec("wo132c1_pth_mod"))
+
+                # Removing .pending-remove restores mount; explicit unmount removes cleanly.
+                marker.unlink()
+                self.assertEqual(site_dir.resolve(), package_layout.mount_semantic_runtime(program))
+                self.assertIsNotNone(importlib.util.find_spec("wo132c1_probe_mod"))
+                self.assertTrue(package_layout.unmount_semantic_runtime(program))
+                self.assertIsNone(importlib.util.find_spec("wo132c1_probe_mod"))
+
+                # 3. core.bundled_model_path resolves .jiedu/models/bge-m3 (safetensors/bin) and skips .pending-remove.
+                model_dir = pkg / "models" / "bge-m3"
+                model_dir.mkdir(parents=True)
+                (model_dir / "config.json").write_text("{}", encoding="utf-8")
+                (model_dir / "modules.json").write_text("[]", encoding="utf-8")
+                (model_dir / "model.safetensors").write_bytes(b"safetensors")
+                with patch.object(core, "ROOT", program), patch.dict(core.CFG, {"model_name": "BAAI/bge-m3"}):
+                    self.assertEqual(model_dir.resolve(), core.bundled_model_path())
+                    (model_dir / ".pending-remove").write_text("remove\n", encoding="utf-8")
+                    self.assertIsNone(core.bundled_model_path())
+
+                # 4. Runtime hot-install: directly calling context_retrieval.context_status() triggers lazy mount
+                #    with real semantic package names; .pending-remove never imports numpy DLL!
+                hot_script = f"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+repo = Path({str(web.ROOT.resolve())!r}).resolve()
+sys.path = [
+    p for p in sys.path
+    if not (p and (Path(p) / "knowledge_bridge" / "__init__.py").is_file() and Path(p).resolve() != repo)
+]
+sys.path.insert(0, str(repo))
+
+base = Path({str(base.resolve())!r})
+hot_pkg = base / "hot_app" / ".jiedu"
+hot_prog = hot_pkg / "program"
+hot_prog.mkdir(parents=True)
+(hot_pkg / "package.json").write_text(json.dumps({{
+    "format_version": 1,
+    "layout": "jiedu-application-v1",
+    "program": "program",
+    "control": "control",
+}}), encoding="utf-8")
+sem_root = hot_pkg / "runtime" / "semantic"
+sem_site = sem_root / "site-packages"
+SEM_PKGS = {{"numpy", "lancedb", "torch", "sentence_transformers"}}
+
+class IsolateSemanticFinder:
+    def find_spec(self, fullname, path=None, target=None):
+        top = fullname.split(".", 1)[0]
+        if top not in SEM_PKGS:
+            return None
+        allowed = []
+        for entry in sys.path:
+            if not entry:
+                continue
+            try:
+                if Path(entry).resolve().is_relative_to(sem_root.resolve()):
+                    allowed.append(entry)
+            except OSError:
+                pass
+        if allowed:
+            spec = importlib.machinery.PathFinder.find_spec(fullname, allowed)
+            if spec is not None:
+                return spec
+        raise ModuleNotFoundError(fullname)
+
+sys.meta_path.insert(0, IsolateSemanticFinder())
+
+from knowledge_bridge import context_retrieval, package_layout, workspace
+
+ws = workspace.initialize_workspace(base / "hot_ws")
+ev = ws.index_root("evidence")
+ev.mkdir(parents=True, exist_ok=True)
+(ev / "context-windows.json").write_text(json.dumps([{{"window_id": "ctx:1"}}]), encoding="utf-8")
+(ev / "context-windows.npy").write_bytes(b"fake-npy")
+
+orig_pkg_root = package_layout.package_root
+with workspace.runtime_workspace_override(ws), \\
+     patch.object(package_layout, "package_root", side_effect=lambda pr=None: hot_pkg if pr is None else orig_pkg_root(pr)):
+    # Before hot-install: context_status returns extension_required=True.
+    st_before = context_retrieval.context_status()
+    assert st_before["ready"] is False, st_before
+    assert st_before["extension_required"] is True, st_before
+    assert "numpy" not in sys.modules
+
+    # Hot-install semantic packages into runtime/semantic/site-packages WITHOUT manually calling mount_semantic_runtime().
+    sem_site.mkdir(parents=True)
+    for mod in SEM_PKGS:
+        (sem_site / f"{{mod}}.py").write_text("HOT_INSTALLED = True\\n", encoding="utf-8")
+
+    # Confirm numpy is still NOT discoverable before context_status() triggers lazy mount.
+    try:
+        spec_before_mount = importlib.util.find_spec("numpy")
+    except ModuleNotFoundError:
+        spec_before_mount = None
+    assert spec_before_mount is None
+
+    # Directly calling context_status() triggers lazy mount and sees ready=True without importing numpy!
+    st_after = context_retrieval.context_status()
+    assert st_after["ready"] is True, st_after
+    assert "extension_required" not in st_after, st_after
+    assert any(Path(p).resolve() == sem_site.resolve() for p in sys.path if p), sys.path
+    assert "numpy" not in sys.modules
+
+    # Dropping .pending-remove unmounts & blocks build_context_index/context_search BEFORE _numpy_or_none()!
+    (sem_root / ".pending-remove").write_text("pending\\n", encoding="utf-8")
+    with patch.object(context_retrieval, "_numpy_or_none", side_effect=AssertionError("must not import numpy under .pending-remove")):
+        st_pending = context_retrieval.context_status()
+        assert st_pending["ready"] is False, st_pending
+        assert st_pending["extension_required"] is True, st_pending
+        assert context_retrieval.build_context_index()["status"] == "extension_required"
+        assert context_retrieval.context_search([1.0, 0.0]) == []
+    assert not any(Path(p).resolve() == sem_site.resolve() for p in sys.path if p), sys.path
+    assert "numpy" not in sys.modules
+print("HOT_LAZY_MOUNT_OK")
+"""
+                hot_env = {
+                    **os.environ,
+                    "KNOWLEDGE_BRIDGE_LOCAL_DATA": str(base / "hot_local_data"),
+                    "KNOWLEDGE_BRIDGE_OFFLINE": "1",
+                    "HF_HUB_OFFLINE": "1",
+                    "TRANSFORMERS_OFFLINE": "1",
+                    "PYTHONNOUSERSITE": "1",
+                    "PYTHONUTF8": "1",
+                }
+                hot_res = subprocess.run(
+                    [sys.executable, "-B", "-c", hot_script],
+                    capture_output=True, text=True, timeout=60, env=hot_env,
+                )
+                self.assertEqual(0, hot_res.returncode, f"stdout:\n{hot_res.stdout}\nstderr:\n{hot_res.stderr}")
+                self.assertIn("HOT_LAZY_MOUNT_OK", hot_res.stdout)
+        finally:
+            sys.path[:] = saved_sys_path
+            package_layout._MOUNTED_SEMANTIC_PATHS.clear()
+            package_layout._MOUNTED_SEMANTIC_PATHS.update(saved_mounted_paths)
+            package_layout._MOUNTED_SEMANTIC_BY_PROGRAM.clear()
+            package_layout._MOUNTED_SEMANTIC_BY_PROGRAM.update(saved_mounted_by_prog)
+            import importlib
+            importlib.invalidate_caches()
+
 
 if __name__ == "__main__":
     unittest.main()

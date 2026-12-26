@@ -53,6 +53,8 @@ def main():
         service.add_argument("--embedding-duty-cycle", type=float)
     a=p.parse_args()
     os.environ["KNOWLEDGE_BRIDGE_PROCESS_ROLE"] = a.cmd
+    from .package_layout import mount_semantic_runtime
+    mount_semantic_runtime()
     if a.cmd == "console" and getattr(a, "port", None) is not None:
         if type(a.port) is not int or not 1024 <= a.port <= 65535:
             raise ValueError("控制台端口必须在1024到65535之间")

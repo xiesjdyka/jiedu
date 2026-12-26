@@ -28,7 +28,13 @@ def migrate_legacy(context, descriptor):
     """One copy on upgrade, even when no source has changed yet."""
     if descriptor.get('version') != 1 or not descriptor.get('table'):
         return False
-    import lancedb
+    from .package_layout import semantic_runtime_available
+    if not semantic_runtime_available():
+        return False
+    try:
+        import lancedb
+    except ImportError:
+        return False
     from .evidence_index import _atomic
     root=context.index_root('evidence');db=lancedb.connect(root/'lancedb')
     old=db.open_table(descriptor['table']);generation=uuid.uuid4().hex
@@ -89,7 +95,6 @@ def maintain(context, descriptor, *, force=False, interval=1800, safety_margin=6
     Current/previous published versions are tagged before any vacuum. Other tags
     (including user pins) remain untouched. One small receipt is overwritten.
     """
-    import lancedb
     root = context.index_root('evidence')
     receipt = root / 'storage-maintenance.json'
     try:
@@ -100,6 +105,13 @@ def maintain(context, descriptor, *, force=False, interval=1800, safety_margin=6
     if not force and now - previous.get('at', 0) < interval:
         return None
     if descriptor.get('version') != 2 or not descriptor.get('table'):
+        return None
+    from .package_layout import semantic_runtime_available
+    if not semantic_runtime_available():
+        return None
+    try:
+        import lancedb
+    except ImportError:
         return None
     with reader_guard(root):
         table = lancedb.connect(root/'lancedb').open_table(descriptor['table'])
