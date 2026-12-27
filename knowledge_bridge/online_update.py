@@ -39,6 +39,52 @@ def public_url(url, *, test_only=False):
     return url
 
 
+def _reject_json_constant(token):
+    raise ValueError(f'不允许的 JSON 常量: {token}')
+
+
+def verify_signed_envelope(program, raw, *, expected_format, max_bytes=128 * 1024):
+    """Verify an Ed25519 signed base64 JSON envelope against update-public-key.txt."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    if isinstance(raw, str):
+        raw_bytes = raw.encode('utf-8')
+    elif isinstance(raw, (bytes, bytearray, memoryview)):
+        raw_bytes = bytes(raw)
+    else:
+        raise ValueError('签名信封数据类型无效')
+    if len(raw_bytes) > max_bytes:
+        raise ValueError('签名信封超出大小限制')
+    try:
+        envelope = json.loads(raw_bytes.decode('utf-8'), parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError('签名信封 JSON 解析失败') from exc
+    if not isinstance(envelope, dict):
+        raise ValueError('签名信封格式无效')
+    payload_b64 = envelope.get('payload')
+    signature_b64 = envelope.get('signature')
+    if not isinstance(payload_b64, str) or not isinstance(signature_b64, str):
+        raise ValueError('签名信封缺少 payload 或 signature')
+    try:
+        payload = base64.b64decode(payload_b64, validate=True)
+        signature = base64.b64decode(signature_b64, validate=True)
+        key_path = Path(program) / 'knowledge_bridge/update-public-key.txt'
+        key = base64.b64decode(key_path.read_text('ascii').strip(), validate=True)
+        Ed25519PublicKey.from_public_bytes(key).verify(signature, payload)
+        record = json.loads(payload.decode('utf-8'), parse_constant=_reject_json_constant)
+    except (InvalidSignature, OSError, UnicodeDecodeError, ValueError) as exc:
+        raise ValueError('签名信封校验失败') from exc
+    if not isinstance(record, dict) or record.get('format') != expected_format:
+        raise ValueError('签名清单格式不匹配')
+    expires_raw = record.get('expires_at')
+    if not isinstance(expires_raw, str) or not expires_raw.strip():
+        raise ValueError('签名清单缺少过期时间')
+    expiry = datetime.fromisoformat(expires_raw.replace('Z', '+00:00'))
+    if expiry.tzinfo is None or expiry <= datetime.now(timezone.utc):
+        raise ValueError('签名清单已过期')
+    return record
+
+
 class OnlineUpdate:
     def __init__(self, program, state, *, client=None, busy=None, quiesce=None,
                  resume=None, handoff=None, idle_interval=1.0, check_interval=43200,
@@ -295,21 +341,13 @@ class OnlineUpdate:
         return bytes(body)
 
     def verify(self, raw):
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
         try:
-            if len(raw) > 128 * 1024:
-                raise ValueError()
-            envelope = json.loads(raw)
-            payload = base64.b64decode(envelope['payload'], validate=True)
-            signature = base64.b64decode(envelope['signature'], validate=True)
-            key = base64.b64decode((self.program / 'knowledge_bridge/update-public-key.txt').read_text('ascii').strip(), validate=True)
-            Ed25519PublicKey.from_public_bytes(key).verify(signature, payload)
-            record = json.loads(payload)
-            if record['format'] != 'jiedu-update-channel-v1':
-                raise ValueError()
-            expiry = datetime.fromisoformat(record['expires_at'].replace('Z', '+00:00'))
-            if expiry.tzinfo is None or expiry <= datetime.now(timezone.utc):
-                raise ValueError()
+            record = verify_signed_envelope(
+                self.program,
+                raw,
+                expected_format='jiedu-update-channel-v1',
+                max_bytes=128 * 1024,
+            )
             Version(record['version'])
             kind = record.get('kind', 'program-only')
             if kind not in {'program-only', 'complete-installer'}:

@@ -355,6 +355,21 @@ class Launcher:
             if current.get("console_alive") and not current.get("health_owned"):
                 raise RuntimeError("已有界渡控制台进程运行中但端口暂未就绪；拒绝接管或停止，请稍后重试")
             self._stop_owned(state)
+            try:
+                from .extension_manager import cleanup_pending_removals, has_pending_semantic_removal
+                if has_pending_semantic_removal(self.bridge_dir):
+                    try:
+                        from .encoder_service import stop as stop_encoder
+                        stop_encoder(self.vault / ".jiedu/state/encoder", wait_timeout=10.0)
+                    except Exception as enc_exc:
+                        self.log(f"Stopping residual encoder before pending cleanup failed: {enc_exc}")
+                cleaned = cleanup_pending_removals(self.bridge_dir)
+                if cleaned.get("cleaned"):
+                    self.log("Cleaned pending removed extensions: " + ", ".join(cleaned["cleaned"]))
+                if cleaned.get("pending"):
+                    self.log("Deferred pending removed extensions still locked: " + ", ".join(cleaned["pending"]))
+            except Exception as exc:
+                self.log(f"Pending extension cleanup skipped: {exc}")
             settings = self.settings()
             configured_port = settings["console"]["port"]
             tried_ports: set[int] = set()

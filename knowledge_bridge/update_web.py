@@ -52,6 +52,13 @@ class WebUpdateCoordinator:
             reason = '模型下载或验证尚未完成'
             reasons.append(reason)
             blocking.append({'kind': 'butler_models', 'reason': reason})
+        extensions = getattr(self.app.state, 'extension_manager', None)
+        if extensions is not None:
+            ext_busy, ext_reason = extensions.is_busy()
+            if ext_busy:
+                reason = ext_reason or '可选扩展包正在安装或卸载'
+                reasons.append(reason)
+                blocking.append({'kind': 'extension_manager', 'reason': reason})
         index = sys.modules.get('knowledge_bridge.evidence_index')
         if index:
             with index._TASK_LOCK:

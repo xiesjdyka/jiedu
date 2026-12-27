@@ -661,9 +661,13 @@ async def lifespan(app):
     app.state.update_test_mode=os.environ.get('KNOWLEDGE_BRIDGE_PROTECTION_TEST_MODE')=='1'
     from .update_web import WebUpdateCoordinator
     from .workspace_switch import WorkspaceSwitchCoordinator
+    from .extension_manager import ExtensionManager
+    from .workspace import PROGRAM_ROOT as _EXT_PROGRAM_ROOT
     app.state.update_coordinator=WebUpdateCoordinator(app,active_workspace(),
         lambda:_stop_workspace_workers(app),lambda:_start_workspace_workers(app))
     app.state.workspace_switch=WorkspaceSwitchCoordinator(app)
+    app.state.extension_manager=ExtensionManager(_EXT_PROGRAM_ROOT,
+        mutation_token=getattr(app.state.update_coordinator,'mutation_token',None))
     if active_workspace().initialized:
         ws = active_workspace()
         bundle = _build_workspace_state(ws, test_mode=app.state.update_test_mode, start_workers=False)
@@ -688,10 +692,14 @@ async def lifespan(app):
                 (ws_key_snap, 'client_access_status', lambda: _build_client_access_status_snapshot(reg_snap, perm_snap, mgr_snap, pair_snap, ws_key_snap)),
             ], workers=workers, thread_name="swr-warmup-sources")
     # Isolated protection fixtures never contact the real release channel.
-    if not app.state.update_test_mode:_update_service().startup_check()
+    if not app.state.update_test_mode:
+        _update_service().startup_check()
+        app.state.extension_manager.start_background_adoption()
     yield
     switch_coord=getattr(app.state,'workspace_switch',None)
     if switch_coord is not None:switch_coord.close(timeout=5.0)
+    ext_mgr=getattr(app.state,'extension_manager',None)
+    if ext_mgr is not None:ext_mgr.close(timeout=3.0)
     _STATUS_CACHE.close()
     _WIKI_SNAPSHOT.close()
     if _online_updater:_online_updater.close()
@@ -714,7 +722,7 @@ _WORKSPACE_FREE_API_PATHS={
 }
 
 _LOCAL_ADMIN_MUTATIONS=(
-    '/api/butler', '/api/software-update',
+    '/api/butler', '/api/software-update', '/api/extensions',
     '/api/lifecycle/', '/api/bridge/settings', '/api/local-ai/',
     '/api/memory/interfaces/', '/api/memory/governance',
     '/api/codex-archive/', '/api/hermes-archive/',
@@ -743,6 +751,7 @@ def _switch_coordinator(target_app=None):
 async def workspace_boundary(request:Request,call_next):
     path=request.url.path.rstrip("/") or "/"
     update_path=path=='/api/software-update' or path.startswith('/api/software-update/')
+    ext_path=path=='/api/extensions' or path.startswith('/api/extensions/')
     switch_status_path=_is_workspace_switch_status(path,request.method)
     switch_path=_is_workspace_switch_post(path,request.method) or switch_status_path
     image_upload=(request.method=='POST' and bool(re.fullmatch(r'/api/butler/sessions/[a-f0-9]{32}/attachments',path)))
@@ -757,12 +766,12 @@ async def workspace_boundary(request:Request,call_next):
             body.extend(chunk)
         request._body=bytes(body)
 
-    if path.startswith("/api") and not update_path and not switch_status_path and path not in _WORKSPACE_FREE_API_PATHS and not active_workspace().initialized:
+    if path.startswith("/api") and not update_path and not ext_path and not switch_status_path and path not in _WORKSPACE_FREE_API_PATHS and not active_workspace().initialized:
         return JSONResponse(status_code=409,content={
             "status":"workspace_required", "error":"workspace_not_initialized",
             **workspace_runtime_status(),
         })
-    if path.startswith("/api") and not update_path and not switch_status_path and path not in _WORKSPACE_FREE_API_PATHS and not getattr(app.state,"knowledge_objects",None):
+    if path.startswith("/api") and not update_path and not ext_path and not switch_status_path and path not in _WORKSPACE_FREE_API_PATHS and not getattr(app.state,"knowledge_objects",None):
         return JSONResponse(status_code=409,content={"error":"workspace_restart_required","message":"工作区已初始化，请重启并加载后继续"})
     if request.method=='POST' and (path.startswith('/api/memory/candidates') or path.startswith('/api/memory/writer')):
         try:_same_origin(request);_owner(request,refresh=True)
@@ -771,6 +780,7 @@ async def workspace_boundary(request:Request,call_next):
         try:_same_origin(request);_owner(request,refresh=True)
         except HTTPException as exc:return JSONResponse(status_code=exc.status_code,content={'detail':exc.detail})
     if request.method=='POST' and path.startswith(_LOCAL_ADMIN_MUTATIONS):
+        no_store_headers={"Cache-Control":"no-store, max-age=0","Pragma":"no-cache","X-Content-Type-Options":"nosniff"} if ext_path else None
         try:
             _same_origin(request,allow_image_upload=image_upload)
             if getattr(app.state,'protection_control',None):
@@ -782,11 +792,11 @@ async def workspace_boundary(request:Request,call_next):
                 if request.headers.get('x-jiedu-local-action')!='1' or request.headers.get('forwarded') or request.headers.get('x-forwarded-for'):
                     raise HTTPException(403,'需要本机界面操作')
                 verify_current_user_peer(request.scope.get('client'),request.scope.get('server'))
-        except HTTPException as exc:return JSONResponse(status_code=exc.status_code,content={'detail':exc.detail})
-        except OSError:return JSONResponse(status_code=403,content={'detail':'本机 Windows 身份未通过核验'})
+        except HTTPException as exc:return JSONResponse(status_code=exc.status_code,content={'detail':exc.detail},headers=no_store_headers)
+        except OSError:return JSONResponse(status_code=403,content={'detail':'本机 Windows 身份未通过核验'},headers=no_store_headers)
     response=await call_next(request)
     if request.method in {'POST','PUT','PATCH','DELETE'} and response.status_code<400:
-        if path.startswith(('/api/protection','/api/client-access','/api/local-ai','/api/local-sources','/api/local-chat-collectors','/api/codex-archive','/api/hermes-archive','/api/knowledge-base','/api/memory/projects','/api/bridge/settings')):
+        if path.startswith(('/api/protection','/api/client-access','/api/local-ai','/api/local-sources','/api/local-chat-collectors','/api/codex-archive','/api/hermes-archive','/api/knowledge-base','/api/memory/projects','/api/bridge/settings','/api/extensions')):
             _invalidate_status_caches()
         elif path.startswith(('/api/sessions','/api/session-archives','/api/original-archives','/api/memory/raw-conversations')):
             _STATUS_CACHE.invalidate(prefix='session_archives')
@@ -801,7 +811,7 @@ async def workspace_boundary(request:Request,call_next):
     if (path.startswith("/api/protection") or path.startswith("/api/client-access") or
         path.startswith("/api/local-ai") or path.startswith("/api/local-sources") or path.startswith("/api/memory") or path.startswith('/api/wiki') or
         path.startswith("/api/session") or path.startswith("/api/original-archives") or path.startswith('/api/codex-archive') or path.startswith('/api/hermes-archive') or
-        path.startswith('/api/butler') or update_path or switch_path or path.startswith("/api/knowledge-objects") or path.startswith('/api/search') or path.startswith('/api/document')):
+        path.startswith('/api/butler') or update_path or ext_path or switch_path or path.startswith("/api/knowledge-objects") or path.startswith('/api/search') or path.startswith('/api/document')):
         response.headers["Cache-Control"]="no-store, max-age=0"
         response.headers["Pragma"]="no-cache"
         response.headers["X-Content-Type-Options"]="nosniff"
@@ -816,26 +826,30 @@ async def update_admission_boundary(request:Request,call_next):
     is_switch_status=_is_workspace_switch_status(path,request.method)
     if path.startswith('/api') and switch_coord is not None and switch_coord.in_commit_window():
         if path!='/api/health' and not is_switch_status:
+            ext_headers={'Pragma':'no-cache','X-Content-Type-Options':'nosniff'} if (path=='/api/extensions' or path.startswith('/api/extensions/')) else {}
             return JSONResponse(
                 status_code=503,
                 content={'error':'workspace_switching','message':'正在切换知识库，请稍后重试'},
-                headers={'Retry-After':'1','Cache-Control':'no-store, max-age=0'},
+                headers={'Retry-After':'1','Cache-Control':'no-store, max-age=0',**ext_headers},
             )
     exempt=(not path.startswith('/api') or path=='/api/health' or
         is_switch_post or is_switch_status or
         path=='/api/software-update' or path.startswith(('/api/software-update/','/api/protection/')) or
+        (request.method in {'GET','HEAD'} and path=='/api/extensions') or
         path.endswith('/cancel') or (request.method in {'GET','HEAD'} and ('/jobs/' in path or '/tasks/' in path)))
     if not coordinator or exempt:return await call_next(request)
     if not coordinator.admission.enter():
         holder=coordinator.mutation_token.holder() if hasattr(coordinator,'mutation_token') else None
+        ext_headers={'Pragma':'no-cache','X-Content-Type-Options':'nosniff'} if (path=='/api/extensions' or path.startswith('/api/extensions/')) else {}
         if holder and holder.get('owner')=='workspace_switch':
             return JSONResponse(
                 status_code=503,
                 content={'error':'workspace_switching','message':'正在切换知识库，请稍后重试'},
-                headers={'Retry-After':'1','Cache-Control':'no-store, max-age=0'},
+                headers={'Retry-After':'1','Cache-Control':'no-store, max-age=0',**ext_headers},
             )
         return JSONResponse(status_code=503,content={'error':'update_preparing',
-            'message':'正在准备更新，当前任务完成后会自动继续。可在更新提示中取消本次更新。'},headers={'Retry-After':'2'})
+            'message':'正在准备更新，当前任务完成后会自动继续。可在更新提示中取消本次更新。'},
+            headers={'Retry-After':'2',**(({'Cache-Control':'no-store, max-age=0',**ext_headers}) if ext_headers else {})})
     try:return await call_next(request)
     finally:coordinator.admission.leave()
 
@@ -892,6 +906,72 @@ def software_update_action(action:str,request:Request):
     if getattr(request.app.state,'protection_control',None):_owner(request,refresh=True)
     if action not in {'check','download','apply','start','remind','cancel','recover'}:raise HTTPException(404,'未知更新操作')
     return _butler_call(lambda:getattr(_updates(request),action)())
+
+class ExtensionRefreshRequest(BaseModel):
+    network_mode:str="system_proxy"
+
+class ExtensionInstallRequest(BaseModel):
+    network_mode:str="system_proxy"
+    restart_failed:bool=False
+
+class ExtensionUninstallRequest(BaseModel):
+    owner_confirmed:object=False
+    keep_weights:bool=False
+
+def _extensions_service(target_app=None):
+    target_app=target_app or app
+    mgr=getattr(target_app.state,'extension_manager',None)
+    if mgr is None:
+        from .extension_manager import ExtensionManager
+        from .workspace import PROGRAM_ROOT
+        coordinator=getattr(target_app.state,'update_coordinator',None)
+        mgr=ExtensionManager(PROGRAM_ROOT,mutation_token=getattr(coordinator,'mutation_token',None))
+        target_app.state.extension_manager=mgr
+    return mgr
+
+def _extensions_read_auth(request:Request):
+    if getattr(request.app.state,'protection_control',None):_owner_read(request)
+    else:
+        from .windows_trust import verify_current_user_peer
+        try:verify_current_user_peer(request.scope.get('client'),request.scope.get('server'))
+        except OSError:raise HTTPException(403,'本机 Windows 身份未通过核验') from None
+
+def _extensions_call(call):
+    from .extension_manager import ExtensionError
+    try:return call()
+    except ExtensionError as exc:raise HTTPException(exc.status_code,str(exc)) from None
+    except PermissionError as exc:raise HTTPException(403,str(exc)) from None
+    except ValueError as exc:raise HTTPException(400,str(exc)) from None
+    except ImportError as exc:raise HTTPException(409,f'当前扩展管理操作缺少可选运行依赖：{exc}') from None
+    except OSError as exc:raise HTTPException(409,f'本地磁盘或文件访问失败：{exc}') from None
+
+@app.get('/api/extensions')
+def extensions_status(request:Request):
+    _extensions_read_auth(request)
+    return _extensions_call(lambda:_extensions_service(request.app).status())
+
+@app.post('/api/extensions/refresh')
+def extensions_refresh(request:Request,payload:ExtensionRefreshRequest|None=Body(default=None)):
+    mode=payload.network_mode if payload is not None else "system_proxy"
+    return _extensions_call(lambda:_extensions_service(request.app).refresh_manifest(network_mode=mode))
+
+@app.post('/api/extensions/{ext_id}/install')
+def extensions_install(ext_id:str,request:Request,payload:ExtensionInstallRequest=Body(default_factory=ExtensionInstallRequest)):
+    return _extensions_call(lambda:_extensions_service(request.app).start_install(
+        ext_id,network_mode=payload.network_mode,restart_failed=bool(payload.restart_failed)))
+
+@app.post('/api/extensions/{ext_id}/pause')
+def extensions_pause(ext_id:str,request:Request):
+    return _extensions_call(lambda:_extensions_service(request.app).pause(ext_id))
+
+@app.post('/api/extensions/{ext_id}/cancel')
+def extensions_cancel(ext_id:str,request:Request):
+    return _extensions_call(lambda:_extensions_service(request.app).cancel(ext_id))
+
+@app.post('/api/extensions/{ext_id}/uninstall')
+def extensions_uninstall(ext_id:str,request:Request,payload:ExtensionUninstallRequest=Body(default_factory=ExtensionUninstallRequest)):
+    return _extensions_call(lambda:_extensions_service(request.app).uninstall(
+        ext_id,owner_confirmed=(payload.owner_confirmed is True),keep_weights=bool(payload.keep_weights)))
 
 @app.get("/")
 def home(): return FileResponse(STATIC/"index.html",headers={"Cache-Control":"no-store"})

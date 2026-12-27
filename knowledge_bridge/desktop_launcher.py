@@ -33,6 +33,12 @@ def main():
     try:
         if args.command in {"start", "restart"} and not os.environ.get("KNOWLEDGE_BRIDGE_LOCAL_DATA"):
             migrate_legacy_control_reference(PROGRAM_ROOT)
+        if args.command in {"start", "restart"}:
+            try:
+                from .extension_manager import cleanup_pending_removals
+                cleanup_pending_removals(PROGRAM_ROOT)
+            except Exception:
+                pass
         launcher=Launcher(PROGRAM_ROOT)
         result=getattr(launcher,args.command)()
         if args.command!='stop' and not args.no_open:

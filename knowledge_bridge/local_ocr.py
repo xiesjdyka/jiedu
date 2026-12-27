@@ -118,10 +118,6 @@ def recognize_document(data, suffix, *, progress=None, cancel=None, preview_page
         return result('ocr_unavailable',status['reason'])
     if not status['ready'] and not ((suffix=='.pdf' or preview_page is not None) and runtime_python(root).is_file()):
         return result('ocr_unavailable',status['reason'])
-    for name,digest in MODEL_HASHES.items():
-        if preview_page is not None or (suffix=='.pdf' and not (root/'models'/name).is_file()):continue
-        if hashlib.sha256((root/'models'/name).read_bytes()).hexdigest()!=digest:
-            return result('ocr_unavailable','OCR 模型校验不通过；未执行识别')
     def check():
         if cancel and cancel():raise StorageCancelledError('OCR 已取消或保护会话失效')
     lock_root=optional_component('cache',default_rel='cache') or root
@@ -135,7 +131,19 @@ def recognize_document(data, suffix, *, progress=None, cancel=None, preview_page
             except Timeout:
                 if progress:progress({'stage':'ocr_queued','message':'等待本机 OCR，当前串行处理'})
                 time.sleep(.1)
-        check();start=time.monotonic()
+        check()
+        post_status=runtime_status()
+        if (not root.is_dir() or _has_pending_remove(root) or _is_link_or_junction(root) or
+            (not post_status['ready'] and not ((suffix=='.pdf' or preview_page is not None) and runtime_python(root).is_file()))):
+            return result('ocr_unavailable',post_status['reason'])
+        for name,digest in MODEL_HASHES.items():
+            if preview_page is not None or (suffix=='.pdf' and not (root/'models'/name).is_file()):continue
+            try:
+                if hashlib.sha256((root/'models'/name).read_bytes()).hexdigest()!=digest:
+                    return result('ocr_unavailable','OCR 模型校验不通过；未执行识别')
+            except OSError:
+                return result('ocr_unavailable',runtime_status()['reason'])
+        start=time.monotonic()
         env={k:v for k,v in os.environ.items() if k.upper() in {'SYSTEMROOT','WINDIR','PATH','TEMP','TMP','COMSPEC'}}
         env.update({'PYTHONDONTWRITEBYTECODE':'1','PYTHONUTF8':'1','OMP_NUM_THREADS':'2','OPENBLAS_NUM_THREADS':'2'})
         proc=subprocess.Popen([str(runtime_python(root)),'-I','-B',str(Path(__file__).with_name('ocr_worker.py'))],

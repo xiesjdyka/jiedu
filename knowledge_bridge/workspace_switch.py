@@ -587,11 +587,12 @@ class WorkspaceSwitchCoordinator:
         if lease is None:
             holder = update_coord.mutation_token.holder()
             owner = (holder or {}).get("owner")
-            msg = (
-                "已有知识库热切换正在进行，请等待完成后重试"
-                if owner == "workspace_switch"
-                else "当前正在执行软件更新，暂不可切换知识库"
-            )
+            if owner == "workspace_switch":
+                msg = "已有知识库热切换正在进行，请等待完成后重试"
+            elif owner == "extension_manager":
+                msg = "当前正在安装或卸载扩展包，暂不可切换知识库"
+            else:
+                msg = "当前正在执行软件更新，暂不可切换知识库"
             raise WorkspaceSwitchConflict(msg, error_code="workspace_switch_conflict", holder=holder)
 
         worker: threading.Thread | None = None
