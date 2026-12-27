@@ -1,4 +1,5 @@
-"""Verify exact installed versions and Git revisions after installing the complete lock."""
+"""Verify exact installed versions and Git revisions after installing a release lock."""
+import argparse
 import importlib.metadata
 import json
 from pathlib import Path
@@ -6,9 +7,12 @@ import re
 import sys
 
 
-def check(root):
+def check(root, lock_file='requirements.lock.txt'):
     errors=[]; checked=0
-    for line in (Path(root)/'requirements.lock.txt').read_text('utf-8').splitlines():
+    lock_path=Path(lock_file)
+    if not lock_path.is_absolute():
+        lock_path=Path(root)/lock_path
+    for line in lock_path.read_text('utf-8').splitlines():
         line=line.strip()
         if not line or line.startswith('#'):continue
         pin=re.fullmatch(r'([\w.-]+)==([^ ;]+)',line)
@@ -29,6 +33,9 @@ def check(root):
 
 
 if __name__=='__main__':
-    result=check(Path(__file__).resolve().parents[1])
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--lock',default='requirements.lock.txt')
+    args=parser.parse_args()
+    result=check(Path(__file__).resolve().parents[1],args.lock)
     print(json.dumps(result,indent=2))
     sys.exit(bool(result['errors']))

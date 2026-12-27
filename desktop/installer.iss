@@ -20,27 +20,7 @@
 #ifndef RuntimeInstallBytes
   #error RuntimeInstallBytes must be explicitly supplied
 #endif
-#define RuntimeAsset "jiedu-python-3.13.16.zip"
-#ifndef VectorSHA256
-  #error VectorSHA256 must be explicitly supplied
-#endif
-#ifndef OCRSHA256
-  #error OCRSHA256 must be explicitly supplied
-#endif
-#ifndef VectorArchiveBytes
-  #error VectorArchiveBytes must be explicitly supplied
-#endif
-#ifndef OCRArchiveBytes
-  #error OCRArchiveBytes must be explicitly supplied
-#endif
-#ifndef VectorInstallBytes
-  #error VectorInstallBytes must be explicitly supplied
-#endif
-#ifndef OCRInstallBytes
-  #error OCRInstallBytes must be explicitly supplied
-#endif
-#define VectorAsset "jiedu-bge-m3-5617a9f61b02.zip"
-#define OCRAsset "jiedu-ocr-rapidocr-3.9.2.zip"
+#define RuntimeAsset "jiedu-python-core-3.13.16.zip"
 #define VersionHandle FileOpen(Payload + "\.jiedu\program\VERSION")
 #define ReleaseVersion Trim(FileRead(VersionHandle))
 #expr FileClose(VersionHandle)
@@ -87,15 +67,13 @@ Name: chinesesimp; MessagesFile: compiler:Languages\ChineseSimplified.isl
 Name: english; MessagesFile: compiler:Default.isl
 
 [Files]
-; All large assets use the selected installation drive as temporary cache.
+; Download the slim core Python runtime to the selected installation drive, verify
+; its pinned SHA256, then extract it. deleteafterinstall removes the temporary ZIP.
+; NEVER pre-create .jiedu\models, .jiedu\runtime\semantic, .jiedu\runtime\ocr, or
+; .jiedu\cache here: full-update HELPER_SCRIPT Preserve moves existing optional
+; directories from the previous installation and rolls back if destinations exist.
 Source: "{#ResourceBaseURL}/{#RuntimeAsset}"; DestDir: "{app}\.jiedu\installer-cache"; DestName: "{#RuntimeAsset}"; ExternalSize: {#RuntimeArchiveBytes}; Hash: "{#RuntimeSHA256}"; Flags: external download ignoreversion deleteafterinstall
 Source: "{app}\.jiedu\installer-cache\{#RuntimeAsset}"; DestDir: "{app}\.jiedu\runtime\python"; ExternalSize: {#RuntimeInstallBytes}; Hash: "{#RuntimeSHA256}"; Flags: external extractarchive recursesubdirs ignoreversion
-; Download to the selected installation drive, verify the pinned archive, then
-; extract it. deleteafterinstall removes both ZIPs and empty cache directories.
-Source: "{#ResourceBaseURL}/{#VectorAsset}"; DestDir: "{app}\.jiedu\installer-cache"; DestName: "{#VectorAsset}"; ExternalSize: {#VectorArchiveBytes}; Hash: "{#VectorSHA256}"; Flags: external download ignoreversion deleteafterinstall
-Source: "{app}\.jiedu\installer-cache\{#VectorAsset}"; DestDir: "{app}\.jiedu\program\resources\models\bge-m3"; ExternalSize: {#VectorInstallBytes}; Hash: "{#VectorSHA256}"; Flags: external extractarchive recursesubdirs ignoreversion
-Source: "{#ResourceBaseURL}/{#OCRAsset}"; DestDir: "{app}\.jiedu\installer-cache"; DestName: "{#OCRAsset}"; ExternalSize: {#OCRArchiveBytes}; Hash: "{#OCRSHA256}"; Flags: external download ignoreversion deleteafterinstall
-Source: "{app}\.jiedu\installer-cache\{#OCRAsset}"; DestDir: "{app}\.jiedu\program\resources\ocr"; ExternalSize: {#OCRInstallBytes}; Hash: "{#OCRSHA256}"; Flags: external extractarchive recursesubdirs ignoreversion
 Source: "{#Payload}\界渡.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\.jiedu\program\desktop\icons\icon.ico"; DestDir: "{app}"; DestName: "jiedu-v1.ico"; Flags: ignoreversion
 Source: "{#Payload}\jiedu-install.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -110,28 +88,14 @@ Source: "{#Payload}\ThirdPartyNotices.zip"; DestDir: "{app}"; Flags: ignoreversi
 ; Obsolete third-party launchers used absolute build paths; portable .cmd entries replace them.
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\cffi-gen-src.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\dotenv.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\f2py.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\fastapi.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\hf.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\httpx.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\httpx2.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\huggingface-cli.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\idna.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\isympy.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\jsonschema.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\markdown-it.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\mcp.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\numba"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\numpy-config.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\pygmentize.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\pywin32_postinstall.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\pywin32_testall.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\tiny-agents.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\torchfrtrace.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\torchrun.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\tqdm.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\transformers.exe"
-Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\typer.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\uvicorn.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\watchfiles.exe"
 Type: files; Name: "{app}\.jiedu\runtime\python\Scripts\watchmedo.exe"
@@ -232,13 +196,12 @@ begin
   if FileExists(OldVersionFile) and LoadStringFromFile(OldVersionFile, OldVersionContents) then
     PreviousProgramVersion := Trim(OldVersionContents);
   TargetDrive := ExtractFileDrive(ExpandConstant('{app}')) + '\';
-  RequiredBytes := {#RuntimeArchiveBytes} + {#VectorArchiveBytes} + {#OCRArchiveBytes} +
-    {#RuntimeInstallBytes} + {#VectorInstallBytes} + {#OCRInstallBytes} + 536870912;
+  RequiredBytes := {#RuntimeArchiveBytes} + {#RuntimeInstallBytes} + 536870912;
   if not GetSpaceOnDisk64(TargetDrive, FreeBytes, TotalBytes) then begin
     Result := '无法读取所选安装盘的可用空间。'; Exit;
   end;
   if FreeBytes < RequiredBytes then begin
-    Result := '所选安装盘空间不足；需要同时容纳程序、临时下载包与离线资源。'; Exit;
+    Result := '所选安装盘空间不足；需要同时容纳界渡程序与精简核心运行环境。'; Exit;
   end;
   if not GetSpaceOnDisk64(GetTempDir, FreeBytes, TotalBytes) or (FreeBytes < 268435456) then
     Result := '系统临时盘空间不足，无法安全启动安装器。';
@@ -246,9 +209,9 @@ end;
 
 procedure InitializeWizard;
 begin
-  WizardForm.WelcomeLabel2.Caption := '安装界渡桌面程序与独立运行环境，无需预先安装 Python 或 Git。' + #13#10#13#10 +
+  WizardForm.WelcomeLabel2.Caption := '安装界渡桌面程序与精简核心运行环境，无需预先安装 Python 或 Git。' + #13#10#13#10 +
     '知识库由你在首次启动时选择。升级和卸载保留已有知识、原始档案、配置与同步进度。' + #13#10#13#10 +
-    '安装时需联网自动下载并校验向量模型与 OCR；临时下载放在你选定的安装盘，完成后清理。安装完成后两项可离线使用。管家生成模型不附带。';
+    '安装时仅需联网下载并校验精简核心运行环境，完成后即可使用自动归档、全文检索、MCP 与管家对话。语义搜索增强包与离线 OCR 识别包可在安装后于软件内按需下载与卸载；管家生成模型不附带。';
 end;
 
 var
@@ -282,7 +245,7 @@ begin
       if not (Exec(PythonExe, Arguments, ProgramDir, SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0)) then
         Log('Installation succeeded, but the update notice state could not be recorded; the app will show an unconfirmed notice status.');
     end;
-    if not InstallValidated then Log('Required offline resources failed final file-by-file validation; Setup exit code will be nonzero.');
+    if not InstallValidated then Log('Slim core runtime or program inventory failed final file-by-file validation; Setup exit code will be nonzero.');
   end;
 end;
 
@@ -290,7 +253,7 @@ procedure CurPageChanged(CurPageID: Integer);
 begin
   if (CurPageID = wpFinished) and InstallAttempted and not InstallValidated then begin
     WizardForm.FinishedHeadingLabel.Caption := '安装未完成';
-    WizardForm.FinishedLabel.Caption := '向量模型或 OCR 资源没有通过完整校验。界渡不会启动。请重新运行安装器并重试下载。';
+    WizardForm.FinishedLabel.Caption := '核心程序或运行环境没有通过完整校验。界渡不会启动。请重新运行安装器并重试下载。';
   end;
 end;
 

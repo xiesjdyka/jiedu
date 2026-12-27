@@ -13,7 +13,7 @@ import zipfile
 
 MAX_BYTES=64*1024*1024
 ALLOWED_ROOTS={'knowledge_bridge','memory_compiler','static','docs','desktop'}
-ALLOWED_FILES={'VERSION','pyproject.toml','requirements.lock.txt','README.md','QUICK_START.md','LICENSE','THIRD_PARTY_NOTICES.txt','butler-resources.lock.json','ocr-resources.lock.json'}
+ALLOWED_FILES={'VERSION','pyproject.toml','requirements.lock.txt','requirements-core.lock.txt','README.md','QUICK_START.md','LICENSE','THIRD_PARTY_NOTICES.txt','butler-resources.lock.json','ocr-resources.lock.json'}
 NATIVE_INPUTS={'desktop/Cargo.toml','desktop/Cargo.lock','desktop/tauri.conf.json','desktop/build.rs','desktop/build_native.py','desktop/icon_assets.py'}
 
 def safe_member(name):
@@ -44,10 +44,13 @@ def inspect_package(package,program,public_key=None):
                 installed=Path(program)/name
                 if not installed.is_file() or installed.read_bytes()!=z.read('program/'+name):
                     raise ValueError('此版本需要更新原生桌面程序，请使用完整安装器升级')
-        if 'requirements.lock.txt' in files:
-            installed=Path(program)/'requirements.lock.txt'
-            if not installed.is_file() or installed.read_bytes()!=z.read('program/requirements.lock.txt'):
-                raise ValueError('此版本需要更新运行环境，请使用完整安装器升级')
+        for lock_name in ('requirements.lock.txt', 'requirements-core.lock.txt'):
+            if lock_name in files:
+                installed=Path(program)/lock_name
+                if not installed.is_file() or installed.read_bytes()!=z.read('program/'+lock_name):
+                    raise ValueError('此版本需要更新运行环境，请使用完整安装器升级')
+        if (Path(program)/'requirements-core.lock.txt').is_file() and 'requirements-core.lock.txt' not in files:
+            raise ValueError('此版本需要更新运行环境，请使用完整安装器升级')
         if 'pyproject.toml' in files:
             import tomllib
             from packaging.version import Version

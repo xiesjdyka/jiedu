@@ -2288,13 +2288,14 @@ class ExtensionManager:
             state = self._load_state()
             task = state.get("task")
             if isinstance(task, dict) and task.get("extension_id") == ext_id:
-                if task.get("state") in {"downloading", "retrying", "verifying", "extracting", "activating", "paused"}:
+                if task.get("state") in {"downloading", "retrying", "verifying", "extracting", "activating", "paused", "failed"}:
                     self._cancel_event.set()
                     resp_to_close = self._active_response
                     worker_to_join = self._worker
                     state["task"] = {
                         **task,
                         "state": "cancelled",
+                        "error": None,
                         "message": "已取消安装（已下载部分已保留，可稍后继续）",
                     }
                     self._save_state(state)

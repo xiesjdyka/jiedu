@@ -576,8 +576,50 @@ class ExtensionManagerEndToEndTests(unittest.TestCase):
                     st_fail = _wait_task_states(mgr, {"failed", "completed"}, timeout=15.0)
                     self.assertEqual("failed", st_fail["task"]["state"], st_fail)
                     self.assertIn("SHA256", st_fail["task"]["error"] or "")
+                    self.assertEqual(
+                        "failed",
+                        next(e for e in st_fail["extensions"] if e["id"] == "ocr")["state"],
+                    )
                     bad_part = control / "extensions" / "downloads" / f"ocr_runtime-{'0' * 12}.zip.part"
                     self.assertFalse(bad_part.exists())
+
+                    # 2c-1. Cancelling a failed task transitions to cancelled, clears error, and resets card state!
+                    st_fail_cancel = mgr.cancel("ocr")
+                    self.assertEqual("cancelled", st_fail_cancel["task"]["state"])
+                    self.assertIsNone(st_fail_cancel["task"]["error"])
+                    self.assertEqual(
+                        "not_installed",
+                        next(e for e in st_fail_cancel["extensions"] if e["id"] == "ocr")["state"],
+                    )
+
+                    # Also verify partial semantic extension recovers from failed -> partial on cancel!
+                    sem_rt_dir = pkg / "runtime" / "semantic"
+                    if sem_rt_dir.exists():
+                        shutil.rmtree(sem_rt_dir, ignore_errors=True)
+                    # bge_m3 is still installed from step 2a -> semantic is now partial.
+                    self.assertEqual(
+                        "partial",
+                        next(e for e in mgr.status()["extensions"] if e["id"] == "semantic")["state"],
+                    )
+                    bad_sem_manifest = self._manifest_payload(
+                        srv.base_url, zips_cancel, sha_overrides={"semantic_runtime": "1" * 64}
+                    )
+                    srv.routes["/releases/latest/download/extensions.json"] = _sign_envelope(priv, bad_sem_manifest)
+                    mgr.refresh_manifest()
+                    mgr.start_install("semantic", network_mode="direct", restart_failed=True)
+                    st_sem_fail = _wait_task_states(mgr, {"failed", "completed"}, timeout=15.0)
+                    self.assertEqual("failed", st_sem_fail["task"]["state"], st_sem_fail)
+                    self.assertEqual(
+                        "failed",
+                        next(e for e in st_sem_fail["extensions"] if e["id"] == "semantic")["state"],
+                    )
+                    st_sem_cancel = mgr.cancel("semantic")
+                    self.assertEqual("cancelled", st_sem_cancel["task"]["state"])
+                    self.assertIsNone(st_sem_cancel["task"]["error"])
+                    self.assertEqual(
+                        "partial",
+                        next(e for e in st_sem_cancel["extensions"] if e["id"] == "semantic")["state"],
+                    )
 
                     # 2c-2. Server returning HTTP 200 for offset > 0 Range request is cleanly rejected!
                     srv.routes["/releases/latest/download/extensions.json"] = _sign_envelope(

@@ -8,25 +8,32 @@ from threading import Thread
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW = ROOT / "review"
 HTML = (ROOT / "static/index.html").read_text("utf-8")
+UPDATE_NOTICE_JS = (ROOT / "static/update-notice.js").read_text("utf-8")
 NOTICE = HTML[HTML.index('<section id="updateNotice"'):HTML.index('<section id="aboutJiedu"')]
-SETTINGS = HTML[HTML.index('<section id="updateNoticeSettings"'):HTML.index('<section class="protection-hero"')]
+_SETTINGS_START = HTML.index('<section id="updateNoticeSettings"')
+SETTINGS = HTML[_SETTINGS_START:HTML.index('</section>', _SETTINGS_START) + len('</section>')]
 
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/static/style.css":
+        if self.path == "/static/shell.css":
+            body = (ROOT / "static/shell.css").read_bytes()
+            content_type = "text/css"
+        elif self.path == "/static/style.css":
             body = (ROOT / "static/style.css").read_bytes()
             content_type = "text/css"
         elif self.path == "/static/update-notice.js":
             body = (ROOT / "static/update-notice.js").read_bytes()
             content_type = "text/javascript"
         else:
-            body = ("<!doctype html><meta charset='utf-8'><link rel='stylesheet' href='/static/style.css'>"
+            body = ("<!doctype html><html data-theme='dark'><meta charset='utf-8'>"
+                    "<link rel='stylesheet' href='/static/style.css'>"
+                    "<link rel='stylesheet' href='/static/shell.css'>"
                     "<script defer src='/static/update-notice.js'></script><body>"
-                    "<div id='brandSequence' class='brand-sequence done'></div>"
-                    "<section id='firstRunGuide' hidden></section>" + NOTICE
+                    "<div id='brandSequence' class='brand-sequence done'></div>" + NOTICE
                     + "<aside class='sidebar'></aside><main><section id='protection'>"
-                    + SETTINGS + "</section></main><div id='toast'></div></body>").encode("utf-8")
+                    "<section id='softwareUpdateCard' class='card software-update-card'>"
+                    + SETTINGS + "</section></section></main><div id='toast'></div></body></html>").encode("utf-8")
             content_type = "text/html; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", content_type)
@@ -110,8 +117,14 @@ def main():
         assert "Codex" in prompt and "Hermes" in prompt
         assert "已经授权的一小段资料" in prompt and "不在报告中公开密钥或私人正文" in prompt
         page2.screenshot(path=str(REVIEW / "update-notice-dual-review-synthetic.png"), full_page=True)
-        assert len(page2.evaluate("jieduUpdateNotice.visibleChanges({...window.fixtureNotice,previous_version:'1.1.4'})")) == 5
-        assert len(page2.evaluate("jieduUpdateNotice.visibleChanges(window.fixtureNotice)")) == 4
+        if "1.3.2" in UPDATE_NOTICE_JS:
+            assert len(page2.evaluate("jieduUpdateNotice.visibleChanges({...window.fixtureNotice,previous_version:'1.1.4'})")) == 5
+            assert len(page2.evaluate("jieduUpdateNotice.visibleChanges(window.fixtureNotice)")) == 4
+            assert len(page2.evaluate("jieduUpdateNotice.visibleChanges({...window.fixtureNotice,version:'1.3.2',previous_version:'1.3.1'})")) == 3
+            assert len(page2.evaluate("jieduUpdateNotice.visibleChanges({...window.fixtureNotice,version:'1.3.2-rc.1',previous_version:'1.3.1'})")) == 3
+        else:
+            assert len(page2.evaluate("jieduUpdateNotice.visibleChanges({...window.fixtureNotice,previous_version:'1.1.4'})")) == 6
+            assert len(page2.evaluate("jieduUpdateNotice.visibleChanges(window.fixtureNotice)")) == 5
 
         page3 = browser.new_page()
         page3.goto(url)

@@ -247,8 +247,18 @@ def status() -> dict:
             workspace_manifest.get('workspace_id')==context.workspace_id and
             workspace_manifest.get('file_count')==len(workspace_files) and
             workspace_manifest.get('filesystem_fingerprint')==_filesystem_fingerprint(context,workspace_files))
+        from .package_layout import semantic_runtime_available
         from .workspace_vector import status as workspace_vector_status, latest_task
-        workspace_vector = workspace_vector_status(context) if context and runtime_match else {'ready': False, 'vector_count': 0, 'fresh': False}
+        workspace_vector = (
+            workspace_vector_status(context)
+            if context and runtime_match
+            else {
+                'ready': False,
+                'vector_count': 0,
+                'fresh': False,
+                'extension_required': not semantic_runtime_available(),
+            }
+        )
         workspace_task = latest_task(context) if context and runtime_match else None
         workspace_index = {
             'file_count': int(workspace_manifest.get('file_count') or 0),
@@ -257,6 +267,7 @@ def status() -> dict:
             'retrieval_mode': 'hybrid' if workspace_vector.get('ready') else 'keyword',
             'vector_ready': bool(workspace_vector.get('ready')),
             'vector_fresh': bool(workspace_vector.get('fresh')),
+            'extension_required': bool(workspace_vector.get('extension_required')),
             'ready': bool(workspace_fresh and workspace_manifest.get('generation') and workspace_manifest.get('chunk_count')),
             'fresh': workspace_fresh,
             'rebuilt_at': workspace_manifest.get('rebuilt_at'),

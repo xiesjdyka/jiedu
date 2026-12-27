@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import subprocess
@@ -9,10 +10,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import numpy as np
-
 from knowledge_bridge.index_gate import IndexBusyError, IndexWriteGate
 from knowledge_bridge.workspace import initialize_workspace
+
+_HAS_SEMANTIC_RUNTIME = all(
+    importlib.util.find_spec(pkg) is not None
+    for pkg in ("numpy", "lancedb", "torch", "sentence_transformers", "sklearn")
+)
 
 
 HOLDER = r'''
@@ -65,6 +69,7 @@ class IndexGateProcessTests(unittest.TestCase):
 
 
 class IndexGenerationTests(unittest.TestCase):
+    @unittest.skipUnless(_HAS_SEMANTIC_RUNTIME, "requires semantic ML runtime")
     def test_empty_evidence_rebuild_reports_throttle_without_loading_model(self):
         import knowledge_bridge.evidence_index as evidence_index
         with tempfile.TemporaryDirectory() as temporary:
@@ -76,6 +81,7 @@ class IndexGenerationTests(unittest.TestCase):
             self.assertEqual(.5,result['throttle_duty_cycle']);self.assertEqual(0,result['throttle_wait_seconds'])
             self.assertTrue((context.index_root('evidence')/'active-vector.json').is_file())
 
+    @unittest.skipUnless(_HAS_SEMANTIC_RUNTIME, "requires semantic ML runtime")
     def test_fp16_preference_falls_back_to_cpu_float32_without_cuda(self):
         import knowledge_bridge.core as core
         marker=object()
@@ -88,6 +94,7 @@ class IndexGenerationTests(unittest.TestCase):
             self.assertEqual('loaded',core.local_model_status()['state'])
             self.assertEqual(4,core.configured_embedding_batch_size())
 
+    @unittest.skipUnless(_HAS_SEMANTIC_RUNTIME, "requires semantic ML runtime")
     def test_evidence_build_can_cancel_without_switching_pointer(self):
         import knowledge_bridge.evidence_index as evidence_index
         with tempfile.TemporaryDirectory() as temporary:
@@ -98,7 +105,9 @@ class IndexGenerationTests(unittest.TestCase):
             self.assertEqual('cancelled',result['status']);self.assertFalse(result['pointer_switched'])
             self.assertFalse((context.index_root('evidence')/'active-vector.json').exists())
 
+    @unittest.skipUnless(_HAS_SEMANTIC_RUNTIME, "requires semantic ML runtime")
     def test_throttled_evidence_build_wait_is_cancel_responsive(self):
+        import numpy as np
         import knowledge_bridge.evidence_index as evidence_index
         class CancelDuringWait:
             def __init__(self):self.waits=[]
@@ -116,7 +125,9 @@ class IndexGenerationTests(unittest.TestCase):
             self.assertTrue(cancel.waits and cancel.waits[0]>=.009)
             self.assertEqual(.5,result['throttle_duty_cycle']);self.assertFalse(result['pointer_switched'])
 
+    @unittest.skipUnless(_HAS_SEMANTIC_RUNTIME, "requires semantic ML runtime")
     def test_evidence_generation_isolated_atomic_and_incremental(self):
+        import numpy as np
         import knowledge_bridge.evidence_index as evidence_index
         from knowledge_bridge.archive_store import ArchiveStore
         with tempfile.TemporaryDirectory() as temporary:
@@ -162,7 +173,9 @@ class IndexGenerationTests(unittest.TestCase):
             self.assertTrue(all(row['source_type']=='raw_chat' for row in canonical))
             self.assertTrue(all(row['source_type']=='derived_document' for row in derived))
 
+    @unittest.skipUnless(_HAS_SEMANTIC_RUNTIME, "requires semantic ML runtime")
     def test_rebuild_switches_only_valid_unique_generation_and_failure_keeps_old(self):
+        import numpy as np
         import knowledge_bridge.core as core
         with tempfile.TemporaryDirectory() as temporary:
             context=initialize_workspace(Path(temporary)/"workspace")
@@ -186,7 +199,9 @@ class IndexGenerationTests(unittest.TestCase):
                 self.assertEqual(pointer_before,(formal/"active.json").read_bytes())
                 self.assertEqual([row["chunk_id"] for row in rows_before],[row["chunk_id"] for row in core.all_rows()])
 
+    @unittest.skipUnless(_HAS_SEMANTIC_RUNTIME, "requires semantic ML runtime")
     def test_incremental_sync_reports_generation_source_versions_changes_and_deletions(self):
+        import numpy as np
         import knowledge_bridge.core as core
         with tempfile.TemporaryDirectory() as temporary:
             context=initialize_workspace(Path(temporary)/"workspace");formal=context.index_root("formal")
@@ -208,6 +223,7 @@ class IndexGenerationTests(unittest.TestCase):
                 audit=(context.audit/"index-incremental.jsonl").read_text("utf-8")
                 self.assertIn('"operation":"fixture_incremental"',audit);self.assertIn('"operation":"fixture_delete"',audit)
 
+    @unittest.skipUnless(_HAS_SEMANTIC_RUNTIME, "requires semantic ML runtime")
     def test_watcher_retains_paths_while_rebuild_is_busy(self):
         import knowledge_bridge.watcher as watcher
         handler=watcher.Handler();handler._pending={"03_\u77e5\u8bc6/a.md"};handler._last_change=0
@@ -215,6 +231,7 @@ class IndexGenerationTests(unittest.TestCase):
             handler.flush(force=True);self.assertEqual({"03_\u77e5\u8bc6/a.md"},handler._pending)
             handler.flush(force=True);self.assertFalse(handler._pending)
 
+    @unittest.skipUnless(_HAS_SEMANTIC_RUNTIME, "requires semantic ML runtime")
     def test_background_evidence_sync_failure_keeps_active_generation(self):
         from knowledge_bridge import evidence_index
         with tempfile.TemporaryDirectory() as temporary:
@@ -235,7 +252,9 @@ class IndexGenerationTests(unittest.TestCase):
             with patch.object(watcher,'VAULT',context.root):
                 self.assertEqual('03_知识/a.md',watcher._relative(extended).as_posix())
 
+    @unittest.skipUnless(_HAS_SEMANTIC_RUNTIME, "requires semantic ML runtime")
     def test_rebuild_and_sync_do_not_build_unused_fts_and_quality_has_no_eval_boosts(self):
+        import numpy as np
         import knowledge_bridge.core as core
 
         self.assertFalse(hasattr(core, "_fts"))
@@ -470,6 +489,12 @@ with workspace.runtime_workspace_override(ws), patch.dict(core.CFG, {{"model_cac
     assert built["status"] == "degraded", built
     assert built["extension_required"] is True
     assert "task_id" not in built
+    # Also verify non-matching runtime workspace fallback branch reports workspace_index.extension_required=True!
+    knowledge_base.connect(str(ws_formal_only.root))
+    st_mismatch = knowledge_base.status()
+    assert st_mismatch["connection_state"] == "restart_required", st_mismatch
+    assert st_mismatch["workspace_index"]["extension_required"] is True, st_mismatch
+    knowledge_base.connect(str(ws.root))
 
     # 7b. context_retrieval degrades cleanly without triggering numpy import.
     assert context_retrieval.build_context_index()["status"] == "extension_required"
@@ -489,6 +514,10 @@ with workspace.runtime_workspace_override(ws), patch.dict(core.CFG, {{"model_cac
 
         r_ov = client.get("/api/overview")
         assert r_ov.status_code == 200, r_ov.text
+
+        r_kb = client.get("/api/knowledge-base")
+        assert r_kb.status_code == 200, r_kb.text
+        assert r_kb.json()["workspace_index"]["extension_required"] is True, r_kb.json()
 
         r_ss = client.get("/api/search/status")
         assert r_ss.status_code == 200, r_ss.text
@@ -548,13 +577,14 @@ print("SLIM_CORE_25_BLOCKED_OK")
             self.assertEqual(0, done.returncode, done.stderr + done.stdout)
             self.assertIn("SLIM_CORE_25_BLOCKED_OK", done.stdout)
 
-    def test_build_map_umap_optional_pca_fallback_and_dual_missing_error(self):
+    @unittest.skipUnless(_HAS_SEMANTIC_RUNTIME, "requires semantic ML runtime")
+    def test_build_map_umap_optional_pca_fallback(self):
         import subprocess
         import sys
 
         repo = str(Path(__file__).resolve().parents[1])
         with tempfile.TemporaryDirectory(prefix="jiedu-pca-fallback-") as tmp:
-            # 1. Block umap only (keep numpy + sklearn) -> build_map falls back cleanly to PCA!
+            # Block umap only (keep numpy + sklearn) -> build_map falls back cleanly to PCA!
             script_pca = f"""
 import importlib.abc, json, math, sys
 from pathlib import Path
@@ -600,7 +630,13 @@ print("PCA_FALLBACK_OK")
             self.assertEqual(0, done1.returncode, done1.stderr + done1.stdout)
             self.assertIn("PCA_FALLBACK_OK", done1.stdout)
 
-            # 2. Block both umap and sklearn -> build_map raises ExtensionRequiredError (zero raw ModuleNotFoundError).
+    def test_build_map_dual_missing_raises_extension_required(self):
+        import subprocess
+        import sys
+
+        repo = str(Path(__file__).resolve().parents[1])
+        with tempfile.TemporaryDirectory(prefix="jiedu-no-proj-") as tmp:
+            # Block both umap and sklearn -> build_map raises ExtensionRequiredError (zero raw ModuleNotFoundError).
             script_both = f"""
 import importlib.abc, sys
 from pathlib import Path
@@ -636,6 +672,12 @@ with workspace.runtime_workspace_override(ws), patch.object(core, "all_rows", re
         assert exc.extension == "semantic"
 print("DUAL_MISSING_OK")
 """
+            env = {
+                **os.environ,
+                "KNOWLEDGE_BRIDGE_LOCAL_DATA": str(Path(tmp) / "local"),
+                "PYTHONNOUSERSITE": "1",
+                "PYTHONUTF8": "1",
+            }
             done2 = subprocess.run([sys.executable, "-B", "-c", script_both], capture_output=True, text=True, env=env, timeout=45)
             self.assertEqual(0, done2.returncode, done2.stderr + done2.stdout)
             self.assertIn("DUAL_MISSING_OK", done2.stdout)

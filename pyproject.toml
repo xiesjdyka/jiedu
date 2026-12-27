@@ -8,14 +8,19 @@ license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
   "firecrawl-anydoc==0.2.4",
-  "lancedb==0.36.0", "sentence-transformers==5.7.0", "torch==2.13.0",
   "fastapi==0.141.1", "uvicorn[standard]==0.52.1", "watchdog==6.0.0",
-  "mcp==2.0.0", "umap-learn==0.5.12", "numpy==2.4.6", "pyarrow==25.0.0",
+  "mcp==2.0.0", "httpx==0.28.1", "packaging==26.3",
   "cryptography==50.0.0", "filelock==3.32.2",
   "python-dateutil==2.9.0.post0",
   "Brotli==1.2.0", "zstd==1.5.7.2",
   "ccl_chromium_reader @ git+https://github.com/cclgroupltd/ccl_chromium_reader.git@ef840de30221c4d65bc96d2f4d9057e9ef2f526d",
   "ccl_simplesnappy @ git+https://github.com/cclgroupltd/ccl_simplesnappy.git@3d085230baa8c46cf2090ebba29bf6e8eab31087"
+]
+
+[project.optional-dependencies]
+semantic = [
+  "lancedb==0.36.0", "sentence-transformers==5.7.0", "torch==2.13.0",
+  "numpy==2.4.6", "pyarrow==25.0.0", "scikit-learn==1.9.0"
 ]
 
 [project.scripts]

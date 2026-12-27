@@ -29,6 +29,35 @@ class InstallerDestinationContractTests(unittest.TestCase):
                         HELPER_SCRIPT.index('$p=Start-Process -FilePath $setup'))
         self.assertIn('Excludes: "config.json,AGENTS.md,__pycache__,*.pyc,data,knowledge-space"', source)
 
+    def test_slim_core_installer_assets_and_preserve_redline(self):
+        source = SOURCE.read_text('utf-8-sig')
+        self.assertIn('#define RuntimeAsset "jiedu-python-core-3.13.16.zip"', source)
+        self.assertNotIn('jiedu-python-3.13.16.zip', source)
+        for removed in (
+            'VectorAsset', 'OCRAsset',
+            'VectorSHA256', 'OCRSHA256',
+            'VectorArchiveBytes', 'OCRArchiveBytes',
+            'VectorInstallBytes', 'OCRInstallBytes',
+            r'resources\models\bge-m3', r'resources\ocr',
+        ):
+            self.assertNotIn(removed, source, f'Obsolete bundled ML/OCR token remained: {removed}')
+        prepare = source.split('function PrepareToInstall(', 1)[1].split('procedure InitializeWizard;', 1)[0]
+        self.assertIn('RequiredBytes := {#RuntimeArchiveBytes} + {#RuntimeInstallBytes} + 536870912;', prepare)
+        # Fatal HELPER_SCRIPT Preserve redline: installer.iss must NEVER pre-create
+        # optional extension or cache directories via [Dirs] or [Files].
+        self.assertNotIn('[Dirs]', source)
+        files_section = source.split('[Files]', 1)[1].split('[InstallDelete]', 1)[0]
+        code_lines = [line.strip() for line in files_section.splitlines() if line.strip() and not line.strip().startswith(';')]
+        for forbidden_dir in (
+            r'\.jiedu\models',
+            r'\.jiedu\runtime\semantic',
+            r'\.jiedu\runtime\ocr',
+            r'\.jiedu\cache',
+        ):
+            for line in code_lines:
+                self.assertNotIn(forbidden_dir.lower(), line.lower(),
+                                 f'installer.iss [Files] must not pre-create Preserve-managed dir {forbidden_dir}: {line}')
+
 
 @unittest.skipUnless(os.name == 'nt' and ISCC and Path(ISCC).is_file(),
                      'Set JIEDU_TEST_ISCC to run isolated Inno destination checks')
@@ -43,8 +72,7 @@ class InstallerDestinationCompiledTests(unittest.TestCase):
         prepare = 'function PrepareToInstall(' + source.split('function PrepareToInstall(', 1)[1].split('procedure InitializeWizard;', 1)[0]
         payload = cls.root / 'synthetic.txt'; payload.write_text('synthetic-installed', 'utf-8')
         defines = '\n'.join('#define ' + name + ' 0' for name in (
-            'RuntimeArchiveBytes', 'VectorArchiveBytes', 'OCRArchiveBytes',
-            'RuntimeInstallBytes', 'VectorInstallBytes', 'OCRInstallBytes'))
+            'RuntimeArchiveBytes', 'RuntimeInstallBytes'))
         script = defines + f'''
 [Setup]
 AppName=Jiedu destination test

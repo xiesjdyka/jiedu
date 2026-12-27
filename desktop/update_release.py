@@ -17,8 +17,12 @@ import shutil
 import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
+import zipfile
 
 FORMAT = 'jiedu-update-release-config-v1'
+EXTENSIONS_CONFIG_FORMAT = 'jiedu-extensions-release-config-v1'
+EXTENSIONS_MANIFEST_FORMAT = 'jiedu-extensions-manifest-v1'
+EXTENSION_COMPONENT_IDS = ('semantic_runtime', 'bge_m3', 'ocr_runtime')
 TOOL_SOURCE = Path(__file__).resolve().parents[1]
 NATIVE_FILES = {'desktop/Cargo.toml', 'desktop/Cargo.lock',
                 'desktop/tauri.conf.json', 'desktop/build.rs', 'desktop/build_native.py',
@@ -220,14 +224,245 @@ def runtime_inventory(path):
     return result
 
 
-def package_validators():
+def ensure_tool_source():
     root = str(TOOL_SOURCE)
-    if root not in sys.path:
-        sys.path.insert(0, root)
+    norm_root = os.path.normcase(os.path.normpath(root))
+    sys.path[:] = [
+        entry for entry in sys.path
+        if not (isinstance(entry, str) and entry and os.path.normcase(os.path.normpath(entry)) == norm_root)
+    ]
+    sys.path.insert(0, root)
+    import knowledge_bridge
+    kb_file = getattr(knowledge_bridge, '__file__', None)
+    if not kb_file or not Path(kb_file).resolve().is_relative_to(TOOL_SOURCE):
+        raise ValueError('Release validator resolved outside the reviewed tool checkout')
+    return TOOL_SOURCE
+
+
+def package_validators():
+    ensure_tool_source()
     from knowledge_bridge import desktop_update
     if not Path(desktop_update.__file__).resolve().is_relative_to(TOOL_SOURCE):
         raise ValueError('Release validator resolved outside the reviewed tool checkout')
     return desktop_update.inspect_package, desktop_update.safe_member, desktop_update.MAX_BYTES
+
+
+def extension_release_url(url, hosts, *, test_only=False):
+    """Validate an extension asset URL against the intersection of release & runtime rules."""
+    ensure_tool_source()
+    from knowledge_bridge.extension_manager import _validate_download_url
+    validated_hosts = validate_hosts(hosts, test_only=test_only)
+    if not isinstance(url, str) or not url or url != url.strip() or any(ord(c) < 33 for c in url):
+        raise ValueError('A nonempty explicit extension release URL is required')
+    parsed = urlsplit(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError('Invalid extension release URL port') from None
+    if (not parsed.hostname or parsed.username is not None or parsed.password is not None
+            or parsed.fragment or parsed.query or '\\' in url
+            or PLACEHOLDER.search(unquote(url))):
+        raise ValueError('Extension URL must omit credentials, query, fragment and placeholders')
+    host = parsed.hostname.lower()
+    if host not in validated_hosts:
+        raise ValueError('Extension asset host must be explicitly pinned in asset_hosts')
+    if test_only:
+        if parsed.scheme == 'http':
+            if host != '127.0.0.1':
+                raise ValueError('Test-only HTTP extension URL is restricted to 127.0.0.1')
+        elif parsed.scheme == 'https':
+            validate_host(host, test_only=True)
+        else:
+            raise ValueError('Extension release URL must use HTTPS (or loopback HTTP in test-only mode)')
+    else:
+        if parsed.scheme != 'https':
+            raise ValueError('Formal extension release URL must use HTTPS')
+        if port not in (None, 443):
+            raise ValueError('Formal extension release URL must use default HTTPS port 443')
+        validate_host(host, test_only=False)
+    _validate_download_url(url, allowed_hosts=set(validated_hosts), test_only=test_only)
+    return url
+
+
+def validate_extensions_config(config, *, test_only=False, allow_partial=False):
+    if not isinstance(config, dict) or config.get('format') != EXTENSIONS_CONFIG_FORMAT:
+        raise ValueError('Invalid extensions release configuration format')
+    if config.get('channel') not in {'preview', 'stable'}:
+        raise ValueError('Explicit preview/stable channel label is required')
+    if type(config.get('test_only', False)) is not bool or config.get('test_only', False) != test_only:
+        raise ValueError('Test configuration requires explicit --test-only and test_only=true together')
+    hosts = validate_hosts(config.get('asset_hosts'), test_only=test_only)
+    version = config.get('version')
+    if version is not None:
+        if not isinstance(version, str) or not version.strip() or len(version) > 64 or any(ord(c) < 32 for c in version):
+            raise ValueError('Invalid extensions release version')
+    raw_components = config.get('components')
+    if not isinstance(raw_components, dict) or not raw_components:
+        raise ValueError('Extensions configuration requires a nonempty components mapping')
+    unknown = set(raw_components) - set(EXTENSION_COMPONENT_IDS)
+    if unknown:
+        raise ValueError('Unknown extension component(s): ' + ', '.join(sorted(unknown)))
+    if not allow_partial and set(raw_components) != set(EXTENSION_COMPONENT_IDS):
+        missing = sorted(set(EXTENSION_COMPONENT_IDS) - set(raw_components))
+        raise ValueError('Formal extensions manifest requires all 3 components; missing: ' + ', '.join(missing))
+    normalized = {}
+    for cid in EXTENSION_COMPONENT_IDS:
+        if cid not in raw_components:
+            continue
+        item = raw_components[cid]
+        if not isinstance(item, dict):
+            raise ValueError('Invalid extension component configuration: ' + cid)
+        if 'id' in item and item['id'] != cid:
+            raise ValueError('Mismatched extension component id: ' + cid)
+        comp_ver = item.get('version')
+        if not isinstance(comp_ver, str) or not comp_ver.strip() or len(comp_ver) > 64 or any(ord(c) < 32 for c in comp_ver):
+            raise ValueError('Invalid extension component version: ' + cid)
+        url = extension_release_url(item.get('url'), hosts, test_only=test_only)
+        normalized[cid] = {**item, 'id': cid, 'version': comp_ver.strip(), 'url': url}
+    return {**config, 'asset_hosts': hosts, 'components': normalized}
+
+
+def inspect_extension_archive(component_id, archive_path, *,
+                              expected_sha256=None, expected_download_bytes=None,
+                              expected_install_bytes=None):
+    """Offline structural, safety, CRC and hash verification for an extension ZIP."""
+    if component_id not in EXTENSION_COMPONENT_IDS:
+        raise ValueError('Unknown extension component: ' + str(component_id))
+    ensure_tool_source()
+    from knowledge_bridge.extension_manager import (
+        MAX_ARCHIVE_FILES,
+        MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+        MAX_COMPONENT_DOWNLOAD_BYTES,
+        MAX_COMPONENT_INSTALL_BYTES,
+        _validate_zip_member,
+    )
+    from knowledge_bridge.local_ocr import MODEL_HASHES
+    from knowledge_bridge.package_layout import _is_link_or_junction
+
+    path = Path(archive_path)
+    if _is_link_or_junction(path) or not path.is_file():
+        raise ValueError('Extension archive is missing or linked: ' + str(path))
+    download_bytes = path.stat().st_size
+    if not (0 < download_bytes <= MAX_COMPONENT_DOWNLOAD_BYTES):
+        raise ValueError(f'Extension archive size out of bounds for {component_id}: {download_bytes}')
+    if expected_download_bytes is not None and download_bytes != expected_download_bytes:
+        raise ValueError(f'Extension download_bytes mismatch for {component_id}: {download_bytes} != {expected_download_bytes}')
+    sha256 = file_digest(path)
+    if expected_sha256 is not None and sha256 != expected_sha256:
+        raise ValueError(f'Extension SHA256 mismatch for {component_id}')
+
+    seen_casefold = {}
+    validated = []
+    file_count = 0
+    total_bytes = 0
+    file_paths = set()
+    ocr_hashes = {}
+
+    try:
+        with zipfile.ZipFile(path, 'r') as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_ARCHIVE_FILES * 2:
+                raise ValueError(f'Extension archive entry count exceeds limit for {component_id}')
+            for info in infos:
+                rel, is_dir = _validate_zip_member(info)
+                rel_posix = rel.as_posix()
+                cf = rel_posix.casefold()
+                if cf in seen_casefold:
+                    if not (is_dir and seen_casefold[cf]):
+                        raise ValueError(f'Case collision or duplicate entry in {component_id}: {rel_posix}')
+                else:
+                    cur = rel.parent
+                    while cur.parts:
+                        anc_cf = cur.as_posix().casefold()
+                        if anc_cf in seen_casefold and not seen_casefold[anc_cf]:
+                            raise ValueError(f'File/directory prefix collision in {component_id}: {rel_posix}')
+                        cur = cur.parent
+                    seen_casefold[cf] = is_dir
+                if not is_dir:
+                    file_count += 1
+                    if file_count > MAX_ARCHIVE_FILES:
+                        raise ValueError(f'Extension archive file count exceeds {MAX_ARCHIVE_FILES} for {component_id}')
+                    file_paths.add(rel_posix)
+                validated.append((info, rel, is_dir))
+
+            for _info, rel, _is_dir in validated:
+                cur = rel.parent
+                while cur.parts:
+                    anc_cf = cur.as_posix().casefold()
+                    if anc_cf in seen_casefold and not seen_casefold[anc_cf]:
+                        raise ValueError(f'File/directory prefix collision in {component_id}: {rel.as_posix()}')
+                    cur = cur.parent
+
+            for info, rel, is_dir in validated:
+                if is_dir:
+                    continue
+                rel_posix = rel.as_posix()
+                need_ocr_hash = (component_id == 'ocr_runtime' and len(rel.parts) == 2
+                                 and rel.parts[0] == 'models' and rel.parts[1] in MODEL_HASHES)
+                hasher = hashlib.sha256() if need_ocr_hash else None
+                entry_bytes = 0
+                with zf.open(info, 'r') as stream:
+                    while chunk := stream.read(1024 * 1024):
+                        entry_bytes += len(chunk)
+                        total_bytes += len(chunk)
+                        if total_bytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                            raise ValueError(f'Extension uncompressed bytes exceed 6 GiB limit for {component_id}')
+                        if hasher is not None:
+                            hasher.update(chunk)
+                if entry_bytes != info.file_size:
+                    raise ValueError(f'ZIP header size mismatch in {component_id}: {rel_posix}')
+                if hasher is not None:
+                    ocr_hashes[rel.parts[1]] = hasher.hexdigest()
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f'Corrupt or invalid ZIP archive for {component_id}: {exc}') from None
+
+    if not (0 < total_bytes <= MAX_COMPONENT_INSTALL_BYTES):
+        raise ValueError(f'Extension install_bytes out of bounds for {component_id}: {total_bytes}')
+    if expected_install_bytes is not None and total_bytes != expected_install_bytes:
+        raise ValueError(f'Extension install_bytes mismatch for {component_id}: {total_bytes} != {expected_install_bytes}')
+
+    # Verify archive-root component structure matches runtime extension_manager._verify_component_dir.
+    if component_id == 'semantic_runtime':
+        direct_files = {
+            p.split('/')[1].lower()
+            for p in file_paths
+            if p.startswith('site-packages/') and p.count('/') == 1
+        }
+        subdirs = {
+            p.split('/')[1].lower()
+            for p in file_paths
+            if p.startswith('site-packages/') and p.count('/') >= 2
+        }
+        missing = []
+        for pkg in ('numpy', 'lancedb', 'torch', 'sentence_transformers'):
+            has_pkg = (
+                pkg in subdirs
+                or f'{pkg}.py' in direct_files
+                or any(c.startswith(f'{pkg}-') and c.endswith('.dist-info') for c in subdirs)
+            )
+            if not has_pkg:
+                missing.append(pkg)
+        if missing:
+            raise ValueError('semantic_runtime archive missing required packages under site-packages/: ' + ', '.join(missing))
+    elif component_id == 'bge_m3':
+        has_weights = 'pytorch_model.bin' in file_paths or 'model.safetensors' in file_paths
+        if not ({'config.json', 'modules.json'}.issubset(file_paths) and has_weights):
+            raise ValueError('bge_m3 archive root must contain config.json, modules.json and model weights')
+    elif component_id == 'ocr_runtime':
+        if 'python/python.exe' not in file_paths and 'venv/Scripts/python.exe' not in file_paths:
+            raise ValueError('ocr_runtime archive missing python/python.exe')
+        for model_name, expected_digest in MODEL_HASHES.items():
+            if ocr_hashes.get(model_name) != expected_digest:
+                raise ValueError(f'ocr_runtime archive missing or mismatched model {model_name}')
+
+    return {
+        'component_id': component_id,
+        'path': str(path.resolve()),
+        'sha256': sha256,
+        'download_bytes': download_bytes,
+        'install_bytes': total_bytes,
+        'files': file_count,
+    }
 
 
 def verify_program(config, previous, package, envelope, *, test_only=False):
@@ -405,6 +640,189 @@ def verify_installer(config, previous, installer, envelope, *, test_only=False):
             'limits': 'Checks signed origin, SHA256 and version, not domain ownership or installation lifecycle.'}
 
 
+def verify_extensions(config, previous, envelope, *, artifacts_dir=None, component_files=None,
+                      test_only=False, allow_partial=False):
+    """Offline verification for signed extensions.json and local extension ZIP artifacts."""
+    ensure_tool_source()
+    from knowledge_bridge.extension_manager import (
+        MANIFEST_MAX_BYTES,
+        MAX_COMPONENT_DOWNLOAD_BYTES,
+        MAX_COMPONENT_INSTALL_BYTES,
+    )
+    from knowledge_bridge.online_update import verify_signed_envelope
+    from knowledge_bridge.package_layout import _is_link_or_junction
+    from packaging.version import InvalidVersion, Version
+
+    if not isinstance(config, dict):
+        raise ValueError('Extensions verification requires a JSON configuration object')
+    cfg_format = config.get('format')
+    expected_cfg_version = None
+    if cfg_format == EXTENSIONS_CONFIG_FORMAT:
+        validated_cfg = validate_extensions_config(config, test_only=test_only, allow_partial=allow_partial)
+        expected_channel = validated_cfg['channel']
+        hosts = validated_cfg['asset_hosts']
+        cfg_components = validated_cfg['components']
+        if validated_cfg.get('version') is not None:
+            expected_cfg_version = validated_cfg['version'].strip()
+    elif cfg_format == FORMAT:
+        if config.get('channel') not in {'preview', 'stable'}:
+            raise ValueError('Explicit preview/stable channel label is required')
+        if type(config.get('test_only', False)) is not bool or config.get('test_only', False) != test_only:
+            raise ValueError('Test configuration requires explicit --test-only and test_only=true together')
+        expected_channel = config['channel']
+        hosts = validate_hosts(config.get('asset_hosts'), test_only=test_only)
+        cfg_components = {}
+    else:
+        raise ValueError('Unsupported configuration format for verify-extensions')
+
+    previous, envelope = Path(previous), Path(envelope)
+    if test_only and trust_key(previous) == trust_key(TOOL_SOURCE):
+        raise ValueError('Test-only release must use a synthetic key, not the shipping trust key')
+    if not envelope.is_file() or envelope.stat().st_size > MANIFEST_MAX_BYTES:
+        raise ValueError('Extensions manifest envelope is missing or exceeds 128 KiB')
+
+    record = verify_signed_envelope(
+        previous,
+        envelope.read_bytes(),
+        expected_format=EXTENSIONS_MANIFEST_FORMAT,
+        max_bytes=MANIFEST_MAX_BYTES,
+    )
+    rec_test_only = record.get('test_only', False)
+    if type(rec_test_only) is not bool or rec_test_only != test_only:
+        raise ValueError('Signed extensions manifest test_only marker differs from selected release mode')
+    rec_channel = record.get('channel')
+    if not isinstance(rec_channel, str) or rec_channel != expected_channel:
+        raise ValueError('Signed extensions manifest channel differs from release configuration')
+    rec_version = record.get('version')
+    if not isinstance(rec_version, str) or not rec_version.strip() or len(rec_version) > 64 or any(ord(c) < 32 for c in rec_version):
+        raise ValueError('Signed extensions manifest version is missing or invalid')
+    rec_version_clean = rec_version.strip()
+    if expected_cfg_version is not None and rec_version_clean != expected_cfg_version:
+        raise ValueError('Signed extensions manifest version differs from release configuration')
+    if expected_channel == 'stable':
+        try:
+            parsed_rec_ver = Version(rec_version_clean)
+        except InvalidVersion:
+            raise ValueError('Stable extensions manifest version must be a valid release version') from None
+        if parsed_rec_ver.is_prerelease:
+            raise ValueError('Stable channel cannot verify a prerelease extensions manifest')
+
+    raw_components = record.get('components')
+    if isinstance(raw_components, dict):
+        items_iter = list(raw_components.items())
+    elif isinstance(raw_components, list):
+        items_iter = [(item.get('id') if isinstance(item, dict) else None, item) for item in raw_components]
+    else:
+        raise ValueError('Signed extensions manifest missing components')
+
+    parsed_components = {}
+    for key_id, item in items_iter:
+        if not isinstance(item, dict):
+            raise ValueError('Invalid extension component record in signed manifest')
+        cid = item.get('id', key_id)
+        if not isinstance(cid, str) or cid not in EXTENSION_COMPONENT_IDS:
+            raise ValueError('Unknown extension component in signed manifest: ' + str(cid))
+        if cid in parsed_components:
+            raise ValueError('Duplicate extension component in signed manifest: ' + cid)
+        if isinstance(key_id, str) and key_id != cid:
+            raise ValueError(f'Mismatched extension component id: {key_id} vs {cid}')
+        parsed_components[cid] = item
+
+    if not parsed_components:
+        raise ValueError('Signed extensions manifest has no components')
+    if not allow_partial and set(parsed_components) != set(EXTENSION_COMPONENT_IDS):
+        missing = sorted(set(EXTENSION_COMPONENT_IDS) - set(parsed_components))
+        raise ValueError('Signed extensions manifest is missing required components: ' + ', '.join(missing))
+    if cfg_components and set(parsed_components) != set(cfg_components):
+        raise ValueError('Signed extensions manifest component set differs from release configuration')
+
+    explicit_files = dict(component_files or {})
+    unknown_files = set(explicit_files) - set(EXTENSION_COMPONENT_IDS)
+    if unknown_files:
+        raise ValueError('Unknown component artifact mapping: ' + ', '.join(sorted(unknown_files)))
+
+    artifacts_root = None
+    if artifacts_dir is not None:
+        raw_artifacts = Path(artifacts_dir)
+        if _is_link_or_junction(raw_artifacts) or not raw_artifacts.is_dir():
+            raise ValueError('Artifacts directory is missing or linked')
+        artifacts_root = raw_artifacts.resolve()
+
+    verified_components = {}
+    for cid in EXTENSION_COMPONENT_IDS:
+        if cid not in parsed_components:
+            continue
+        item = parsed_components[cid]
+        comp_ver = item.get('version')
+        if not isinstance(comp_ver, str) or not comp_ver.strip() or len(comp_ver) > 64 or any(ord(c) < 32 for c in comp_ver):
+            raise ValueError('Invalid signed component version: ' + cid)
+        comp_ver_clean = comp_ver.strip()
+        if cid in cfg_components and comp_ver_clean != cfg_components[cid]['version']:
+            raise ValueError(f'Signed component version differs from release configuration for {cid}')
+        url = extension_release_url(item.get('url'), hosts, test_only=test_only)
+        if cid in cfg_components and url != cfg_components[cid]['url']:
+            raise ValueError(f'Signed asset URL differs from release configuration for {cid}')
+        sha256 = item.get('sha256')
+        if not isinstance(sha256, str) or not re.fullmatch('[0-9a-f]{64}', sha256):
+            raise ValueError('Invalid signed component SHA256: ' + cid)
+        dl_bytes = item.get('download_bytes')
+        inst_bytes = item.get('install_bytes')
+        if type(dl_bytes) is not int or not (0 < dl_bytes <= MAX_COMPONENT_DOWNLOAD_BYTES):
+            raise ValueError('Invalid signed component download_bytes: ' + cid)
+        if type(inst_bytes) is not int or not (0 < inst_bytes <= MAX_COMPONENT_INSTALL_BYTES):
+            raise ValueError('Invalid signed component install_bytes: ' + cid)
+
+        local_archive = explicit_files.get(cid)
+        if not local_archive and cid in cfg_components and cfg_components[cid].get('file') is not None:
+            cfg_file = cfg_components[cid]['file']
+            if not isinstance(cfg_file, str) or not cfg_file.strip():
+                raise ValueError(f'Invalid file path in release configuration for {cid}')
+            local_archive = cfg_file
+        if not local_archive and artifacts_root is not None:
+            asset_name = PurePosixPath(urlsplit(url).path).name
+            if not asset_name or asset_name in {'.', '..'} or ':' in asset_name or '\\' in asset_name:
+                raise ValueError('Cannot safely derive artifact filename from URL for ' + cid)
+            candidate = artifacts_root / asset_name
+            if _is_link_or_junction(candidate) or not candidate.resolve().is_relative_to(artifacts_root):
+                raise ValueError('Derived artifact path escapes artifacts directory for ' + cid)
+            local_archive = candidate
+        if not local_archive:
+            raise ValueError(f'Local extension archive is required to verify {cid} (pass --artifacts-dir or --component)')
+
+        checked = inspect_extension_archive(
+            cid,
+            local_archive,
+            expected_sha256=sha256,
+            expected_download_bytes=dl_bytes,
+            expected_install_bytes=inst_bytes,
+        )
+        verified_components[cid] = {
+            'id': cid,
+            'version': comp_ver_clean,
+            'url': url,
+            'sha256': checked['sha256'],
+            'download_bytes': checked['download_bytes'],
+            'install_bytes': checked['install_bytes'],
+            'files': checked['files'],
+        }
+
+    return {
+        'offline_checks_passed': True,
+        'formal_preflight_passed': not test_only,
+        'test_only': test_only,
+        'published': False,
+        'public_channel_live': False,
+        'network_checked': False,
+        'owner_address_review_required': True,
+        'kind': 'extensions-manifest',
+        'version': rec_version_clean,
+        'channel': rec_channel,
+        'expires_at': record['expires_at'],
+        'components': verified_components,
+        'limits': 'Checks signed extensions manifest, URL host allowlist and local ZIP hashes/structure offline, not domain ownership or deployment.',
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
@@ -422,7 +840,14 @@ def main(argv=None):
     full = commands.add_parser('verify-installer')
     for name in ['config', 'previous', 'installer', 'envelope']:
         full.add_argument('--' + name, required=True)
-    for command in [config, program, installer, full]:
+    extensions = commands.add_parser('verify-extensions')
+    for name in ['config', 'previous', 'envelope']:
+        extensions.add_argument('--' + name, required=True)
+    extensions.add_argument('--artifacts-dir')
+    extensions.add_argument('--component', action='append', default=[],
+                            help='Explicit local archive mapping in component_id=path form')
+    extensions.add_argument('--allow-partial', action='store_true')
+    for command in [config, program, installer, full, extensions]:
         command.add_argument('--report')
         command.add_argument('--test-only', action='store_true')
     args = parser.parse_args(argv)
@@ -445,6 +870,23 @@ def main(argv=None):
         elif args.action == 'verify-installer':
             result = verify_installer(configuration, args.previous, args.installer, args.envelope,
                                       test_only=args.test_only)
+        elif args.action == 'verify-extensions':
+            component_map = {}
+            for raw_map in args.component:
+                if '=' not in raw_map:
+                    raise ValueError('Component mapping must use component_id=path syntax')
+                cid, cpath = raw_map.split('=', 1)
+                cid = cid.strip()
+                if not cid or not cpath.strip():
+                    raise ValueError('Component mapping requires nonempty component_id and path')
+                if cid in component_map:
+                    raise ValueError('Duplicate --component mapping for ' + cid)
+                component_map[cid] = cpath.strip()
+            result = verify_extensions(configuration, args.previous, args.envelope,
+                                       artifacts_dir=args.artifacts_dir,
+                                       component_files=component_map,
+                                       test_only=args.test_only,
+                                       allow_partial=args.allow_partial)
         else:
             result = installer_checklist(args.installer, args.version, args.sha256,
                                          config=configuration, test_only=args.test_only)

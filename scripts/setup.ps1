@@ -1,4 +1,4 @@
-param([string]$PythonExecutable='python',[string]$CacheDirectory)
+param([string]$PythonExecutable='python',[string]$CacheDirectory,[switch]$CoreOnly)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 if(-not $CacheDirectory){$CacheDirectory=Join-Path $root '.setup-cache'}
@@ -16,13 +16,18 @@ try {
         & $PythonExecutable -m venv $venv
         if($LASTEXITCODE -ne 0){throw 'Virtual environment creation failed.'}
     }
-    & $python -m pip --isolated --cache-dir $CacheDirectory install --no-deps --index-url https://pypi.org/simple -r (Join-Path $root 'requirements.lock.txt')
+    $lockFile=if($CoreOnly){'requirements-core.lock.txt'}else{'requirements.lock.txt'}
+    & $python -m pip --isolated --cache-dir $CacheDirectory install --no-deps --index-url https://pypi.org/simple -r (Join-Path $root $lockFile)
     if($LASTEXITCODE -ne 0){throw 'Dependency installation failed. Existing workspace and configuration were not changed.'}
     & $python -m pip --isolated --cache-dir $CacheDirectory install --index-url https://pypi.org/simple --no-deps -e $root
     if($LASTEXITCODE -ne 0){throw 'Source registration failed.'}
     & $python -m pip check
     if($LASTEXITCODE -ne 0){throw 'Dependency validation failed.'}
-    & $python (Join-Path $PSScriptRoot 'check_environment.py')
+    if($CoreOnly){
+        & $python (Join-Path $PSScriptRoot 'check_environment.py') --lock $lockFile
+    } else {
+        & $python (Join-Path $PSScriptRoot 'check_environment.py')
+    }
     if($LASTEXITCODE -ne 0){throw 'Installed versions or source revisions differ from the release lock.'}
     $config=Join-Path $root 'config.json'
     if(-not(Test-Path -LiteralPath $config)){Copy-Item -LiteralPath (Join-Path $root 'config.example') -Destination $config}

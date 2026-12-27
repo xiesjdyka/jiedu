@@ -359,6 +359,558 @@ class ReleaseToolsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'not readable'):
                 release.authenticode(path)
 
+    def _create_component_dirs(self):
+        from knowledge_bridge import local_ocr
+        ocr_blobs = {
+            name: f'synthetic-onnx-payload-{idx}'.encode('utf-8')
+            for idx, name in enumerate(local_ocr.MODEL_HASHES, 1)
+        }
+        ocr_hashes = {
+            name: hashlib.sha256(blob).hexdigest()
+            for name, blob in ocr_blobs.items()
+        }
+
+        sem_dir = self.root / 'src_semantic_runtime'
+        for pkg in ('numpy', 'lancedb', 'torch', 'sentence_transformers'):
+            p = sem_dir / 'site-packages' / pkg / '__init__.py'
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f'# stub {pkg}\n', 'utf-8')
+        (sem_dir / 'site-packages' / 'wo132d_interop_probe.py').write_text('PROBE = "ok"\n', 'utf-8')
+
+        bge_dir = self.root / 'src_bge_m3'
+        bge_dir.mkdir(parents=True, exist_ok=True)
+        (bge_dir / 'config.json').write_text('{"hidden_size": 1024}\n', 'utf-8')
+        (bge_dir / 'modules.json').write_text('[{"idx": 0}]\n', 'utf-8')
+        (bge_dir / 'model.safetensors').write_bytes(b'SAFETENSORS_SYNTHETIC_WEIGHTS')
+
+        ocr_dir = self.root / 'src_ocr_runtime'
+        (ocr_dir / 'python').mkdir(parents=True, exist_ok=True)
+        (ocr_dir / 'python' / 'python.exe').write_bytes(b'MZ_SYNTHETIC_OCR_PYTHON')
+        (ocr_dir / 'models').mkdir(parents=True, exist_ok=True)
+        for name, blob in ocr_blobs.items():
+            (ocr_dir / 'models' / name).write_bytes(blob)
+
+        return {'semantic_runtime': sem_dir, 'bge_m3': bge_dir, 'ocr_runtime': ocr_dir}, ocr_hashes
+
+    def test_core_lockfile_change_or_omission_requires_full_installer(self):
+        from knowledge_bridge import desktop_update
+        # 1. Presence transition (previous lacks requirements-core.lock.txt, source adds it) -> full installer
+        (self.source / 'requirements-core.lock.txt').write_text('httpx==0.28.1\n', 'utf-8')
+        allow = self.source / 'public-source-files.txt'
+        allow.write_text(allow.read_text('utf-8') + 'requirements-core.lock.txt\n', 'utf-8')
+        with self.assertRaisesRegex(ValueError, 'Core dependencies changed.*full installer'):
+            self.build()
+
+        # 2. Both have matching requirements-core.lock.txt -> program-only build succeeds & includes it
+        (self.previous / 'requirements-core.lock.txt').write_text('httpx==0.28.1\n', 'utf-8')
+        prev_allow = self.previous / 'public-source-files.txt'
+        prev_allow.write_text(prev_allow.read_text('utf-8') + 'requirements-core.lock.txt\n', 'utf-8')
+        pkg = self.build()
+        with zipfile.ZipFile(pkg) as zf:
+            self.assertIn('program/requirements-core.lock.txt', zf.namelist())
+
+        # 3. Byte diff in requirements-core.lock.txt -> rejected by builder AND desktop_update.inspect_package
+        (self.source / 'requirements-core.lock.txt').write_text('httpx==0.28.2\n', 'utf-8')
+        with self.assertRaisesRegex(ValueError, 'Core dependencies changed.*full installer'):
+            builder.build(
+                self.source, self.previous, self.key_path, self.root / 'output2',
+                self.url, self.config['asset_hosts'],
+                runtime_manifest=self.runtime, previous_runtime_manifest=self.runtime,
+                test_only=True, native_exe=self.shell, previous_native_exe=self.previous_shell,
+            )
+
+        # 4. desktop_update.inspect_package rejects omitted or changed requirements-core.lock.txt
+        files_omitted = {'static/app.js': b'new'}
+        manifest_omitted = json.dumps({
+            'format': 'jiedu-program-update-v1', 'version': '2.0.1',
+            'files': {n: hashlib.sha256(v).hexdigest() for n, v in files_omitted.items()},
+        }).encode('utf-8')
+        omitted_pkg = self.root / 'omitted-core-lock.jiedu'
+        with zipfile.ZipFile(omitted_pkg, 'w') as zf:
+            zf.writestr('manifest.json', manifest_omitted)
+            zf.writestr('signature.txt', base64.b64encode(self.key.sign(manifest_omitted)))
+            for n, v in files_omitted.items():
+                zf.writestr('program/' + n, v)
+        with self.assertRaisesRegex(ValueError, '更新运行环境.*完整安装器'):
+            desktop_update.inspect_package(omitted_pkg, self.previous)
+
+        files_changed = {
+            'VERSION': b'2.0.1',
+            'pyproject.toml': b'[project]\nversion="2.0.1"\n',
+            'requirements-core.lock.txt': b'httpx==9.9.9\n',
+        }
+        manifest_changed = json.dumps({
+            'format': 'jiedu-program-update-v1', 'version': '2.0.1',
+            'files': {n: hashlib.sha256(v).hexdigest() for n, v in files_changed.items()},
+        }).encode('utf-8')
+        changed_pkg = self.root / 'changed-core-lock.jiedu'
+        with zipfile.ZipFile(changed_pkg, 'w') as zf:
+            zf.writestr('manifest.json', manifest_changed)
+            zf.writestr('signature.txt', base64.b64encode(self.key.sign(manifest_changed)))
+            for n, v in files_changed.items():
+                zf.writestr('program/' + n, v)
+        with self.assertRaisesRegex(ValueError, '更新运行环境.*完整安装器'):
+            desktop_update.inspect_package(changed_pkg, self.previous)
+
+    def test_pack_component_deterministic_and_rejects_unsafe_inputs(self):
+        from knowledge_bridge import local_ocr
+        dirs, ocr_hashes = self._create_component_dirs()
+
+        with patch.dict(local_ocr.MODEL_HASHES, ocr_hashes, clear=True):
+            # Deterministic packing for all 3 components
+            z1 = builder.pack_component('bge_m3', dirs['bge_m3'], self.root / 'bge1.zip')
+            z2 = builder.pack_component('bge_m3', dirs['bge_m3'], self.root / 'bge2.zip')
+            self.assertEqual(z1['sha256'], z2['sha256'])
+            self.assertEqual(z1['download_bytes'], z2['download_bytes'])
+            self.assertEqual(z1['install_bytes'], z2['install_bytes'])
+
+            sem_info = builder.pack_component('semantic_runtime', dirs['semantic_runtime'], self.root / 'sem.zip')
+            self.assertGreater(sem_info['files'], 0)
+            ocr_info = builder.pack_component('ocr_runtime', dirs['ocr_runtime'], self.root / 'ocr.zip')
+            self.assertGreater(ocr_info['files'], 0)
+
+            # Reject output inside component dir
+            with self.assertRaisesRegex(ValueError, 'outside the component directory'):
+                builder.pack_component('bge_m3', dirs['bge_m3'], dirs['bge_m3'] / 'inside.zip')
+
+            # Reject top-level control markers (.pending-remove / .installed.json)
+            for marker in ('.pending-remove', '.installed.json'):
+                marker_path = dirs['bge_m3'] / marker
+                marker_path.write_text('{}', 'utf-8')
+                try:
+                    with self.assertRaisesRegex(ValueError, 'control marker'):
+                        builder.pack_component('bge_m3', dirs['bge_m3'], self.root / f'bad-{marker}.zip')
+                finally:
+                    marker_path.unlink(missing_ok=True)
+
+            # Reject Windows reserved names (e.g. COM0.txt, CONIN$.txt)
+            reserved = dirs['bge_m3'] / 'COM0.txt'
+            reserved.write_text('bad', 'utf-8')
+            try:
+                with self.assertRaisesRegex(ValueError, 'reserved name'):
+                    builder.pack_component('bge_m3', dirs['bge_m3'], self.root / 'bad-reserved.zip')
+            finally:
+                reserved.unlink(missing_ok=True)
+
+            # Reject OCR model hash mismatch
+            first_model = next(iter(ocr_hashes))
+            orig_bytes = (dirs['ocr_runtime'] / 'models' / first_model).read_bytes()
+            (dirs['ocr_runtime'] / 'models' / first_model).write_bytes(b'corrupted-onnx')
+            try:
+                with self.assertRaisesRegex(ValueError, '校验不通过'):
+                    builder.pack_component('ocr_runtime', dirs['ocr_runtime'], self.root / 'bad-ocr.zip')
+            finally:
+                (dirs['ocr_runtime'] / 'models' / first_model).write_bytes(orig_bytes)
+
+            # Reject linked file inside component tree
+            with patch('knowledge_bridge.package_layout._is_link_or_junction',
+                       side_effect=lambda p: Path(p).name == 'config.json'):
+                with self.assertRaises(ValueError):
+                    builder.pack_component('bge_m3', dirs['bge_m3'], self.root / 'bad-link.zip')
+
+    def test_extensions_manifest_verify_extensions_and_runtime_e2e_interop(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import subprocess
+        import sys
+        from threading import Thread
+        import time
+        from knowledge_bridge import extension_manager as em
+        from knowledge_bridge import local_ocr
+
+        dirs, ocr_hashes = self._create_component_dirs()
+        artifacts = self.root / 'ext_artifacts'
+        artifacts.mkdir()
+
+        with patch.dict(local_ocr.MODEL_HASHES, ocr_hashes, clear=True):
+            packed = {
+                cid: builder.pack_component(cid, dirs[cid], artifacts / f'{cid}.zip')
+                for cid in release.EXTENSION_COMPONENT_IDS
+            }
+
+            # Formal URL rule intersection: non-443 port rejected in formal mode
+            with self.assertRaisesRegex(ValueError, 'port 443'):
+                release.extension_release_url(
+                    'https://github.com:8443/org/repo/releases/download/v1.3.2/ocr.zip',
+                    ['github.com'],
+                    test_only=False,
+                )
+
+            # Start real loopback HTTP server serving the exact packed ZIPs & signed extensions.json
+            served_files = {
+                f'/assets/{cid}.zip': (artifacts / f'{cid}.zip').read_bytes()
+                for cid in release.EXTENSION_COMPONENT_IDS
+            }
+
+            class _Handler(BaseHTTPRequestHandler):
+                def do_GET(self_h):
+                    body = served_files.get(self_h.path)
+                    if body is None:
+                        self_h.send_response(404)
+                        self_h.end_headers()
+                        return
+                    self_h.send_response(200)
+                    self_h.send_header('Content-Type', 'application/octet-stream')
+                    self_h.send_header('Content-Length', str(len(body)))
+                    self_h.send_header('Accept-Ranges', 'bytes')
+                    self_h.end_headers()
+                    self_h.wfile.write(body)
+
+                def log_message(self_h, *_args):
+                    pass
+
+            server = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f'http://127.0.0.1:{server.server_port}'
+            try:
+                ext_cfg = {
+                    'format': release.EXTENSIONS_CONFIG_FORMAT,
+                    'version': '2.0.1',
+                    'channel': 'preview',
+                    'test_only': True,
+                    'asset_hosts': ['127.0.0.1'],
+                    'components': {
+                        cid: {
+                            'version': '2.0.1',
+                            'url': f'{base_url}/assets/{cid}.zip',
+                            'file': str(artifacts / f'{cid}.zip'),
+                        }
+                        for cid in release.EXTENSION_COMPONENT_IDS
+                    },
+                }
+
+                # Partial manifest rejected by default; allowed only with allow_partial=True
+                partial_cfg = {**ext_cfg, 'components': {'ocr_runtime': ext_cfg['components']['ocr_runtime']}}
+                with self.assertRaisesRegex(ValueError, 'all 3 components'):
+                    builder.build_extensions_manifest(
+                        self.source, self.key_path, self.root / 'ext-partial-fail', partial_cfg, test_only=True
+                    )
+                partial_env = builder.build_extensions_manifest(
+                    self.source, self.key_path, self.root / 'ext-partial-ok', partial_cfg,
+                    test_only=True, allow_partial=True,
+                )
+                self.assertTrue(partial_env.is_file())
+
+                # Sign full 3-component extensions.json
+                ext_out = self.root / 'ext-signed'
+                envelope = builder.build_extensions_manifest(
+                    self.source, self.key_path, ext_out, ext_cfg, test_only=True
+                )
+                self.assertEqual(envelope.name, 'extensions.json')
+                served_files['/releases/extensions.json'] = envelope.read_bytes()
+
+                # Verify offline via release.verify_extensions AND CLI verify-extensions
+                cfg_no_files = {
+                    'format': release.FORMAT,
+                    'channel': 'preview',
+                    'test_only': True,
+                    'manifest_url': f'{base_url}/releases/update.json',
+                    'asset_hosts': ['127.0.0.1'],
+                    'installer_asset_url': 'https://updates.example/setup.exe',
+                }
+                # Fail-closed when no local artifacts are supplied
+                with self.assertRaisesRegex(ValueError, 'Local extension archive is required'):
+                    release.verify_extensions(cfg_no_files, self.source, envelope, test_only=True)
+
+                verified = release.verify_extensions(
+                    cfg_no_files, self.source, envelope, artifacts_dir=artifacts, test_only=True
+                )
+                self.assertTrue(verified['offline_checks_passed'])
+                self.assertEqual(set(verified['components']), set(release.EXTENSION_COMPONENT_IDS))
+
+                cfg_file = self.root / 'verify-ext-config.json'
+                cfg_file.write_text(json.dumps(cfg_no_files), 'utf-8')
+                report_file = self.root / 'verify-ext-report.json'
+                with redirect_stdout(StringIO()):
+                    rc = release.main([
+                        'verify-extensions',
+                        '--config', str(cfg_file),
+                        '--previous', str(self.source),
+                        '--envelope', str(envelope),
+                        '--artifacts-dir', str(artifacts),
+                        '--report', str(report_file),
+                        '--test-only',
+                    ])
+                self.assertEqual(rc, 0)
+                self.assertTrue(json.loads(report_file.read_text('utf-8'))['offline_checks_passed'])
+
+                # Tampering local ZIP fails verify_extensions
+                tampered_dir = self.root / 'tampered_artifacts'
+                tampered_dir.mkdir()
+                for cid in release.EXTENSION_COMPONENT_IDS:
+                    (tampered_dir / f'{cid}.zip').write_bytes((artifacts / f'{cid}.zip').read_bytes())
+                (tampered_dir / 'bge_m3.zip').write_bytes(b'PK\x03\x04tampered')
+                with self.assertRaisesRegex(ValueError, 'download_bytes|SHA256'):
+                    release.verify_extensions(
+                        cfg_no_files, self.source, envelope, artifacts_dir=tampered_dir, test_only=True
+                    )
+
+                # Standalone CLI invocation from outside repo root verifies _ensure_tool_source() sys.path fix
+                cli_out = self.root / 'cli-ext-out'
+                cli_cfg_file = self.root / 'cli-ext-cfg.json'
+                cli_cfg_file.write_text(json.dumps({
+                    **ext_cfg,
+                    'components': {
+                        cid: {
+                            'version': '2.0.1',
+                            'url': f'{base_url}/assets/{cid}.zip',
+                            'sha256': packed[cid]['sha256'],
+                            'download_bytes': packed[cid]['download_bytes'],
+                            'install_bytes': packed[cid]['install_bytes'],
+                        }
+                        for cid in release.EXTENSION_COMPONENT_IDS
+                    },
+                }), 'utf-8')
+                sub_env = {k: v for k, v in os.environ.items() if k.upper() != 'PYTHONPATH'}
+                sub_env.update({'PYTHONNOUSERSITE': '1', 'PYTHONUTF8': '1'})
+                proc = subprocess.run(
+                    [
+                        sys.executable, '-B',
+                        str(release.TOOL_SOURCE / 'desktop' / 'build_signed_update.py'),
+                        '--kind', 'extensions-manifest',
+                        '--source', str(self.source),
+                        '--key', str(self.key_path),
+                        '--output', str(cli_out),
+                        '--config', str(cli_cfg_file),
+                        '--test-only',
+                    ],
+                    cwd=str(self.root),
+                    env=sub_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(0, proc.returncode, proc.stderr + proc.stdout)
+                self.assertTrue((cli_out / 'extensions.json').is_file())
+
+                cli_pack_zip = self.root / 'cli-packed-bge.zip'
+                proc_pack = subprocess.run(
+                    [
+                        sys.executable, '-B',
+                        str(release.TOOL_SOURCE / 'desktop' / 'build_signed_update.py'),
+                        '--pack-component', 'bge_m3',
+                        '--component-dir', str(dirs['bge_m3']),
+                        '--output', str(cli_pack_zip),
+                    ],
+                    cwd=str(self.root),
+                    env=sub_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(0, proc_pack.returncode, proc_pack.stderr + proc_pack.stdout)
+                pack_json = json.loads(proc_pack.stdout)
+                self.assertEqual(pack_json['sha256'], packed['bge_m3']['sha256'])
+
+                # TRUE END-TO-END RUNTIME INTEROP: feed built ZIPs + signed extensions.json into ExtensionManager!
+                pkg_root = self.root / 'installed_app' / '.jiedu'
+                prog = pkg_root / 'program'
+                control = pkg_root / 'control'
+                (prog / 'knowledge_bridge').mkdir(parents=True)
+                control.mkdir(parents=True)
+                (pkg_root / 'package.json').write_text(json.dumps({
+                    'format_version': 1,
+                    'layout': 'jiedu-application-v1',
+                    'program': 'program',
+                    'control': 'control',
+                    'python': 'runtime/python/python.exe',
+                    'pythonw': 'runtime/python/pythonw.exe',
+                }), 'utf-8')
+                (prog / 'knowledge_bridge' / 'update-public-key.txt').write_text(
+                    base64.b64encode(self.key.public_key().public_bytes_raw()).decode('ascii'), 'ascii'
+                )
+                (prog / 'knowledge_bridge' / 'update-channel.json').write_text(json.dumps({
+                    'channel': 'preview',
+                    'test_only': True,
+                    'manifest_url': f'{base_url}/releases/update.json',
+                    'extensions_manifest_url': f'{base_url}/releases/extensions.json',
+                    'asset_hosts': ['127.0.0.1'],
+                }), 'utf-8')
+
+                proxy_clear = {k: '' for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy')}
+                with patch.dict(os.environ, proxy_clear, clear=False), \
+                     patch('knowledge_bridge.extension_manager.semantic_runtime_available', return_value=True):
+                    mgr = em.ExtensionManager(prog, local_data=control)
+                    try:
+                        refreshed = mgr.refresh_manifest(network_mode='direct')
+                        self.assertEqual('verified', refreshed['manifest_state'], refreshed)
+
+                        for ext_id in ('ocr', 'semantic'):
+                            mgr.start_install(ext_id, network_mode='direct')
+                            deadline = time.monotonic() + 20.0
+                            st = mgr.status()
+                            while time.monotonic() < deadline:
+                                t = st.get('task') or {}
+                                if t.get('state') in {'completed', 'failed', 'cancelled'}:
+                                    break
+                                time.sleep(0.05)
+                                st = mgr.status()
+                            self.assertEqual('completed', (st.get('task') or {}).get('state'), st)
+                            ext_row = next(e for e in st['extensions'] if e['id'] == ext_id)
+                            self.assertEqual('installed', ext_row['state'], ext_row)
+                            self.assertTrue(ext_row['ready'], ext_row)
+                            for comp in ext_row['components']:
+                                self.assertEqual('downloaded', comp['origin'], comp)
+                    finally:
+                        mgr.close()
+                        from knowledge_bridge.package_layout import unmount_semantic_runtime
+                        unmount_semantic_runtime(prog)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_extensions_audit_hardening_regressions(self):
+        import sys
+        from knowledge_bridge import local_ocr
+        dirs, ocr_hashes = self._create_component_dirs()
+        artifacts = self.root / 'hardening_artifacts'
+        artifacts.mkdir()
+
+        # P1-1: ensure_tool_source promotes TOOL_SOURCE to sys.path[0] even if present later
+        orig_path = list(sys.path)
+        try:
+            sys.path[:] = [str(self.root), str(release.TOOL_SOURCE)]
+            release.ensure_tool_source()
+            self.assertEqual(Path(sys.path[0]).resolve(), release.TOOL_SOURCE)
+        finally:
+            sys.path[:] = orig_path
+
+        # P1-2: inspect_extension_archive distinguishes site-packages files vs subdirs
+        bad_sem_zip = artifacts / 'bad_sem.zip'
+        with zipfile.ZipFile(bad_sem_zip, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr('site-packages/numpy', b'not-a-dir')
+            zf.writestr('site-packages/lancedb/__init__.py', b'')
+            zf.writestr('site-packages/torch.py/fake.txt', b'not-a-file')
+            zf.writestr('site-packages/sentence_transformers/__init__.py', b'')
+        with self.assertRaisesRegex(ValueError, 'numpy.*torch'):
+            release.inspect_extension_archive('semantic_runtime', bad_sem_zip)
+
+        with patch.dict(local_ocr.MODEL_HASHES, ocr_hashes, clear=True):
+            bge_info = builder.pack_component('bge_m3', dirs['bge_m3'], artifacts / 'bge_m3.zip')
+            ocr_info = builder.pack_component('ocr_runtime', dirs['ocr_runtime'], artifacts / 'ocr_runtime.zip')
+
+            # P1-3: verify_extensions rejects prerelease version on stable channel
+            stable_payload = json.dumps({
+                'format': release.EXTENSIONS_MANIFEST_FORMAT,
+                'version': '2.0.1-rc.1',
+                'channel': 'stable',
+                'test_only': True,
+                'expires_at': (datetime.now(timezone.utc) + timedelta(days=7)).isoformat(),
+                'components': {
+                    'bge_m3': {
+                        'id': 'bge_m3', 'version': '2.0.1',
+                        'url': 'https://updates.example/bge_m3.zip',
+                        'sha256': bge_info['sha256'],
+                        'download_bytes': bge_info['download_bytes'],
+                        'install_bytes': bge_info['install_bytes'],
+                    },
+                },
+            }, separators=(',', ':')).encode('utf-8')
+            stable_env = self.root / 'stable-prerelease.json'
+            stable_env.write_text(json.dumps({
+                'payload': base64.b64encode(stable_payload).decode('ascii'),
+                'signature': base64.b64encode(self.key.sign(stable_payload)).decode('ascii'),
+            }), 'utf-8')
+            stable_cfg = {
+                'format': release.FORMAT, 'channel': 'stable', 'test_only': True,
+                'manifest_url': 'https://updates.example/update.json',
+                'asset_hosts': ['updates.example'],
+                'installer_asset_url': 'https://updates.example/setup.exe',
+            }
+            with self.assertRaisesRegex(ValueError, 'prerelease'):
+                release.verify_extensions(
+                    stable_cfg, self.source, stable_env,
+                    artifacts_dir=artifacts, test_only=True, allow_partial=True,
+                )
+
+            # P1-4: verify_extensions enforces component-set and version equality with EXTENSIONS_CONFIG_FORMAT
+            bge_cfg = {
+                'format': release.EXTENSIONS_CONFIG_FORMAT, 'version': '2.0.1',
+                'channel': 'preview', 'test_only': True, 'asset_hosts': ['updates.example'],
+                'components': {
+                    'bge_m3': {
+                        'version': '2.0.1',
+                        'url': 'https://updates.example/bge_m3.zip',
+                        'file': str(artifacts / 'bge_m3.zip'),
+                    },
+                },
+            }
+            bge_env = builder.build_extensions_manifest(
+                self.source, self.key_path, self.root / 'p14-bge', bge_cfg, test_only=True, allow_partial=True
+            )
+            mismatch_comp_cfg = {
+                **bge_cfg,
+                'components': {
+                    'ocr_runtime': {
+                        'version': '2.0.1',
+                        'url': 'https://updates.example/ocr_runtime.zip',
+                        'file': str(artifacts / 'ocr_runtime.zip'),
+                    },
+                },
+            }
+            with self.assertRaisesRegex(ValueError, 'component set differs'):
+                release.verify_extensions(
+                    mismatch_comp_cfg, self.source, bge_env, test_only=True, allow_partial=True
+                )
+            mismatch_ver_cfg = {**bge_cfg, 'version': '9.9.9'}
+            with self.assertRaisesRegex(ValueError, 'manifest version differs'):
+                release.verify_extensions(
+                    mismatch_ver_cfg, self.source, bge_env, test_only=True, allow_partial=True
+                )
+            mismatch_comp_ver_cfg = {
+                **bge_cfg,
+                'components': {'bge_m3': {**bge_cfg['components']['bge_m3'], 'version': '9.9.9'}},
+            }
+            with self.assertRaisesRegex(ValueError, 'component version differs'):
+                release.verify_extensions(
+                    mismatch_comp_ver_cfg, self.source, bge_env, test_only=True, allow_partial=True
+                )
+
+            # P1-5: Windows drive-relative filename (C:evil.zip) rejected in --artifacts-dir lookup
+            drive_payload = json.dumps({
+                'format': release.EXTENSIONS_MANIFEST_FORMAT,
+                'version': '2.0.1', 'channel': 'preview', 'test_only': True,
+                'expires_at': (datetime.now(timezone.utc) + timedelta(days=7)).isoformat(),
+                'components': {
+                    'bge_m3': {
+                        'id': 'bge_m3', 'version': '2.0.1',
+                        'url': 'https://updates.example/C:evil.zip',
+                        'sha256': bge_info['sha256'],
+                        'download_bytes': bge_info['download_bytes'],
+                        'install_bytes': bge_info['install_bytes'],
+                    },
+                },
+            }, separators=(',', ':')).encode('utf-8')
+            drive_env = self.root / 'drive-escape.json'
+            drive_env.write_text(json.dumps({
+                'payload': base64.b64encode(drive_payload).decode('ascii'),
+                'signature': base64.b64encode(self.key.sign(drive_payload)).decode('ascii'),
+            }), 'utf-8')
+            preview_cfg = {**stable_cfg, 'channel': 'preview'}
+            with self.assertRaisesRegex(ValueError, 'derive artifact filename'):
+                release.verify_extensions(
+                    preview_cfg, self.source, drive_env,
+                    artifacts_dir=artifacts, test_only=True, allow_partial=True,
+                )
+
+            # P2-5: Non-string file or bool download_bytes raises ValueError (not TypeError)
+            bad_file_cfg = {
+                **bge_cfg,
+                'components': {'bge_m3': {**bge_cfg['components']['bge_m3'], 'file': 123}},
+            }
+            with self.assertRaisesRegex(ValueError, 'nonempty string'):
+                builder.build_extensions_manifest(
+                    self.source, self.key_path, self.root / 'p25-file', bad_file_cfg, test_only=True, allow_partial=True
+                )
+            bad_bool_cfg = {
+                **bge_cfg,
+                'components': {'bge_m3': {**bge_cfg['components']['bge_m3'], 'download_bytes': True}},
+            }
+            with self.assertRaisesRegex(ValueError, 'download_bytes'):
+                builder.build_extensions_manifest(
+                    self.source, self.key_path, self.root / 'p25-bool', bad_bool_cfg, test_only=True, allow_partial=True
+                )
+
 
 if __name__ == '__main__':
     unittest.main()
