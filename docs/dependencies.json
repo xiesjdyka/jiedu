@@ -316,15 +316,6 @@
     },
     {
       "ecosystem": "Python",
-      "name": "llvmlite",
-      "version": "0.48.0",
-      "license_expression": "BSD-2-Clause AND Apache-2.0 WITH LLVM-exception",
-      "license": null,
-      "classifiers": [],
-      "metadata_url": "https://pypi.org/pypi/llvmlite/0.48.0/json"
-    },
-    {
-      "ecosystem": "Python",
       "name": "markdown-it-py",
       "version": "4.2.0",
       "license_expression": null,
@@ -407,17 +398,6 @@
     },
     {
       "ecosystem": "Python",
-      "name": "numba",
-      "version": "0.66.0",
-      "license_expression": null,
-      "license": "BSD",
-      "classifiers": [
-        "License :: OSI Approved :: BSD License"
-      ],
-      "metadata_url": "https://pypi.org/pypi/numba/0.66.0/json"
-    },
-    {
-      "ecosystem": "Python",
       "name": "numpy",
       "version": "2.4.6",
       "license_expression": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
@@ -496,15 +476,6 @@
       "license": null,
       "classifiers": [],
       "metadata_url": "https://pypi.org/pypi/PyJWT/2.13.0/json"
-    },
-    {
-      "ecosystem": "Python",
-      "name": "pynndescent",
-      "version": "0.6.0",
-      "license_expression": "BSD-2-Clause",
-      "license": null,
-      "classifiers": [],
-      "metadata_url": "https://pypi.org/pypi/pynndescent/0.6.0/json"
     },
     {
       "ecosystem": "Python",
@@ -782,17 +753,6 @@
       "license": null,
       "classifiers": [],
       "metadata_url": "https://pypi.org/pypi/typing_extensions/4.16.0/json"
-    },
-    {
-      "ecosystem": "Python",
-      "name": "umap-learn",
-      "version": "0.5.12",
-      "license_expression": null,
-      "license": "BSD",
-      "classifiers": [
-        "License :: OSI Approved"
-      ],
-      "metadata_url": "https://pypi.org/pypi/umap-learn/0.5.12/json"
     },
     {
       "ecosystem": "Python",

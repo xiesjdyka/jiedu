@@ -1,12 +1,24 @@
 # 界渡全历史真实演进编年史（CHANGELOG）
 
-> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.3.1`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
+> **时间公证说明**：为确保每一次演进都有据可查、可独立核验，本文件第一部分中的每一个正式版本（`v1.1.0` – `v1.3.2`）均附带 **GitHub 原生 Release Tag 链接**与精确 **GitHub Commit 链接**——点击即可在 GitHub 页面直接核验服务端记录的提交时间与完整代码变更，所有时间均同步换算为北京时间（`UTC+8`）。
 >
 > 第二部分记录的是 `v1.1.0` 首次剥离私人资料开源之前的本地原型孵化期（`2026-07` – `2026-10`），如实标注来源于早期本地构建与开发提交留档，不冒充公开仓库早期提交。
 
 ---
 
-## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.3.1`）
+## 第一部分：公开仓库可核验演进记录（`v1.1.0` – `v1.3.2`）
+
+### 里程碑十：1.3.2 轻装拆包、壳体解耦与可选扩展包体系（2026-12-27）
+
+#### `v1.3.2` · `2026-12-27`（完整安装器全量换壳 + 精简核心与 3 扩展包按需安装）
+- **GitHub 核验**：[Release `1.3.2`](https://github.com/xiesjdyka/jiedu/releases/tag/1.3.2) · 控制区解耦 [`0fed54c`](https://github.com/xiesjdyka/jiedu/commit/0fed54c) · 动态端口与 Tauri ACL [`9f35ec2`](https://github.com/xiesjdyka/jiedu/commit/9f35ec2) · 精简核心无 ML 止血 [`29e29d7`](https://github.com/xiesjdyka/jiedu/commit/29e29d7) · 可选扩展管理器 [`949a6e8`](https://github.com/xiesjdyka/jiedu/commit/949a6e8) · 拆包锁定与 CI 门禁 [`6972c3d`](https://github.com/xiesjdyka/jiedu/commit/6972c3d) · 前端 Wave 1+2 [`d4767bc`](https://github.com/xiesjdyka/jiedu/commit/d4767bc)
+- **首装瘦身至 50 MB 级精简核心与全仓无 ML 零崩溃**：拆分 `requirements-core.lock.txt`（50 项精简核心）与 `requirements-semantic.lock.txt`（34 项语义增量，剔除 4 项 UMAP 栈并回退 `sklearn.PCA`）；`desktop/installer.iss` 改为仅拉取精简核心 Python 运行时 `jiedu-python-core-3.13.16.zip`；全仓清零顶层 ML/OCR 重导入并修补 7 处后台空转，`anydoc` PDF 文本层支持无 OCR 降级提取，FTS5 检索开箱即用；CI 新增 `slim-core-check` 物理无 ML 独立门禁。
+- **软件内可选扩展包管理与 1.3.1 老用户零重下硬链继承**：新增 `knowledge_bridge/extension_manager.py` 与 6 项 `/api/extensions*` 路由（全仓 HTTP 路由扩展至 `275` 项），支持通过双 Ed25519 签名清单（`update.json` + `extensions.json`）在软件内按需下载、断点续传（Range 206）、安全解压、热挂载及卸载 `semantic_runtime`、`bge_m3` 与 `ocr_runtime` 三项扩展；从 `1.3.1` 升级的老用户自动通过只读 NTFS 硬链零重下继承本地已有模型与 OCR 资源（~2.64 GB）。
+- **控制目录迁回原生 `.jiedu/control` 与更新仓脱耦**：将控制目录锚点迁回安装目录 `.jiedu/control` 且凭据收拢于控制区内零顶层污染；兼容旧外部 MCP `KNOWLEDGE_BRIDGE_LOCAL_DATA` 透明重定向；`update_store` 脱离已删除旧知识库实现自愈，Rust 桌面壳补齐 `update_stop` 竞态护栏。
+- **8765 优先动态端口协商与 Tauri 1.3.2 动态 ACL**：落地 8765 优先 + 确定性端口协商与全链路 `active_console_port` 对齐；加固 `process_runtime.py:matches()` 白名单与 `wait_update_stop` 活体端口核验；Tauri 桌面壳（`1.3.2` / `1.3.2.0`）改为延后动态 `add_capability` 与 `theme_script` 解耦。
+- **更新完成弹窗双主题重塑与全站缺失扩展轻引导**：重塑 `#updateNotice` 深浅及无边框双主题样式并单源收口至 `static/shell.css`（全站 `!important` 净减至 `1691`）；新增设置页扩展包管理卡片（`static/extensions.js`）、修复 `update-notice.js` 版本区间与 `-rc.N` 解析并补全 `1.3.0 / 1.3.1 / 1.3.2` 亮点；全站补齐缺失语义/OCR 扩展轻引导，静态缓存升级至 `?v=b4-r12`。
+
+---
 
 ### 里程碑九：1.3.0 全量换壳架构升级与 1.3.1 稳定性加固（2026-12-20 – 2026-12-24）
 

@@ -146,6 +146,7 @@ knowledge_bridge/encoder_service.py
 knowledge_bridge/evidence_index.py
 knowledge_bridge/evidence_storage.py
 knowledge_bridge/evidence_updates.py
+knowledge_bridge/extension_manager.py
 knowledge_bridge/file_browser.py
 knowledge_bridge/four_local_collectors.py
 knowledge_bridge/full_installer_update.py
@@ -244,6 +245,8 @@ memory_compiler/schema.py
 ocr-resources.lock.json
 public-source-files.txt
 pyproject.toml
+requirements-core.lock.txt
+requirements-semantic.lock.txt
 requirements.lock.txt
 scripts/audit_tool_payload_history.py
 scripts/build-desktop.ps1
@@ -268,6 +271,7 @@ static/client-state.js
 static/codex-archive.js
 static/desktop-frame.js
 static/diagnostics.js
+static/extensions.js
 static/home-studio.js
 static/home.css
 static/index.html
@@ -383,6 +387,7 @@ tests/test_encoder_service.py
 tests/test_evidence_security.py
 tests/test_evidence_selection_reconcile.py
 tests/test_evidence_storage.py
+tests/test_extension_manager.py
 tests/test_file_ranges.py
 tests/test_format_summary_cache.py
 tests/test_four_local_collectors.py

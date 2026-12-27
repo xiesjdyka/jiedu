@@ -1,3 +1,7 @@
+# 1.3.2 发布状态
+
+完成全量换壳与轻装拆包架构升级（精简核心完整安装器 + 3 个 Ed25519 签名可选扩展包 + 双签名清单 `update.json` / `extensions.json`）：拆分 50 项精简核心与 34 项语义增量依赖（剔除 4 项 UMAP 栈），首装仅拉取精简核心 Python 运行时，语义搜索与离线 OCR 扩展改为软件内按需安装（1.3.1 老用户自动只读 NTFS 硬链零重下继承已有模型与 OCR）；控制目录锚点迁回原生 `.jiedu/control` 并解耦 `update_store`、兼容旧 MCP 环境变量透明重定向；落地 8765 优先动态端口协商与 Tauri `1.3.2` 动态 ACL；前端重塑更新完成弹窗双主题、接入设置页扩展包管理卡片与全站缺失扩展轻引导，CI 新增 `slim-core-check` 物理无 ML 独立门禁。详见 [GitHub Release `1.3.2`](https://github.com/xiesjdyka/jiedu/releases/tag/1.3.2) 与 [全历史演进编年史](../CHANGELOG.md)。
+
 # 1.3.1 发布状态
 
 完成 1.3.1 稳定性与边界加固（程序热更新，保留 `1.3.0` Tauri 无边框原生桌面外壳）：兼容 Claude 桌面端 `3.2.hub` 缓存并在全不可读时输出明确升级告警；Antigravity 阻断纯助手空壳入档并实现存量 `user_count==0` 空壳持久化无损隐藏；补齐 FTS5 分目录/项目下推过滤、CTE 精确扫描计数与 `dirty_files` 提权；扩展 MCP 检索 JSON/转义引号/标题脱敏并上线通用 MCP 握手 `instructions` 与一次性 `bootstrap_hint`；`Writer.apply`/`undo` 新增 `audit.pending.jsonl` 延迟审计队列与因果保序自愈；新增工作区强绑定 `inbox_organize_prompt`（`99_收件箱/` 归位整理）及前端收口修复，CI `source-install` 升级为 Python `3.12` + `3.13` 双版本并行矩阵。详见 [GitHub Release `1.3.1`](https://github.com/xiesjdyka/jiedu/releases/tag/1.3.1) 与 [全历史演进编年史](../CHANGELOG.md)。

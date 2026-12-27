@@ -94,7 +94,7 @@ jobs:
 
           core_mods = (
               "anydoc", "httpx", "packaging", "fastapi", "uvicorn", "mcp",
-              "cryptography", "filelock", "pydantic", "yaml", "multipart",
+              "cryptography", "filelock", "pydantic", "yaml", "python_multipart",
               "watchdog", "dateutil", "brotli", "zstd",
               "ccl_chromium_reader", "ccl_simplesnappy", "win32api",
           )
