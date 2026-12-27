@@ -6,14 +6,20 @@
   let installation = null, health = null, checks = null, polls = 0;
   const $ = selector => panel.querySelector(selector);
   const labels = {codex:'ChatGPT 工作（Codex）', hermes:'Hermes'};
-  const versionParts = value => String(value || '').split('.').map(x => Number(x) || 0);
+  /* 1.3.2-rc.1 这类预发布版按 1.3.2 算 */
+  const versionParts = value => String(value || '').split('-')[0].split('.').map(x => Number(x) || 0);
   const older = (left, right) => { const a=versionParts(left),b=versionParts(right); for(let i=0;i<3;i++){if((a[i]||0)!==(b[i]||0))return (a[i]||0)<(b[i]||0)}return false };
   const visibleChanges = notice => {
-    const previous = notice.previous_version;
+    const previous = notice.previous_version, current = notice.version;
+    /* 只列「比之前新、又不超过当前版本」的亮点：回看旧版时不会混进以后的内容 */
+    const included = ver => (!previous || older(previous, ver)) && (!current || !older(current, ver));
     const rows = [];
-    if (!previous || older(previous,'1.1.5')) rows.push('可读取的本机聊天历史会显示补齐进度；普通文件也能单独建立检索。');
-    if (!previous || older(previous,'1.1.6')) rows.push('更新后会核对本机功能与保留的设置，告诉你哪些仍需决定。','知识 Wiki 增加用途、模型选择和每日整理说明。','已接入历史全部补齐并无待核对项后，可复制提炼母档指令。','可为当前工作区生成、修改并保存新会话启动提示词。');
-    if (!previous || older(previous,'1.1.7')) rows.push('Codex 和 Hermes 增加快捷接入卡，归档详细状态默认折叠，仍可随时展开。');
+    if (included('1.1.5')) rows.push('可读取的本机聊天历史会显示补齐进度；普通文件也能单独建立检索。');
+    if (included('1.1.6')) rows.push('更新后会核对本机功能与保留的设置，告诉你哪些仍需决定。','知识 Wiki 增加用途、模型选择和每日整理说明。','已接入历史全部补齐并无待核对项后，可复制提炼母档指令。','可为当前工作区生成、修改并保存新会话启动提示词。');
+    if (included('1.1.7')) rows.push('Codex 和 Hermes 增加快捷接入卡，归档详细状态默认折叠，仍可随时展开。');
+    if (included('1.3.0')) rows.push('管家支持多协议 API 预设、思考强度分档，以及拖入本地文档和图片一起提问。','已有知识库之间支持不重启平滑切换；检索升级为全范围全文段落索引（FTS5）。','超过 50 MB 的大附件新增冷仓待确认队列，原件与空间占用更可控。');
+    if (included('1.3.1')) rows.push('兼容新版 Claude 桌面端聊天记录格式，自动隐藏空白子代理会话且不删原文。','知识整理新增「收件箱独立资料归位」指引，检索过滤与写入自愈更稳定。');
+    if (included('1.3.2')) rows.push('安装包大幅瘦身：默认安装精简核心（支持全文检索与文本型 PDF 读取），语义搜索与离线 OCR 可在「设置 → 可选扩展包」按需下载或卸载。','老版本升级可自动复用已有语义模型与 OCR 资源，无需重复下载；本地端口冲突时自动协商，不再启动失败。','更新完成弹窗焕新深浅双主题，旧版配置与知识库位置自动无损迁移。');
     return rows;
   };
   function sourcePresent(source, client) {
@@ -51,6 +57,7 @@
     const ordinaryCount=indexData?.content_markdown_count ?? indexData?.markdown_count ?? indexData?.scan?.markdown_count;
     if (ordinaryCount === 0) facts.push({kind:'ok',text:'当前工作区还没有普通资料；暂时无需建立检索。'});
     else if (indexData?.workspace_index?.vector_ready === true) facts.push({kind:'ok',text:'普通资料已能按关键词和意思搜索。'});
+    else if (indexData?.workspace_index?.ready === true && indexData.workspace_index.extension_required === true) facts.push({kind:'optional',text:'普通资料已能按字词搜索；想按意思搜索，可在「设置 → 可选扩展包」安装语义搜索增强包。'});
     else if (indexData?.workspace_index?.ready === true) facts.push({kind:'optional',text:'普通资料已能按关键词搜索；想按意思搜索，可在“知识”页建立语义索引。'});
     else if (ordinaryCount > 0 && indexData?.workspace_index) facts.push({kind:'needs-choice',text:'工作区已有普通资料，检索尚未建立；需要时可在“知识”页建立索引。'});
     else facts.push({kind:'unknown',text:'资料检索状态暂时无法确认；稍后可重新检查。'});
@@ -71,6 +78,7 @@
   }
   async function refresh() {
     $('#updateNoticeCheck').textContent='正在检查本机来源、资料检索和现有权限…';
+    delete $('#updateNoticeCheck').dataset.tone;
     $('#updateNoticeRetry').disabled=true;
     const results=await Promise.allSettled([
       api('/api/local-sources/status?t='+Date.now(),{ttl:0,force:true,scope:'health'}),
@@ -80,6 +88,8 @@
     checks=summarize(installation,results);
     rows($('#updateNoticeFacts'),checks.facts);
     $('#updateNoticeCheck').textContent=checks.unknown?'有些状态暂时无法确认。你可以继续使用，稍后再检查。':checks.needsChoice?'有连接或检索需要检查；你原来的设置已保留。':checks.optional?'已可使用；按意思搜索可以稍后设置。':checks.preserved?'更新已生效；原有暂停和权限选择已保留，无需操作。':'已生效，无需操作。';
+    /* 横条颜色跟着结论走：要你处理 → 黄，暂时确认不了 → 灰，其余 → 绿 */
+    $('#updateNoticeCheck').dataset.tone=checks.needsChoice?'warn':checks.unknown?'unknown':'ok';
     $('#updateNoticePromptWrap').hidden=!checks.prompt;
     $('#updateNoticePrompt').value=checks.prompt;
     $('#updateNoticeTechnical').textContent=`本机已安装 ${installation.version}；此前版本 ${installation.previous_version||'无法确认'}。检测到：${checks.found.join('、')||'暂无'}。仅核对状态，未更改权限、资料、归档范围或进度。`;

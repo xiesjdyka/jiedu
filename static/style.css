@@ -1888,17 +1888,9 @@ html[data-theme] .permission-row select,
 .codex-import-summary strong { overflow-wrap: anywhere }
 .codex-import-progress progress { width: 100%; height: 9px; accent-color: var(--accent) }
 
-/* .first-run */
-.first-run-guide[hidden] { display: none }
-.first-run-card h1 { font-size: clamp(27px,4vw,42px); margin: 9px 0 12px }
-.first-run-actions button:disabled { opacity: .5 }
+/* .first-run：启动时先盖住主界面，等安装状态确认后再显示 */
 .first-run-pending > .sidebar, .first-run-pending > main { visibility: hidden }
 .first-run-pending .brand-sequence.done { display: grid; opacity: 1; visibility: visible; pointer-events: none }
-html[data-theme="mist"] .first-run-guide.update-summary-guide {
-  background: rgba(226,229,237,.72) !important;
-  backdrop-filter: blur(10px) saturate(1.05);
-  color: var(--text);
-}
 
 /* .archive-progress */
 .archive-progress-title { display: flex; justify-content: space-between; gap: 16px; align-items: start }
@@ -1907,33 +1899,6 @@ html[data-theme="mist"] .first-run-guide.update-summary-guide {
 @media (max-width:700px) {
   .archive-progress-grid { grid-template-columns: 1fr }
   .archive-progress-title { display: block }
-}
-
-/* .update-summary */
-.update-summary-guide { backdrop-filter: blur(8px) }
-.update-summary-card h1 { font-size: clamp(25px,3vw,34px) }
-.update-summary-details summary { cursor: pointer; min-height: 44px; display: flex; align-items: center }
-.update-summary-card .first-run-actions button { min-height: 44px }
-html[data-theme="mist"] .update-summary-guide .first-run-card {
-  background: linear-gradient(180deg,#fbfbfd,#f4f5f8) !important;
-  border: 1px solid rgba(28,32,48,.1) !important;
-  box-shadow: 0 30px 80px -30px rgba(30,36,70,.35),0 1px 0 rgba(255,255,255,.9) inset !important;
-  color: var(--text);
-}
-html[data-theme="mist"] .update-summary-guide .first-run-card > p, html[data-theme="mist"] #updateNoticeIntro { color: var(--text-2) !important }
-html[data-theme="mist"] .update-summary-guide .access-kicker { color: var(--muted) !important }
-html[data-theme="mist"] .update-summary-guide .update-summary-list li::marker { color: var(--accent) }
-html[data-theme="mist"] .update-summary-guide .update-summary-facts p:is(.needs-choice,.preserved,.optional) { border-left-color: #c7953a !important }
-html[data-theme="mist"] .update-summary-guide .update-summary-facts p.unknown { border-left-color: #8f99ab !important }
-html[data-theme="mist"] .update-summary-guide .update-summary-prompt { border-top: 1px solid rgba(28,32,48,.1) !important }
-html[data-theme="mist"] .update-summary-guide .first-run-card textarea {
-  background: #fff !important;
-  border: 1px solid rgba(28,32,48,.14) !important;
-  color: var(--text) !important;
-}
-html[data-theme="mist"] .update-summary-guide .first-run-card textarea:focus {
-  outline: 2px solid color-mix(in srgb,var(--accent) 45%,transparent);
-  outline-offset: 1px;
 }
 
 /* .update-notice */
@@ -2044,9 +2009,6 @@ html[data-theme] .home-onboarding > summary, html[data-theme] .search-advanced >
 
 /* .hermes-history */
 .hermes-history-confirm::backdrop { background: var(--card) }
-
-/* .update-summary */
-.update-summary-card #updateNoticeSaveState { margin: 10px 0 0; font-size: 13px; color: var(--text-2) }
 
 /* .brand-sequence */
 .brand-sequence #enterJiedu {

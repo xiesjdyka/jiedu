@@ -1812,21 +1812,6 @@ html[data-theme] #wikiHub .wiki-group-card { background: var(--card) }
 /* .wiki-daily */
 .wiki-daily-name { margin-top: 24px }
 
-/* .first-run */
-.first-run-card textarea {
-  display: block;
-  width: 100%;
-  resize: vertical;
-  padding: 17px;
-  border: 1px solid rgba(185,218,213,.25);
-  border-radius: 12px;
-  background: #0b1920;
-  color: #d9e8e5;
-  font: 13px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;
-  height: min(25vh,230px);
-  min-height: 150px;
-}
-
 /* #codexArchiveStatus */
 #codexArchiveStatus details { margin-top: 18px }
 #codexArchiveStatus summary { cursor: pointer; padding: 10px 0 }
@@ -1838,10 +1823,6 @@ html[data-theme] #wikiHub .wiki-group-card { background: var(--card) }
 
 /* .knowledge-base */
 #codexArchiveStatus .knowledge-base-actions { flex-wrap: wrap }
-
-/* .update-summary */
-.update-summary-prompt textarea { min-height: 108px; height: 140px }
-.update-summary-details { margin-top: 15px }
 
 /* .prompt-workflow */
 .prompt-workflow-card textarea { display: block; width: 100%; min-height: 160px; max-height: 360px; resize: vertical }

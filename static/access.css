@@ -470,13 +470,6 @@ html[data-theme] .async-state.loading.jd-skel {
 /* .codex-import */
 .codex-import-heading small, .codex-import-note { color: var(--muted); font-size: 13px; line-height: 1.8 }
 
-/* .first-run */
-.first-run-card > p { color: #adc3c2; line-height: 1.7 }
-.first-run-actions button { min-height: 42px }
-@media (max-width:600px) {
-  .first-run-actions button { flex: 1 1 100% }
-}
-
 /* .archive-progress */
 .archive-progress-title h2, .archive-progress-overview > h2 { margin: 0 0 6px; font-size: 21px }
 .archive-progress-title p, .archive-progress-overview > p { margin: 0 0 18px; color: var(--muted) }
@@ -488,11 +481,6 @@ html[data-theme] .async-state.loading.jd-skel {
 .hermes-history-confirm h2 { margin: 0 0 16px; font-size: 20px; font-weight: 500 }
 .hermes-history-confirm p { font-size: 14px; line-height: 1.8; color: var(--text-2) }
 .hermes-history-panel p { line-height: 1.7; font-size: 13px; color: var(--text-2) }
-
-/* .update-summary */
-.update-summary-facts p { margin: 0; padding: 10px 13px; border-radius: 6px; line-height: 1.6 }
-.update-summary-prompt p { line-height: 1.6 }
-.update-summary-details p { margin: 4px 0; line-height: 1.6 }
 
 /* .update-notice */
 .update-notice-settings h2 { margin: 0 0 4px; font-size: 17px }

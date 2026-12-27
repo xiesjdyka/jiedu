@@ -734,13 +734,6 @@ html[data-theme] .archive-progress-card label, html[data-theme] .archive-progres
 /* .hermes-history */
 html[data-theme] .hermes-history-confirm { box-shadow: 0 10px 30px -18px rgba(110,85,60,.25) }
 
-/* .update-summary */
-html[data-theme] .update-summary-check { background: var(--surface-2); color: var(--text); border: 1px solid var(--line) }
-html[data-theme] .update-summary-list { color: var(--text) }
-html[data-theme] .update-summary-facts p { background: var(--surface-2); color: var(--text); border-left: 3px solid var(--line) }
-html[data-theme] .update-summary-prompt { border-top: 1px solid var(--line) }
-html[data-theme] .update-summary-prompt p, html[data-theme] .update-summary-details { color: var(--text-2) }
-
 /* .update-notice */
 html[data-theme] .update-notice-settings { background: var(--surface-2) }
 
@@ -1795,25 +1788,6 @@ html[data-theme] .local-chat-issue.is-soft {
   background: color-mix(in srgb,var(--text) 4%,transparent);
 }
 
-/* .update-summary */
-html[data-theme="mist"] .update-summary-guide .update-summary-check {
-  background: #fff !important;
-  border: 1px solid rgba(28,32,48,.1) !important;
-  color: var(--text) !important;
-}
-html[data-theme="mist"] .update-summary-guide .update-summary-list { color: var(--text) !important }
-html[data-theme="mist"] .update-summary-guide .update-summary-prompt p,
-html[data-theme="mist"] .update-summary-guide .update-summary-details,
-html[data-theme="mist"] .update-summary-card #updateNoticeSaveState,
-html[data-theme="mist"] #updateNoticeTechnical {
-  color: var(--text-2) !important;
-}
-html[data-theme="mist"] .update-summary-guide .primary {
-  background: var(--accent) !important;
-  border-color: transparent !important;
-  color: #fff !important;
-}
-
 /* .se-folder */
 html[data-theme] .se-folder {
   display: flex;
@@ -2005,9 +1979,6 @@ html[data-theme] .visual-loading { color: transparent; background: var(--card) !
 /* .kn-related */
 button.kn-related-chip:hover { border-color: var(--line-hot) !important; background: var(--surface-3,var(--surface-2)) !important }
 html[data-theme] .kn-related-chip.is-old b { color: var(--text-2); font-weight: 500 }
-
-/* .update-summary */
-html[data-theme="mist"] .update-summary-guide .first-run-card :is(h1,h2,label,strong,b) { color: var(--text) }
 
 /* .desktop-titlebar */
 .desktop-titlebar { display: none }
@@ -2388,19 +2359,8 @@ html[data-theme] .auto-merge-timeline .amt-btn {
   white-space: nowrap;
 }
 
-/* .update-summary */
-html[data-theme="mist"] .update-summary-guide :is(.secondary,.copy-button) {
-  background: #fff !important;
-  border: 1px solid rgba(28,32,48,.14) !important;
-  color: var(--text) !important;
-  box-shadow: 0 1px 2px rgba(30,36,70,.06) !important;
-}
-
 /* .auto-merge */
 html[data-theme] .auto-merge-timeline .amt-btn:hover:not(:disabled) { background: var(--surface-2) !important }
-
-/* .update-summary */
-html[data-theme="mist"] .update-summary-guide :is(.secondary,.copy-button):hover:not(:disabled) { background: #f1f2f6 !important }
 
 /* .auto-merge */
 html[data-theme] .auto-merge-timeline .amt-btn.is-undo { border-color: transparent !important; color: var(--text-2) !important }
@@ -2542,3 +2502,120 @@ html[data-theme] .workspace-switch-note ul { padding-left: 18px }
 html[data-theme] .workspace-switch-note button { justify-self: start; margin-top: 4px }
 html[data-theme] .workspace-switch-hint { color: var(--muted); font-size: 12px }
 @media (max-width: 520px) { html[data-theme] .workspace-switch-phases { grid-template-columns: repeat(2,minmax(0,1fr)) } }
+
+/* 更新完成弹窗（全站唯一定义处）：外壳、按钮、折叠都对齐主站 dialog；它是普通 section，拿不到 dialog 作用域的规则，所以在这里写齐。
+   内部不再套框：检查结果只用状态圆点和细分隔线，内容多时中间滚动、按钮固定在底部。 */
+.update-summary-guide { position: fixed; z-index: 80; inset: 0; display: grid; place-items: center; padding: 28px; background: rgba(20,24,36,.22); backdrop-filter: blur(8px); color: var(--text) }
+.update-summary-guide[hidden], .update-summary-guide [hidden] { display: none }
+html[data-theme="dark"] .update-summary-guide { background: rgba(0,0,0,.5) }
+.update-summary-card { display: flex; flex-direction: column; min-width: 0; width: min(620px,100%); max-height: calc(100dvh - var(--desktop-tb-h) - 56px); overflow: hidden; border: 1px solid var(--card-line); border-radius: 22px; background: var(--dialog-bg); box-shadow: 0 40px 90px -20px #000 }
+html[data-theme="mist"] .update-summary-card { border-color: rgba(255,255,255,.8); background: linear-gradient(180deg,rgba(248,249,252,.97),rgba(240,242,247,.95)); box-shadow: 0 40px 90px -30px rgba(10,14,30,.45) }
+.update-summary-scroll { flex: 1 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 26px 28px 18px; scrollbar-width: thin }
+.update-summary-scroll p { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere }
+.update-summary-guide .access-kicker { display: block; color: var(--text-2); font: 500 12px/1.5 var(--sans); letter-spacing: .02em }
+.update-summary-guide h1 { margin: 4px 0 8px; color: var(--text); font-size: 22px; font-weight: 700; line-height: 1.4; letter-spacing: 0 }
+
+/* 状态横条：一层淡底 + 圆点，颜色随检查结果变 */
+.update-summary-check { --tone: var(--st-idle); display: flex; align-items: flex-start; gap: 10px; margin: 16px 0 0; padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb,var(--tone) 12%,transparent); color: var(--text); font-size: 13.5px; font-weight: 500; line-height: 1.6 }
+.update-summary-check[data-tone="ok"] { --tone: var(--st-ok) }
+.update-summary-check[data-tone="warn"] { --tone: var(--st-warn) }
+.update-summary-check::before, .update-summary-facts p::before { content: ""; flex: none; width: 7px; height: 7px; margin-top: .53em; border-radius: 50%; background: var(--tone) }
+
+.update-summary-group { margin-top: 20px }
+.update-summary-group:has(> :is(ul,div):empty) { display: none }
+.update-summary-group h2, .update-summary-prompt label { display: block; margin: 0 0 4px; color: var(--text); font-size: 13px; font-weight: 600; line-height: 1.6 }
+.update-summary-list { display: grid; gap: 4px; margin: 0; padding-left: 17px; color: var(--text-2); font-size: 13px; line-height: 1.65 }
+.update-summary-list li::marker { color: var(--muted) }
+.update-summary-facts p { --tone: var(--st-idle); display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; color: var(--text) }
+.update-summary-facts p + p { border-top: 1px solid var(--line-soft) }
+.update-summary-facts p.ok { --tone: var(--st-ok) }
+.update-summary-facts p.needs-choice { --tone: var(--st-warn) }
+.update-summary-facts p.unknown::before { background: none; box-shadow: inset 0 0 0 1.5px var(--tone) }
+
+.update-summary-prompt { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line-soft) }
+.update-summary-prompt textarea { display: block; width: 100%; height: 132px; min-height: 96px; margin: 10px 0; padding: 10px 12px; resize: vertical; border: 1px solid var(--line); border-radius: 10px; background: var(--input-bg); color: var(--text); font: 12.5px/1.65 var(--sans); scrollbar-width: thin }
+.update-summary-prompt textarea:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px }
+
+/* 折叠：和主站 details 同一套箭头、缩进和引导线 */
+.update-summary-details { margin-top: 12px }
+.update-summary-details > summary { display: flex; align-items: center; gap: 8px; width: fit-content; min-height: 34px; list-style: none; color: var(--text-2); font-size: 13px; font-weight: 500; transition: color .15s }
+.update-summary-details > summary::-webkit-details-marker { display: none }
+.update-summary-details > summary::before { content: ""; flex: none; width: 14px; height: 14px; background: currentColor; opacity: .5; -webkit-mask: var(--chev) center/12px no-repeat; mask: var(--chev) center/12px no-repeat; transition: transform .22s cubic-bezier(.2,.8,.2,1),opacity .15s }
+.update-summary-details > summary:hover { color: var(--text) }
+.update-summary-details[open] > summary::before { transform: rotate(90deg); opacity: .8 }
+.update-summary-details > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: 8px }
+.update-summary-details > p { margin: 0 0 4px 6px; padding: 2px 0 2px 15px; border-left: 1px solid var(--line) }
+
+/* 动作区：固定在底部，次级在左、主按钮在右 */
+.update-summary-actions { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 14px 28px 18px; border-top: 1px solid var(--line-soft) }
+#updateNoticeSaveState { flex: 1 1 100%; margin: 0; color: var(--text-2); font-size: 13px }
+#updateNoticeSaveState:empty { display: none }
+html[data-theme] .update-summary-guide button { min-height: 36px; padding: 0 16px; border: 1px solid var(--line); background: var(--btn-bg); color: var(--text); font-size: 13px; box-shadow: none }
+html[data-theme] .update-summary-guide button:hover:not(:disabled) { background: var(--btn-hover) }
+html[data-theme] .update-summary-guide button.primary { padding: 0 20px; border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-size: 13.5px; font-weight: 600; box-shadow: 0 6px 16px -8px var(--accent) }
+html[data-theme] .update-summary-guide button.primary:hover { background: var(--accent-2) }
+@media (max-width: 600px) {
+  .update-summary-guide { padding: 12px }
+  .update-summary-card { max-height: calc(100dvh - var(--desktop-tb-h) - 24px) }
+  .update-summary-scroll { padding: 20px 18px 14px }
+  .update-summary-actions { padding: 12px 18px 14px }
+  .update-summary-actions button { flex: 1 1 auto }
+}
+
+/* 设置 · 可选扩展包：卡片里只有扁平行 + 细分隔线 + 状态圆点，不再套框 */
+#studioExtensions { scroll-margin-top: calc(var(--topbar-h) + var(--desktop-tb-h) + 12px); outline: none }
+#studioExtensions .ssc-head { flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 14px }
+html[data-theme] #protection #studioExtensions .ssc-head small { color: var(--text-2) }
+.ext-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; color: var(--text-2); font-size: 12px }
+.ext-tools > span:first-child { margin-right: 4px; white-space: nowrap }
+.ext-tools > span:first-child:empty { display: none }
+.ext-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 10px 20px; padding: 16px 0; border-top: 1px solid var(--line-soft) }
+.ext-row:last-child { padding-bottom: 4px }
+.ext-main { display: grid; gap: 4px; min-width: 0 }
+.ext-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px }
+.ext-badge { --tone: var(--st-idle); display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; white-space: nowrap }
+.ext-badge i, .ext-note::before { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--tone) }
+.ext-badge[data-tone="ok"] { --tone: var(--st-ok) }
+.ext-badge[data-tone="warn"] { --tone: var(--st-warn) }
+.ext-badge[data-tone="down"] { --tone: var(--st-down) }
+.ext-badge[data-tone="run"] { --tone: var(--text) }
+.ext-main p, .ext-progress p, .ext-notice p, .ext-foot { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere }
+.ext-main .ext-meta, .ext-foot, .ext-progress p { font-size: 12px }
+.ext-meta, .ext-progress p { font-variant-numeric: tabular-nums }
+.ext-main .ext-note { --tone: var(--st-idle); display: flex; align-items: flex-start; gap: 8px; color: var(--text) }
+.ext-main .ext-note[data-tone="ok"] { --tone: var(--st-ok) }
+.ext-main .ext-note[data-tone="warn"] { --tone: var(--st-warn) }
+.ext-main .ext-note[data-tone="down"] { --tone: var(--st-down) }
+.ext-note::before { content: ""; margin-top: .52em }
+.ext-actions, .ext-notice > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px }
+.ext-actions:empty { display: none }
+html[data-theme] main .ext-actions button { min-height: 34px; font-size: 13px }
+.ext-progress { grid-column: 1/-1; display: grid; gap: 6px }
+.ext-progress p { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px }
+.ext-bar { height: 6px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb,var(--text) 10%,transparent) }
+.ext-bar > i { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--accent); transition: width .4s ease }
+.ext-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 14px; padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb,var(--st-warn) 10%,transparent) }
+.ext-notice[data-tone="soft"] { background: color-mix(in srgb,var(--text) 5%,transparent) }
+.ext-notice p { flex: 1 1 260px; color: var(--text) }
+.ext-foot { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft) }
+.ext-confirm { width: min(480px,calc(100vw - 32px)) }
+/* 浅色底上站内的危险红只有 3.3:1，这里的确认按钮压深到看得清 */
+html[data-theme="mist"] .ext-confirm { --danger: color-mix(in srgb,var(--st-down) 74%,var(--text)) }
+.ext-confirm .ext-keep { display: flex; align-items: flex-start; gap: 10px; margin: 14px 0 0; font-size: 13px; line-height: 1.6 }
+.ext-confirm .ext-keep input { flex: none; margin: 3px 0 0 }
+.ext-confirm .ext-keep small { display: block; color: var(--text-2); font-size: 12px }
+
+/* 全站缺少扩展包时的原位引导：一句说明 + 跳转按钮，不加框 */
+.ext-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; margin: 8px 0; color: var(--text-2); font-size: 13px; line-height: 1.6 }
+.ext-hint > span { flex: 0 1 auto; min-width: 0; padding: 0; background: none; color: inherit; font-size: inherit; word-break: normal; overflow-wrap: anywhere }
+#search .search-telemetry p.ext-hint, #troubleshooting .dd-rows .ext-hint { margin: 0 }
+html[data-theme] #butler .butler-attachment-copy .butler-text-button[data-ext-open] { justify-self: start; min-height: 26px; margin-top: 4px; padding: 0 10px; font-size: 11.5px }
+/* 知识地图：加载占位的文字是透明的，给用户看的说明要显示出来 */
+html[data-theme] .visual-loading.is-notice { align-content: center; gap: 12px; padding: 20px; color: var(--text-2); text-align: center; letter-spacing: 0; animation: none }
+.visual-loading.is-notice > span { align-self: auto; max-width: 420px; margin: 0; line-height: 1.6 }
+.visual-loading.is-notice > .copy-button { align-self: auto; opacity: 1 }
+@media (max-width: 720px) {
+  .ext-tools { width: 100%; margin-left: 0 }
+  .ext-row { grid-template-columns: minmax(0,1fr) }
+  .ext-actions { justify-content: flex-start }
+}

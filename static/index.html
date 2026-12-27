@@ -9,12 +9,12 @@
   <meta name="theme-color" content="#151718">
   <title>界渡 · 私人知识域</title>
   <link rel="icon" type="image/svg+xml" sizes="any" href="/static/brand/favicon.svg">
-  <link rel="stylesheet" href="/static/style.css?v=b4-r10">
-  <link rel="stylesheet" href="/static/knowledge.css?v=b4-r10">
-  <link rel="stylesheet" href="/static/butler.css?v=b4-r10">
-  <link rel="stylesheet" href="/static/access.css?v=b4-r10">
-  <link rel="stylesheet" href="/static/home.css?v=b4-r10">
-  <link rel="stylesheet" href="/static/shell.css?v=b4-r10">
+  <link rel="stylesheet" href="/static/style.css?v=b4-r12">
+  <link rel="stylesheet" href="/static/knowledge.css?v=b4-r12">
+  <link rel="stylesheet" href="/static/butler.css?v=b4-r12">
+  <link rel="stylesheet" href="/static/access.css?v=b4-r12">
+  <link rel="stylesheet" href="/static/home.css?v=b4-r12">
+  <link rel="stylesheet" href="/static/shell.css?v=b4-r12">
 </head>
 <body class="first-run-pending">
   <div id="studioLaunch" role="button" tabindex="0" aria-label="点击进入界渡">
@@ -27,7 +27,7 @@
     <i class="lx-flash"></i>
     <div class="lx-enter"><span class="band"></span><b>点击进入界渡</b><i></i><em class="tap"></em></div>
   </div>
-  <script src="/static/launch.js?v=b4-r10"></script>
+  <script src="/static/launch.js?v=b4-r12"></script>
   <div id="testEnvironmentBanner" class="test-environment-banner" role="status" hidden>隔离验收环境 · 数据与配置独立于正式工作区</div>
   <div id="brandSequence" class="brand-sequence" aria-label="界渡正在建立跨域连接">
     <div class="sequence-space" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -42,16 +42,17 @@
   </div>
   <section id="updateNotice" class="first-run-guide update-summary-guide" role="dialog" aria-modal="true" aria-labelledby="updateNoticeTitle" hidden>
     <div class="first-run-card update-summary-card">
-      <span class="access-kicker">界渡 · 本次更新</span>
-      <h1 id="updateNoticeTitle">界渡已更新</h1>
-      <p id="updateNoticeIntro">正在核对本机已安装的版本和当前设置…</p>
-      <div id="updateNoticeCheck" class="update-summary-check" role="status" aria-live="polite">正在检查可用功能…</div>
-      <div class="first-run-actions"><button id="updateNoticeRetry" type="button" class="secondary">重新检查</button><button id="updateNoticeClose" type="button" class="primary">关闭，继续使用</button></div>
-      <ul id="updateNoticeChanges" class="update-summary-list"></ul>
-      <div id="updateNoticeFacts" class="update-summary-facts"></div>
-      <div id="updateNoticePromptWrap" class="update-summary-prompt" hidden><p>连接有问题时，把这段话复制给你正在用的 AI，让它帮你查一查。</p><label for="updateNoticePrompt">让 AI 帮你检查</label><textarea id="updateNoticePrompt" readonly spellcheck="false"></textarea><button id="updateNoticeCopy" type="button" class="copy-button">复制这段话</button></div>
-      <details class="update-summary-details"><summary>它会检查什么</summary><p id="updateNoticeTechnical">只看版本和连接情况，不会改你的权限、资料或设置。</p></details>
-      <p id="updateNoticeSaveState" role="status" aria-live="polite"></p>
+      <div class="update-summary-scroll">
+        <span class="access-kicker">界渡 · 本次更新</span>
+        <h1 id="updateNoticeTitle">界渡已更新</h1>
+        <p id="updateNoticeIntro">正在核对本机已安装的版本和当前设置…</p>
+        <div id="updateNoticeCheck" class="update-summary-check" role="status" aria-live="polite">正在检查可用功能…</div>
+        <section class="update-summary-group" aria-labelledby="updateNoticeChangesTitle"><h2 id="updateNoticeChangesTitle">这次新增</h2><ul id="updateNoticeChanges" class="update-summary-list"></ul></section>
+        <section class="update-summary-group" aria-labelledby="updateNoticeFactsTitle"><h2 id="updateNoticeFactsTitle">检查结果</h2><div id="updateNoticeFacts" class="update-summary-facts"></div></section>
+        <div id="updateNoticePromptWrap" class="update-summary-prompt" hidden><label for="updateNoticePrompt">让 AI 帮你检查</label><p>连接有问题时，把这段话复制给你正在用的 AI，让它帮你查一查。</p><textarea id="updateNoticePrompt" readonly spellcheck="false"></textarea><button id="updateNoticeCopy" type="button" class="copy-button">复制这段话</button></div>
+        <details class="update-summary-details"><summary>它会检查什么</summary><p id="updateNoticeTechnical">只看版本和连接情况，不会改你的权限、资料或设置。</p></details>
+      </div>
+      <div class="first-run-actions update-summary-actions"><p id="updateNoticeSaveState" role="status" aria-live="polite"></p><button id="updateNoticeRetry" type="button" class="secondary">重新检查</button><button id="updateNoticeClose" type="button" class="primary">关闭，继续使用</button></div>
     </div>
   </section>
   <section id="aboutJiedu" class="brand-info-page" aria-labelledby="aboutJieduTitle" hidden>
@@ -83,7 +84,7 @@
         <section><em>05</em><div><h2>整理与保存知识</h2><p>在「整理知识」里把资料交给 AI 整理，它给的是建议。看过内容和出处后点确认，才会存进知识库。原始资料一直保留。</p><button type="button" class="copy-button" data-guide-page="memory">打开整理知识</button></div></section>
         <section><em>06</em><div><h2>查看进度或处理问题</h2><p>聊天有没有存下来，看「聊天记录」；整理建议在「整理知识」；连接情况看「连接 AI」；遇到问题去「故障排查」。</p><button type="button" class="copy-button" data-guide-page="access">AI 连接</button> <button type="button" class="copy-button" data-guide-page="protection">打开设置</button></div></section>
       </div>
-      <details class="guide-advanced"><summary>技术详情</summary><p>「按意思搜」和知识地图由界渡在本机自动维护，平时不用管。背后用到了文本向量（Embedding）、本地向量库（LanceDB）和 UMAP 降维；文件校验（SHA-256）只用来发现文件有没有变化。</p></details>
+      <details class="guide-advanced"><summary>技术详情</summary><p>「按意思搜」和知识地图由界渡在本机自动维护，平时不用管。背后用到了文本向量（Embedding）、本地向量库（LanceDB）和 PCA / 语义空间投影（安装可选「语义搜索增强包」后启用）；文件校验（SHA-256）只用来发现文件有没有变化。</p></details>
     </main>
   </section>
   <aside class="sidebar">
@@ -280,6 +281,10 @@
         <div class="ai-pick" id="aiPick" role="group" aria-label="指定首页展示的智能体"></div>
         <p class="ai-count-note" id="aiPickNote" aria-live="polite"></p></section>
       <section id="studioData" class="studio-set-card"><div class="ssc-head"><h2>数据位置</h2><small>所有资料只保存在这台电脑上</small></div><div class="data-row"><span class="data-ico"></span><code class="selectable" id="studioDataPath">读取中</code><button type="button" class="secondary" data-go="workspace">打开工作区</button></div></section>
+      <section id="studioExtensions" class="studio-set-card" aria-labelledby="studioExtensionsHeading" tabindex="-1" hidden><div class="ssc-head"><h2 id="studioExtensionsHeading">可选扩展包</h2><small>按需下载，装好后全部在本机运行</small><div class="ext-tools"><span id="extFree"></span><select id="extNetwork" aria-label="下载时的网络方式"><option value="system_proxy">跟随系统代理</option><option value="direct">直连</option></select><button type="button" class="secondary" id="extRefresh">刷新清单</button></div></div>
+        <div id="extNotice" class="ext-notice" role="status" hidden></div>
+        <div id="extList" class="ext-list"></div>
+        <p id="extFoot" class="ext-foot" hidden></p></section>
     </section>
     <section id="access" class="page"><div class="access-hub">
       <section class="client-access-console" aria-labelledby="clientAccessHeading">
@@ -309,23 +314,24 @@
   <input id="manualResultFile" type="file" accept="application/json,.json" hidden>
   <div id="toast" role="status" aria-live="polite"></div>
   <dialog id="genericDeliveryDialog" class="wide-dialog"><form method="dialog" class="pair-flow-form"><div class="dialog-head"><div><small id="genericDeliveryStep">第 3 步 / 共 3 步 · 填到 AI 工具里</small><h2 id="genericDeliveryTitle">复制连接设置并启用</h2></div><button type="button" id="closeGenericDelivery" class="icon-button" aria-label="关闭配置交付">×</button></div><div class="pair-flow-body"><div id="genericDeliveryBody"></div><label id="genericManualCopy" hidden>没能自动复制，请手动复制下面的连接密码，再填到 AI 工具里。<textarea readonly autocomplete="off" spellcheck="false" rows="3" aria-label="连接密码（只显示一次）"></textarea></label><p id="genericDeliveryError" role="alert"></p></div><div class="dialog-actions"><button type="button" id="copyGenericSecret" class="secondary" hidden>复制连接密码</button><button type="button" id="genericConfigured" class="primary">填好了，回去看看连上没有</button></div></form></dialog>
-  <script defer src="/static/wiki.js?v=b4-r10"></script>
-  <script defer src="/static/codex-archive.js?v=b4-r10"></script>
-  <script defer src="/static/update-notice.js?v=b4-r10"></script>
-  <script defer src="/static/diagnostics.js?v=b4-r10"></script>
-  <script src="/static/client-state.js?v=b4-r10"></script>
-  <script defer src="/static/ui-widgets.js?v=b4-r10"></script>
-  <script defer src="/static/app.js?v=b4-r10"></script>
-  <script defer src="/static/local-chat-collectors.js?v=b4-r10"></script>
-  <script defer src="/static/prompt-workflow.js?v=b4-r10"></script>
-  <script defer src="/static/organize-rules.js?v=b4-r10"></script>
-  <script defer src="/static/butler-controls.js?v=b4-r10"></script>
-  <script defer src="/static/butler.js?v=b4-r10"></script>
-  <script defer src="/static/desktop-frame.js?v=b4-r10"></script>
-  <script defer src="/static/workspace-shell.js?v=b4-r10"></script>
-<script defer src="/static/software-update.js?v=b4-r10"></script>
-  <script defer src="/static/home-studio.js?v=b4-r10"></script>
-  <script src="/static/boot-pulse.js?v=b4-r10"></script></body>
+  <script defer src="/static/wiki.js?v=b4-r12"></script>
+  <script defer src="/static/codex-archive.js?v=b4-r12"></script>
+  <script defer src="/static/update-notice.js?v=b4-r12"></script>
+  <script defer src="/static/diagnostics.js?v=b4-r12"></script>
+  <script src="/static/client-state.js?v=b4-r12"></script>
+  <script defer src="/static/ui-widgets.js?v=b4-r12"></script>
+  <script defer src="/static/app.js?v=b4-r12"></script>
+  <script defer src="/static/local-chat-collectors.js?v=b4-r12"></script>
+  <script defer src="/static/prompt-workflow.js?v=b4-r12"></script>
+  <script defer src="/static/organize-rules.js?v=b4-r12"></script>
+  <script defer src="/static/butler-controls.js?v=b4-r12"></script>
+  <script defer src="/static/butler.js?v=b4-r12"></script>
+  <script defer src="/static/desktop-frame.js?v=b4-r12"></script>
+  <script defer src="/static/workspace-shell.js?v=b4-r12"></script>
+<script defer src="/static/software-update.js?v=b4-r12"></script>
+  <script defer src="/static/extensions.js?v=b4-r12"></script>
+  <script defer src="/static/home-studio.js?v=b4-r12"></script>
+  <script src="/static/boot-pulse.js?v=b4-r12"></script></body>
 </html>
 
 

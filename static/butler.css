@@ -2399,15 +2399,6 @@ html[data-theme] #butler #butlerSessions .butler-sessions-failed button[data-but
 body.butler-open.isolated-test > #testEnvironmentBanner { grid-row: 1; position: relative; top: 0 }
 html[data-desktop-frame="custom"] body.butler-open.isolated-test > #testEnvironmentBanner { top: 0 }
 
-/* .update-summary */
-html[data-theme="mist"] .update-summary-guide .update-summary-facts p {
-  background: #fff !important;
-  color: var(--text) !important;
-  border: 1px solid rgba(28,32,48,.07) !important;
-  border-left: 3px solid #3f9e86 !important;
-}
-html[data-theme="mist"] .update-summary-guide .update-summary-details summary { color: var(--text-2) !important }
-
 /* 启动动画 */
 #studioLaunch > * { position: absolute; pointer-events: none }
 

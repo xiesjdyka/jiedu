@@ -1625,32 +1625,6 @@ html[data-theme] .home-quick-start .home-start-actions button:focus-visible {
 .codex-import-heading h3 { margin: 6px 0 12px; font-size: 23px }
 .codex-import-progress { display: grid; gap: 9px; margin: 20px 0 8px; font-size: 14px }
 
-/* .first-run */
-.first-run-guide {
-  position: fixed;
-  z-index: 80;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  overflow: auto;
-  padding: 28px;
-  background: radial-gradient(circle at 50% 15%,#25434a,#101b22 62%,#0b141a);
-  color: #e9f2f0;
-}
-.first-run-card > label { display: block; margin: 15px 0 9px; font-weight: 600 }
-.first-run-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px }
-.first-run-card {
-  width: min(900px,100%);
-  border: 1px solid rgba(185,218,213,.24);
-  border-radius: 22px;
-  background: rgba(15,31,40,.94);
-  box-shadow: 0 32px 90px rgba(0,0,0,.3);
-  padding: clamp(20px,3vw,34px);
-}
-@media (max-width:600px) {
-  .first-run-guide { padding: 12px; place-items: start center }
-}
-
 /* .archive-progress */
 .archive-progress-overview { padding: 22px; border: 1px solid var(--line); border-radius: 14px }
 .archive-progress-card { padding: 18px; border: 1px solid var(--line); border-radius: 12px }
@@ -1697,19 +1671,6 @@ html[data-theme] .home-quick-start .home-start-actions button:focus-visible {
 .hermes-history-confirm-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 22px }
 .hermes-history-confirm button { min-height: 42px; padding: 10px 16px }
 .hermes-history-panel { margin-top: 20px; border-top: 1px solid var(--line-soft); padding-top: 16px }
-
-/* .update-summary */
-.update-summary-card { width: min(740px,100%); max-height: calc(100vh - 40px); overflow: auto }
-.update-summary-check { margin: 16px 0; padding: 13px 15px; border-radius: 10px; line-height: 1.6 }
-.update-summary-list { display: grid; gap: 7px; margin: 12px 0 18px; padding-left: 22px; line-height: 1.6 }
-.update-summary-facts { display: grid; gap: 8px }
-.update-summary-prompt { margin-top: 16px; padding-top: 10px }
-.update-summary-prompt label { display: block; margin: 10px 0 7px; font-weight: 600 }
-.update-summary-prompt button { min-height: 44px; margin-top: 10px }
-.update-summary-guide { background: var(--card) }
-@media (max-width:600px) {
-  .update-summary-card { max-height: none }
-}
 
 /* .update-notice */
 .update-notice-settings {

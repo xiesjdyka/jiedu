@@ -74,7 +74,7 @@
       ['控制台地址',code(location.origin)],
       h.workspace_root&&['知识库位置',code(h.workspace_root)],
       ['AI 连接入口',h.mcp==='ready'?'正常':h.mcp?'还没准备好':'正在确认'],
-      ['按意思搜',vm.actual_vector_recall_ready?'可以用了':vm.installation_state==='missing'?'还没装好，目前先按字词搜':'还在准备，目前先按字词搜']
+      ['按意思搜',vm.actual_vector_recall_ready?'可以用了':vm.installation_state==='extension_missing'?'<span class="ext-hint"><span>未安装语义搜索增强包，当前按字词搜</span><button type="button" class="copy-button" data-ext-open="semantic">前往安装扩展包</button></span>':vm.installation_state==='missing'?'还没装好，目前先按字词搜':'还在准备，目前先按字词搜']
     ])+`<p class="dd-note">这里的状态与右上角「${esc(c.label)}」来自同一次检查。</p>`+
     tech('service',[['MCP 入口',code(h.mcp||'—')],['按意思搜',code(`installation_state=${vm.installation_state||'—'} · ready=${vm.actual_vector_recall_ready===true}`)],(h.version||h.app_version)&&['版本',code(h.version||h.app_version)]])+actions()}
 
@@ -214,7 +214,7 @@
       `- 生成时间：${fullTime(Date.now())}`,(h.version||h.app_version)?`- 界渡版本：${redact(h.version||h.app_version)}`:null,
       s?.healthAt?`- 最近一次状态检查：${fullTime(Math.max(s.healthAt,s.at||0))}`:null,'','## 本机服务',
       `- 运行状态：${svc.label}${svc.sub?'（'+redact(svc.sub)+'）':''}`,`- AI 连接入口（MCP）：${h.mcp||'未知'}`,
-      `- 按意思搜：${vm.actual_vector_recall_ready?'可用':`未就绪（installation_state=${vm.installation_state||'—'}）`}`,
+      `- 按意思搜：${vm.actual_vector_recall_ready?'可用':vm.installation_state==='extension_missing'?'未安装语义搜索增强包，当前按字词搜（installation_state=extension_missing）':`未就绪（installation_state=${vm.installation_state||'—'}）`}`,
       `- 知识库位置：${h.workspace_root?'已设置（路径已隐藏）':'未读取到'}`,'','## 总览',
       `- ${n('ok')} 个已连接 · ${n('warn')} 个需处理 · ${n('off')} 个未连接`);
     const warnList=ais.filter(x=>x.group==='warn');if(warnList.length)out.push(`- 需处理：${warnList.map(x=>x.name).join('、')}`);
